@@ -6,6 +6,13 @@ const api = axios.create({
   timeout: 60000
 })
 
+function withSilentError(config = {}) {
+  return {
+    ...config,
+    __silentErrorToast: true
+  }
+}
+
 api.interceptors.request.use(
   config => {
     const user = JSON.parse(localStorage.getItem('user') || '{}')
@@ -20,7 +27,9 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   response => response.data,
   error => {
-    ElMessage.error(error.response?.data?.detail || '请求失败')
+    if (!error.config?.__silentErrorToast) {
+      ElMessage.error(error.response?.data?.detail || '请求失败')
+    }
     return Promise.reject(error)
   }
 )
@@ -33,6 +42,7 @@ export default {
   getQuestions: (params) => api.get('/questions', { params }),
   getQuestion: (id) => api.get(`/questions/${id}`),
   getQuestionFull: (id) => api.get(`/questions/${id}/full`),
+  generateAIQuestions: (data) => api.post('/questions/generate', data, withSilentError()),
   getSubjects: () => api.get('/subjects'),
   getQuestionCategories: () => api.get('/question-categories'),
 
@@ -42,7 +52,7 @@ export default {
 
   getLearningProgress: (userId) => api.get(`/progress/${userId}`),
   getRecommendations: (userId, subject) => api.post(`/recommendations/${userId}`, null, { params: { subject } }),
-  explainQuestion: (questionId) => api.get(`/explain/${questionId}`),
+  explainQuestion: (questionId) => api.get(`/explain/${questionId}`, withSilentError()),
 
   // 多智能体API
   getProfile: (userId) => api.get(`/profile/${userId}`),
@@ -63,6 +73,21 @@ export default {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data)
     })
+    if (!response.ok) {
+      let detail = '请求失败'
+      try {
+        const payload = await response.json()
+        detail = payload?.detail || detail
+      } catch {
+        try {
+          detail = (await response.text()) || detail
+        } catch {}
+      }
+      throw new Error(detail)
+    }
+    if (!response.body) {
+      throw new Error('当前环境不支持流式响应')
+    }
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
@@ -81,15 +106,23 @@ export default {
       }
     }
   },
+  ensureConversation: (userId, data) => api.post(`/conversations/${userId}/ensure`, data),
+  getConversation: (userId, params) => api.get(`/conversations/${userId}`, { params }),
+  clearConversationHistory: (userId, params) => api.delete(`/conversations/${userId}`, withSilentError({ params })),
 
   generateResource: (data) => api.post('/resources/generate', data),
   getUserResources: (userId, params) => api.get(`/resources/${userId}`, { params }),
   getResourceDetail: (resourceId, userId) => api.get(`/resources/detail/${resourceId}`, { params: { user_id: userId } }),
+  updateResourceProgress: (resourceId, data) => api.post(`/resources/${resourceId}/progress`, data, withSilentError()),
+  deleteResource: (resourceId, userId) => api.delete(`/resources/${resourceId}`, withSilentError({ params: { user_id: userId } })),
+  getWorkflowLogs: (workflowId, userId) => api.get(`/workflows/${workflowId}`, { params: { user_id: userId } }),
 
   planPath: (data) => api.post('/path/plan', data),
   getPaths: (userId) => api.get(`/path/${userId}`),
+  advancePath: (pathId, data) => api.post(`/path/${pathId}/advance`, data, withSilentError()),
 
   evaluateLearning: (data) => api.post('/evaluate', data),
+  getEvaluations: (userId, params) => api.get(`/evaluations/${userId}`, { params }),
 
   // 学习资料导入
   importQuestions: (data, userId) => api.post('/import/questions', data, { params: { user_id: userId } }),
@@ -102,6 +135,20 @@ export default {
     return api.post('/import/file', formData, { headers: { 'Content-Type': 'multipart/form-data' } })
   },
   getImportHistory: (userId) => api.get(`/import/history/${userId}`),
-  deleteImportRecord: (recordId, userId) => api.delete(`/import/${recordId}`, { params: { user_id: userId } }),
-  getImportTemplate: () => api.get('/import/template')
+  deleteImportRecord: (recordId, userId) => api.delete(`/import/${recordId}`, withSilentError({ params: { user_id: userId } })),
+  getImportTemplate: () => api.get('/import/template'),
+
+  importMaterial: (file, userId, subject, title = '', sourceUrl = '') => {
+    const formData = new FormData()
+    formData.append('file', file)
+    formData.append('user_id', userId)
+    formData.append('subject', subject)
+    formData.append('title', title)
+    formData.append('source_url', sourceUrl)
+    return api.post('/materials/import', formData, { headers: { 'Content-Type': 'multipart/form-data' } })
+  },
+  getMaterials: (userId, params) => api.get(`/materials/${userId}`, { params }),
+  getMaterialDetail: (materialId, userId) => api.get(`/materials/detail/${materialId}`, { params: { user_id: userId } }),
+  deleteMaterial: (materialId, userId) => api.delete(`/materials/${materialId}`, withSilentError({ params: { user_id: userId } })),
+  searchKnowledge: (params) => api.get('/knowledge/search', { params })
 }

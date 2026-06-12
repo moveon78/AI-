@@ -1,5 +1,6 @@
 from .base import ai_client
 import json
+import re
 
 class EvaluatorAgent:
     """学习效果评估Agent — 多维度精准评估"""
@@ -19,6 +20,82 @@ class EvaluatorAgent:
 "next_focus_recommendations":["建议下一步重点1","建议下一步重点2"],
 "motivational_message":"鼓励性的总结语"}"""
 
+    def _clean_json_text(self, text: str) -> str:
+        cleaned = (text or "").strip()
+        cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.IGNORECASE)
+        cleaned = cleaned.replace("```", "")
+        cleaned = cleaned.replace("“", '"').replace("”", '"')
+        cleaned = cleaned.replace("‘", '"').replace("’", '"')
+        cleaned = cleaned.replace("：", ":")
+        cleaned = cleaned.replace("\u00a0", " ")
+        cleaned = re.sub(r",(\s*[}\]])", r"\1", cleaned)
+        return cleaned.strip()
+
+    def _extract_json_payload(self, text: str) -> dict | None:
+        cleaned = self._clean_json_text(text)
+        candidates = [cleaned]
+        match = re.search(r"\{[\s\S]*\}", cleaned)
+        if match:
+            candidates.insert(0, match.group(0))
+
+        for candidate in candidates:
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                continue
+        return None
+
+    def _normalize_result(self, data: dict | None, fallback_text: str = "") -> dict:
+        payload = data or {}
+        dimensions = payload.get("dimensions")
+        if not isinstance(dimensions, dict):
+            dimensions = {}
+
+        def number(value, default=0.0):
+            try:
+                return float(value)
+            except Exception:
+                return float(default)
+
+        def text(value, default=""):
+            if value is None:
+                return default
+            if isinstance(value, (dict, list)):
+                return json.dumps(value, ensure_ascii=False, indent=2)
+            return str(value).strip() or default
+
+        def text_list(value):
+            if isinstance(value, list):
+                return [str(item).strip() for item in value if str(item).strip()]
+            if isinstance(value, str) and value.strip():
+                return [item.strip("- ").strip() for item in re.split(r"[\n,;；]", value) if item.strip()]
+            return []
+
+        normalized = {
+            "overall_score": number(payload.get("overall_score"), 0),
+            "dimensions": {
+                "accuracy_score": number(dimensions.get("accuracy_score"), 0),
+                "efficiency_score": number(dimensions.get("efficiency_score"), 0),
+                "stability_score": number(dimensions.get("stability_score"), 0),
+                "progress_score": number(dimensions.get("progress_score"), 0),
+                "coverage_score": number(dimensions.get("coverage_score"), 0),
+            },
+            "strengths": text_list(payload.get("strengths")),
+            "weaknesses_to_address": text_list(payload.get("weaknesses_to_address")),
+            "specific_feedback": text(payload.get("specific_feedback"), text(fallback_text)),
+            "next_focus_recommendations": text_list(payload.get("next_focus_recommendations")),
+            "motivational_message": text(payload.get("motivational_message"), "继续努力！")
+        }
+
+        if normalized["overall_score"] <= 0:
+            dim_values = list(normalized["dimensions"].values())
+            if any(score > 0 for score in dim_values):
+                normalized["overall_score"] = round(sum(dim_values) / len(dim_values), 1)
+
+        return normalized
+
     async def evaluate(self, practice_history: list, profile: dict,
                        subject: str = None) -> dict:
         history_str = json.dumps(practice_history, ensure_ascii=False) if practice_history else "[]"
@@ -34,21 +111,19 @@ class EvaluatorAgent:
             user_message=user_input,
             temperature=0.4
         )
-        try:
-            json_match = re.search(r'\{[\s\S]*\}', result)
-            if json_match:
-                return json.loads(json_match.group())
-        except:
-            pass
-        return {
+        parsed = self._extract_json_payload(result)
+        if parsed:
+            return self._normalize_result(parsed, result)
+
+        return self._normalize_result({
             "overall_score": 0,
             "dimensions": {},
             "strengths": [],
             "weaknesses_to_address": [],
-            "specific_feedback": result,
+            "specific_feedback": self._clean_json_text(result),
             "next_focus_recommendations": [],
             "motivational_message": "继续努力！"
-        }
+        }, result)
 
     def quick_evaluate(self, stats: dict) -> dict:
         """快速统计评估（不调用AI，用于实时反馈）"""

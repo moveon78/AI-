@@ -80,11 +80,22 @@
           <el-icon><Search /></el-icon>
           搜索
         </el-button>
+        <el-button type="success" @click="generatorVisible = true">
+          <el-icon><MagicStick /></el-icon>
+          AI 生成习题
+        </el-button>
       </div>
 
       <el-table :data="questions" style="width: 100%" v-loading="loading">
         <el-table-column prop="id" label="ID" width="72" />
-        <el-table-column prop="title" label="题目标题" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="title" label="题目标题" min-width="260" show-overflow-tooltip>
+          <template #default="{ row }">
+            <div class="title-cell">
+              <span>{{ row.title }}</span>
+              <el-tag v-if="row.ai_generated" size="small" type="success" effect="plain">AI生成</el-tag>
+            </div>
+          </template>
+        </el-table-column>
         <el-table-column prop="subject" label="科目" width="110">
           <template #default="{ row }">
             <el-tag effect="plain">{{ row.subject }}</el-tag>
@@ -132,6 +143,7 @@
             <p>{{ currentQuestion.content }}</p>
           </div>
           <div class="detail-tags">
+            <el-tag v-if="currentQuestion.ai_generated" type="success" effect="plain">AI生成</el-tag>
             <el-tag effect="plain">{{ currentQuestion.subject }}</el-tag>
             <el-tag type="primary" effect="plain">{{ currentQuestion.category || '通用专题' }}</el-tag>
             <el-tag :type="getDifficultyType(currentQuestion.difficulty)" effect="plain">
@@ -165,20 +177,78 @@
           获取 AI 详细讲解
         </el-button>
 
-        <div v-if="aiExplanation" class="ai-note text-block">
-          {{ aiExplanation }}
+        <div v-if="aiExplanation" class="ai-note text-block markdown-body" v-html="renderMarkdown(aiExplanation)">
+        </div>
+
+        <div v-if="aiExplanation" class="followup-entry">
+          <el-button type="warning" plain class="full-button" @click="followupVisible = true">
+            还有没看懂的地方？继续追问
+          </el-button>
         </div>
       </div>
     </el-dialog>
+
+    <el-dialog v-model="generatorVisible" title="AI 生成习题" width="560px">
+      <el-form label-position="top" class="generator-form">
+        <el-form-item label="课程 / 科目">
+          <el-select v-model="generatorForm.subject" placeholder="请选择科目">
+            <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="知识点 / 练习主题">
+          <el-input v-model="generatorForm.topic" placeholder="例如：递归、二叉树遍历、极限定义、数据库索引" />
+        </el-form-item>
+        <div class="generator-grid">
+          <el-form-item label="难度">
+            <el-select v-model="generatorForm.difficulty">
+              <el-option label="简单" value="easy" />
+              <el-option label="中等" value="medium" />
+              <el-option label="困难" value="hard" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="题型">
+            <el-select v-model="generatorForm.question_type">
+              <el-option label="单选题" value="single_choice" />
+              <el-option label="多选题" value="multiple_choice" />
+              <el-option label="填空题" value="fill_blank" />
+              <el-option label="问答题" value="essay" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="生成数量">
+            <el-input-number v-model="generatorForm.count" :min="1" :max="10" />
+          </el-form-item>
+        </div>
+        <el-button type="primary" class="full-button" :loading="generatorLoading" @click="generateAIQuestions">
+          开始生成并保存到题库
+        </el-button>
+      </el-form>
+    </el-dialog>
+
+    <QuestionFollowupDialog
+      v-model="followupVisible"
+      :user-id="user.id"
+      scenario="question_explain_followup"
+      :conversation-key="String(currentQuestion?.id || '')"
+      :title="`${currentQuestion?.title || '题目'} · 详细讲解追问`"
+      :subject="currentQuestion?.subject || ''"
+      :context="followupContext"
+      :intro-message="followupIntro"
+      :segment-options="explanationSegments"
+      placeholder="你也可以直接补充自己的问题，比如：能否换一种更简单的讲法？"
+    />
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import { marked } from 'marked'
 import api from '../api'
+import QuestionFollowupDialog from '../components/QuestionFollowupDialog.vue'
 
 const router = useRouter()
+const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const loading = ref(false)
 const categoryLoading = ref(false)
 const questions = ref([])
@@ -205,11 +275,40 @@ const detailVisible = ref(false)
 const currentQuestion = ref(null)
 const aiExplanation = ref('')
 const aiLoading = ref(false)
+const followupVisible = ref(false)
+const generatorVisible = ref(false)
+const generatorLoading = ref(false)
+const generatorForm = ref({
+  subject: '',
+  topic: '',
+  difficulty: 'medium',
+  question_type: 'single_choice',
+  count: 5
+})
+
+const explanationSegments = computed(() => splitExplanationSegments(aiExplanation.value))
+const followupIntro = computed(() => {
+  if (!currentQuestion.value) return ''
+  return `你可以继续围绕这道题追问我。\n\n- 勾选你在详细讲解里没看懂的部分\n- 或者直接输入你还想问的问题\n- 这道题的追问记录会单独保存，之后还能继续回来追问`
+})
+const followupContext = computed(() => {
+  if (!currentQuestion.value) return ''
+  return [
+    `题目：${currentQuestion.value.title}`,
+    `题干：${currentQuestion.value.content}`,
+    `正确答案：${currentQuestion.value.correct_answer || ''}`,
+    `标准解析：${currentQuestion.value.explanation || ''}`,
+    `AI详细讲解：${aiExplanation.value || ''}`
+  ].filter(Boolean).join('\n')
+})
 
 onMounted(async () => {
   await loadSubjects()
   await loadCategories()
   await loadQuestions()
+  if (subjects.value.length && !generatorForm.value.subject) {
+    generatorForm.value.subject = subjects.value[0]
+  }
 })
 
 watch(() => filters.value.subject, (subject) => {
@@ -226,6 +325,9 @@ const loadSubjects = async () => {
   try {
     const data = await api.getSubjects()
     subjects.value = data.subjects
+    if (!generatorForm.value.subject && subjects.value.length) {
+      generatorForm.value.subject = subjects.value[0]
+    }
   } catch (error) {
     console.error(error)
   }
@@ -311,6 +413,7 @@ const viewDetail = async (id) => {
   try {
     currentQuestion.value = await api.getQuestionFull(id)
     aiExplanation.value = ''
+    followupVisible.value = false
     detailVisible.value = true
   } catch (error) {
     console.error(error)
@@ -324,9 +427,54 @@ const getAIExplanation = async () => {
     aiExplanation.value = data.explanation
   } catch (error) {
     console.error(error)
+    ElMessage.error('AI详细讲解获取失败')
   } finally {
     aiLoading.value = false
   }
+}
+
+async function generateAIQuestions() {
+  if (!generatorForm.value.subject || !generatorForm.value.topic.trim()) {
+    ElMessage.warning('请先选择科目并填写知识点')
+    return
+  }
+  generatorLoading.value = true
+  try {
+    const result = await api.generateAIQuestions({
+      ...generatorForm.value,
+      topic: generatorForm.value.topic.trim(),
+      user_id: user.value.id
+    })
+    ElMessage.success(result.message || 'AI习题已生成')
+    generatorVisible.value = false
+    filters.value.subject = generatorForm.value.subject
+    if (!filters.value.category) {
+      filters.value.category = ''
+    }
+    await Promise.all([loadCategories(), loadQuestions()])
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || 'AI习题生成失败')
+  } finally {
+    generatorLoading.value = false
+  }
+}
+
+function renderMarkdown(text) {
+  return marked.parse(text || '')
+}
+
+function splitExplanationSegments(text) {
+  const raw = String(text || '').trim()
+  if (!raw) return []
+  const sections = raw
+    .split(/\n{2,}/)
+    .map(item => item.replace(/^#{1,6}\s*/gm, '').trim())
+    .filter(item => item.length >= 12)
+    .slice(0, 8)
+  return sections.map(item => ({
+    label: item.length > 48 ? `${item.slice(0, 48)}...` : item,
+    value: item
+  }))
 }
 </script>
 
@@ -399,6 +547,13 @@ const getAIExplanation = async () => {
   gap: 8px;
 }
 
+.title-cell {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
 .detail-dialog {
   display: grid;
   gap: 18px;
@@ -459,5 +614,39 @@ const getAIExplanation = async () => {
 
 .full-button {
   width: 100%;
+}
+
+.followup-entry {
+  display: grid;
+  gap: 10px;
+}
+
+.markdown-body :deep(h1),
+.markdown-body :deep(h2),
+.markdown-body :deep(h3),
+.markdown-body :deep(h4) {
+  margin-top: 0;
+}
+
+.markdown-body :deep(ul),
+.markdown-body :deep(ol) {
+  padding-left: 20px;
+}
+
+.generator-form {
+  display: grid;
+  gap: 6px;
+}
+
+.generator-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 760px) {
+  .generator-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

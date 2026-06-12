@@ -90,6 +90,16 @@
           <div class="text-block">{{ aiAnalysis }}</div>
         </div>
 
+        <div v-if="submitted" class="followup-entry-card">
+          <div>
+            <strong>智能复盘助手</strong>
+            <p>围绕这道题继续追问，我会结合你的作答、标准答案和解析继续讲解。</p>
+          </div>
+          <el-button type="warning" plain @click="followupVisible = true">
+            打开智能复盘助手
+          </el-button>
+        </div>
+
         <div class="action-buttons">
           <el-button type="primary" size="large" @click="nextQuestion">
             <el-icon><DArrowRight /></el-icon>
@@ -104,14 +114,28 @@
         </div>
       </section>
     </el-card>
+
+    <QuestionFollowupDialog
+      v-model="followupVisible"
+      :user-id="user.id"
+      scenario="practice_followup"
+      :conversation-key="String(result?.id || '')"
+      :title="`${question?.subject || ''} · ${question?.title || '当前题目'} · 题后复盘`"
+      :subject="question?.subject || ''"
+      :context="followupContext"
+      :intro-message="followupIntro"
+      :segment-options="followupSegments"
+      placeholder="例如：为什么这里应该选 B？你能再画一个遍历过程图给我吗？"
+    />
   </div>
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import QuestionFollowupDialog from '../components/QuestionFollowupDialog.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -126,6 +150,40 @@ const result = ref(null)
 const correctAnswer = ref('')
 const explanation = ref('')
 const aiAnalysis = ref('')
+const followupVisible = ref(false)
+
+const followupSegments = computed(() => {
+  const blocks = [aiAnalysis.value, explanation.value]
+    .map(text => String(text || '').trim())
+    .filter(Boolean)
+    .flatMap(text => text.split(/\n{2,}/))
+    .map(text => text.replace(/^#{1,6}\s*/gm, '').trim())
+    .filter(text => text.length >= 12)
+    .slice(0, 8)
+  return blocks.map(text => ({
+    label: text.length > 48 ? `${text.slice(0, 48)}...` : text,
+    value: text
+  }))
+})
+
+const followupIntro = computed(() => {
+  const outcome = result.value?.is_correct
+    ? '你这道题答对了，我们可以继续往“为什么这样想”再深挖一层。'
+    : '这道题答错了没关系，我们就借这次机会把知识点真正吃透。'
+  return `${outcome}\n\n你可以：\n- 勾选刚才讲解里还没看懂的部分\n- 直接问我为什么正确答案是 **${correctAnswer.value || '当前答案'}**\n- 让我换一个更直观的例子或图解继续讲`
+})
+
+const followupContext = computed(() => {
+  return [
+    `题目：${question.value?.title || ''}`,
+    `题干：${question.value?.content || ''}`,
+    `我的答案：${userAnswer.value || ''}`,
+    `正确答案：${correctAnswer.value || ''}`,
+    `标准解析：${explanation.value || ''}`,
+    `AI分析：${aiAnalysis.value || ''}`,
+    `作答结果：${result.value?.is_correct ? '正确' : '错误'}`
+  ].filter(Boolean).join('\n')
+})
 
 const timeSpent = ref(0)
 let timer = null
@@ -151,6 +209,7 @@ const loadQuestion = async () => {
     correctAnswer.value = ''
     explanation.value = ''
     timeSpent.value = 0
+    followupVisible.value = false
   } catch (error) {
     console.error(error)
     ElMessage.error('加载题目失败')
@@ -226,6 +285,7 @@ const submitAnswer = async () => {
     aiAnalysis.value = result.value.ai_analysis
 
     submitted.value = true
+    followupVisible.value = true
 
     if (result.value.is_correct) {
       ElMessage.success('回答正确！')
@@ -425,6 +485,23 @@ const nextQuestion = async () => {
   color: var(--color-primary);
 }
 
+.followup-entry-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  background: #fffaf0;
+  border: 1px solid #fde68a;
+  border-radius: var(--radius);
+}
+
+.followup-entry-card p {
+  margin: 6px 0 0;
+  color: #7c5c00;
+  line-height: 1.7;
+}
+
 @media (max-width: 760px) {
   .practice-card :deep(.el-card__body) {
     padding: 16px;
@@ -441,6 +518,10 @@ const nextQuestion = async () => {
   .action-buttons .el-button {
     width: 100%;
   }
+
+  .followup-entry-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 </style>
-

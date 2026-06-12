@@ -2,6 +2,10 @@
   <div class="page-stack">
     <section class="tutor-hero">
       <el-card>
+        <div v-if="linkedHint" class="linked-banner">
+          <el-tag type="primary" effect="plain">联动入口</el-tag>
+          <span>{{ linkedHint }}</span>
+        </div>
         <div class="tutor-info">
           <div class="tutor-icon"><el-icon><MagicStick /></el-icon></div>
           <div class="hero-copy">
@@ -98,6 +102,17 @@
               </div>
               <div class="msg-bubble" :class="{ streaming: msg.streaming }">
                 <div v-html="renderContent(msg.content)"></div>
+                <div v-if="msg.citations?.length" class="citation-strip">
+                  <strong>引用资料</strong>
+                  <button
+                    v-for="cite in msg.citations"
+                    :key="cite.chunk_id"
+                    type="button"
+                    class="citation-chip"
+                  >
+                    {{ cite.title }} / {{ cite.chapter || '未分章' }}
+                  </button>
+                </div>
                 <div v-if="msg.streaming" class="cursor-blink">|</div>
               </div>
             </div>
@@ -132,10 +147,12 @@
 
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
 
+const route = useRoute()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const messages = ref([])
 const inputMsg = ref('')
@@ -154,6 +171,12 @@ const latestAssistantMessage = computed(() => {
 
 const profileCompleteness = computed(() => {
   return `${Math.round((profile.value?.profile_completeness || 0) * 100)}%`
+})
+const linkedHint = computed(() => {
+  if (!route.query.source) return ''
+  if (route.query.source === 'knowledge-search') return '你是从知识库检索结果跳转过来的，当前上下文已自动带入相关课程片段。'
+  if (route.query.source === 'material') return '你是从课程资料页跳转过来的，当前辅导会优先围绕该课程资料展开。'
+  return '当前辅导上下文已根据上一个模块自动带入。'
 })
 
 const suggestedPrompts = computed(() => {
@@ -176,11 +199,16 @@ const suggestedPrompts = computed(() => {
 })
 
 onMounted(async () => {
-  messages.value.push({
-    role: 'assistant',
-    content: '你好，我是你的 AI 学习导师。你可以直接问概念、贴题目、要代码示例，或者告诉我你卡住的步骤。'
-  })
-  await Promise.all([loadSubjects(), loadStats(), loadProfile()])
+  if (typeof route.query.subject === 'string' && route.query.subject) {
+    selectedSubject.value = route.query.subject
+  }
+  if (typeof route.query.context === 'string' && route.query.context) {
+    contextNote.value = route.query.context
+  }
+  if (typeof route.query.prompt === 'string' && route.query.prompt) {
+    inputMsg.value = route.query.prompt
+  }
+  await Promise.all([loadSubjects(), loadStats(), loadProfile(), loadConversation()])
 })
 
 async function loadSubjects() {
@@ -203,6 +231,38 @@ async function loadProfile() {
     if (res.exists) {
       profile.value = res.profile
     }
+  } catch {}
+}
+
+async function loadConversation() {
+  try {
+    const res = await api.getConversation(user.value.id, { scenario: 'tutor' })
+    if (res.exists && res.conversation?.messages?.length) {
+      messages.value = res.conversation.messages
+      if (res.conversation.subject && !selectedSubject.value) {
+        selectedSubject.value = res.conversation.subject
+      }
+      if (res.conversation.context_summary) {
+        contextNote.value = res.conversation.context_summary
+      }
+      scrollToBottom()
+      return
+    }
+  } catch {}
+
+  const initialMessages = [{
+    role: 'assistant',
+    content: '你好，我是你的 AI 学习导师。你可以直接问概念、贴题目、要代码示例，或者告诉我你卡住的步骤。'
+  }]
+  messages.value = initialMessages
+  try {
+    await api.ensureConversation(user.value.id, {
+      scenario: 'tutor',
+      title: 'AI 智能辅导',
+      subject: selectedSubject.value || null,
+      context_summary: contextNote.value || '',
+      initial_messages: initialMessages
+    })
   } catch {}
 }
 
@@ -235,8 +295,20 @@ async function sendMessage() {
     for await (const chunk of api.tutorStreamFetch({
       question: msg,
       context: contextParts.join('\n'),
-      profile: profileData
+      profile: profileData,
+      user_id: user.value.id,
+      subject: selectedSubject.value,
+      scenario: 'tutor',
+      title: 'AI 智能辅导',
+      history: messages.value.filter(item => !item.streaming).map(item => ({
+        role: item.role,
+        content: item.content,
+        citations: item.citations || []
+      }))
     })) {
+      if (chunk.citations && messages.value[aiMsgIndex]) {
+        messages.value[aiMsgIndex].citations = chunk.citations
+      }
       if (messages.value[aiMsgIndex]) {
         messages.value[aiMsgIndex].content += chunk.content || ''
       }
@@ -262,10 +334,19 @@ function applyPrompt(prompt) {
 }
 
 function clearConversation() {
-  messages.value = [{
+  const initialMessages = [{
     role: 'assistant',
     content: '我们重新开始这轮辅导吧。你可以直接贴题目，或者告诉我你卡在哪一步。'
   }]
+  messages.value = initialMessages
+  api.clearConversationHistory(user.value.id, { scenario: 'tutor' }).catch(() => {})
+  api.ensureConversation(user.value.id, {
+    scenario: 'tutor',
+    title: 'AI 智能辅导',
+    subject: selectedSubject.value || null,
+    context_summary: contextNote.value || '',
+    initial_messages: initialMessages
+  }).catch(() => {})
 }
 
 async function copyLatestAnswer() {
@@ -491,6 +572,32 @@ function formatPercent(value) {
 .msg-bubble :deep(code) {
   font-family: 'Fira Code', monospace;
   font-size: 13px;
+}
+
+.citation-strip {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.citation-strip strong {
+  width: 100%;
+  color: #0f766e;
+  font-size: 12px;
+}
+
+.citation-chip {
+  padding: 5px 8px;
+  border: 1px solid #99f6e4;
+  border-radius: 6px;
+  background: #f0fdfa;
+  color: #0f766e;
+  font-size: 12px;
+  text-align: left;
 }
 
 .cursor-blink {

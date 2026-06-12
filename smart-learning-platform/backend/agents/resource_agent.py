@@ -2,6 +2,35 @@ from .base import ai_client
 import json
 import re
 
+
+def extract_json_object(text: str):
+    if not text:
+        return None
+    fenced = re.search(r"```json\s*([\s\S]*?)```", text, re.IGNORECASE)
+    candidates = [fenced.group(1).strip()] if fenced else []
+    candidates.append(text.strip())
+
+    decoder = json.JSONDecoder()
+    for candidate in candidates:
+        for index, char in enumerate(candidate):
+            if char != "{":
+                continue
+            try:
+                parsed, _ = decoder.raw_decode(candidate[index:])
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                continue
+    return None
+
+
+def normalize_resource_content(resource_type: str, content):
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, (dict, list)):
+        return json.dumps(content, ensure_ascii=False, indent=2)
+    return str(content or "")
+
 class ResourceAgent:
     """多智能体协同的资源生成Agent — 5种以上多模态学习资源"""
 
@@ -36,18 +65,21 @@ class ResourceAgent:
             temperature=0.7
         )
         try:
-            json_match = re.search(r'\{[\s\S]*\}', result)
-            if json_match:
-                parsed = json.loads(json_match.group())
+            parsed = extract_json_object(result)
+            if parsed:
                 parsed.setdefault("type", resource_type)
                 parsed.setdefault("title", topic)
+                parsed.setdefault("difficulty", difficulty)
+                parsed.setdefault("tags", [topic])
+                parsed.setdefault("estimated_minutes", 5)
+                parsed["content"] = normalize_resource_content(resource_type, parsed.get("content", ""))
                 return parsed
         except:
             pass
         return {
             "type": resource_type,
             "title": topic,
-            "content": result,
+            "content": normalize_resource_content(resource_type, result),
             "tags": [topic],
             "difficulty": difficulty,
             "estimated_minutes": 5

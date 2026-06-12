@@ -39,6 +39,8 @@ class QuestionResponse(BaseModel):
     difficulty: str
     subject: str
     category: Optional[str] = None
+    ai_generated: bool = False
+    source_topic: Optional[str] = None
     options: Optional[str] = None
     created_at: datetime
 

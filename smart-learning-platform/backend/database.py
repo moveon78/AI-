@@ -34,6 +34,8 @@ class Question(Base):
     difficulty = Column(String)  # easy, medium, hard
     subject = Column(String)  # math, physics, chemistry, etc.
     category = Column(String, index=True)  # 专业方向/专题题库
+    ai_generated = Column(Boolean, default=False, index=True)
+    source_topic = Column(String, nullable=True)
     options = Column(Text)  # JSON string for options
     correct_answer = Column(Text)
     explanation = Column(Text)
@@ -92,6 +94,26 @@ def _run_lightweight_migrations():
     with engine.begin() as connection:
         if "category" not in columns:
             connection.execute(text("ALTER TABLE questions ADD COLUMN category VARCHAR"))
+        if "ai_generated" not in columns:
+            connection.execute(text("ALTER TABLE questions ADD COLUMN ai_generated BOOLEAN DEFAULT 0"))
+        if "source_topic" not in columns:
+            connection.execute(text("ALTER TABLE questions ADD COLUMN source_topic VARCHAR"))
+
+    if "generated_resources" in inspector.get_table_names():
+        resource_columns = {column["name"] for column in inspector.get_columns("generated_resources")}
+        with engine.begin() as connection:
+            if "citations" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN citations JSON"))
+            if "workflow_id" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN workflow_id VARCHAR"))
+            if "learning_status" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN learning_status VARCHAR DEFAULT 'active'"))
+            if "progress_percent" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN progress_percent INTEGER DEFAULT 0"))
+            if "last_studied_at" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN last_studied_at DATETIME"))
+            if "completed_at" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN completed_at DATETIME"))
 
 
 class StudentProfile(Base):
@@ -111,6 +133,24 @@ class StudentProfile(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User", backref="profile")
+
+
+class ChatConversation(Base):
+    __tablename__ = "chat_conversations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    scenario = Column(String, index=True)  # tutor / practice_followup
+    conversation_key = Column(String, index=True, nullable=True)
+    subject = Column(String, index=True, nullable=True)
+    title = Column(String, nullable=True)
+    context_summary = Column(Text, nullable=True)
+    messages = Column(JSON, default=list)
+    extra = Column(JSON, default=dict)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="chat_conversations")
 
 
 class LearningPath(Base):
@@ -146,6 +186,12 @@ class GeneratedResource(Base):
     estimated_minutes = Column(Integer, default=5)
     safety_status = Column(String, default="passed")
     source_agent = Column(String)
+    citations = Column(JSON, default=list)
+    workflow_id = Column(String, nullable=True, index=True)
+    learning_status = Column(String, default="active", index=True)  # active / in_progress / completed
+    progress_percent = Column(Integer, default=0)
+    last_studied_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", backref="generated_resources")
@@ -168,3 +214,80 @@ class ImportRecord(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", backref="import_records")
+
+
+class CourseMaterial(Base):
+    __tablename__ = "course_materials"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    title = Column(String, index=True)
+    subject = Column(String, index=True)
+    source_type = Column(String, default="text")  # markdown / txt / pdf / manual
+    source_name = Column(String, nullable=True)
+    source_url = Column(String, nullable=True)
+    chapters = Column(JSON, default=list)
+    knowledge_points = Column(JSON, default=list)
+    content = Column(Text)
+    chunk_count = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="course_materials")
+
+
+class KnowledgeChunk(Base):
+    __tablename__ = "knowledge_chunks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    material_id = Column(Integer, ForeignKey("course_materials.id"), index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    subject = Column(String, index=True)
+    chapter_title = Column(String, nullable=True)
+    chunk_index = Column(Integer, default=0)
+    content = Column(Text)
+    keywords = Column(JSON, default=list)
+    source_title = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    material = relationship("CourseMaterial", backref="chunks")
+    user = relationship("User", backref="knowledge_chunks")
+
+
+class AgentWorkflowLog(Base):
+    __tablename__ = "agent_workflow_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    workflow_id = Column(String, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=True)
+    scenario = Column(String, index=True)  # profile / resource / tutor / path / evaluate
+    step_name = Column(String)
+    agent_name = Column(String)
+    status = Column(String, default="completed")
+    input_summary = Column(Text, nullable=True)
+    output_summary = Column(Text, nullable=True)
+    citations = Column(JSON, default=list)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User", backref="agent_workflow_logs")
+
+
+class LearningEvaluation(Base):
+    __tablename__ = "learning_evaluations"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    subject = Column(String, index=True, nullable=True)
+    overall_score = Column(Float, default=0.0)
+    dimensions = Column(JSON, default=dict)
+    strengths = Column(JSON, default=list)
+    weaknesses_to_address = Column(JSON, default=list)
+    specific_feedback = Column(Text)
+    next_focus_recommendations = Column(JSON, default=list)
+    motivational_message = Column(Text)
+    quick_stats = Column(JSON, default=dict)
+    report = Column(Text)
+    adjusted_path_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    user = relationship("User", backref="learning_evaluations")

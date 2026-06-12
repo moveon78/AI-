@@ -41,12 +41,17 @@
             {{ formatDate(row.created_at) }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="130" fixed="right">
+        <el-table-column label="操作" width="190" fixed="right">
           <template #default="{ row }">
-            <el-button size="small" @click="viewAnalysis(row)">
-              <el-icon><View /></el-icon>
-              分析
-            </el-button>
+            <div class="history-actions">
+              <el-button size="small" @click="viewAnalysis(row)">
+                <el-icon><View /></el-icon>
+                分析
+              </el-button>
+              <el-button size="small" type="primary" plain @click="openFollowup(row)">
+                追问
+              </el-button>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -65,22 +70,61 @@
         </div>
 
         <div class="analysis-box text-block">
-          {{ currentRecord.ai_analysis || '暂无 AI 分析' }}
+          <div class="markdown-body" v-html="renderMarkdown(currentRecord.ai_analysis || '暂无 AI 分析')"></div>
         </div>
+        <el-button type="primary" class="full-button" @click="openFollowup(currentRecord)">
+          继续追问这道题
+        </el-button>
       </div>
     </el-dialog>
+
+    <QuestionFollowupDialog
+      v-model="followupVisible"
+      :user-id="user.id"
+      scenario="practice_followup"
+      :conversation-key="String(currentRecord?.id || selectedFollowupRecord?.id || '')"
+      :title="`${selectedFollowupRecord?.question?.title || '题目'} · 练习历史追问`"
+      :subject="selectedFollowupRecord?.question?.subject || ''"
+      :context="followupContext"
+      :intro-message="followupIntro"
+      :segment-options="followupSegments"
+      placeholder="例如：我为什么会在这一步想错？能不能再给我一个对比例子？"
+    />
   </div>
 </template>
 
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { marked } from 'marked'
 import api from '../api'
+import QuestionFollowupDialog from '../components/QuestionFollowupDialog.vue'
 
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const loading = ref(false)
 const records = ref([])
 const analysisVisible = ref(false)
 const currentRecord = ref(null)
+const selectedFollowupRecord = ref(null)
+const followupVisible = ref(false)
+
+const followupSegments = computed(() => splitAnalysisSegments(selectedFollowupRecord.value?.ai_analysis || ''))
+const followupIntro = computed(() => {
+  if (!selectedFollowupRecord.value?.question) return ''
+  return `这是你之前做过的一道题，我们可以继续复盘。\n\n你可以勾选 AI 分析里还没看懂的地方，或者直接输入你想继续追问的问题。`
+})
+const followupContext = computed(() => {
+  const record = selectedFollowupRecord.value
+  if (!record?.question) return ''
+  return [
+    `题目：${record.question.title}`,
+    `题干：${record.question.content || ''}`,
+    `我的答案：${record.user_answer || ''}`,
+    `正确答案：${record.question.correct_answer || ''}`,
+    `标准解析：${record.question.explanation || ''}`,
+    `AI分析：${record.ai_analysis || ''}`,
+    `作答结果：${record.is_correct ? '正确' : '错误'}`
+  ].filter(Boolean).join('\n')
+})
 
 onMounted(async () => {
   await loadHistory()
@@ -113,9 +157,35 @@ const viewAnalysis = (record) => {
   currentRecord.value = record
   analysisVisible.value = true
 }
+
+function openFollowup(record) {
+  selectedFollowupRecord.value = record
+  followupVisible.value = true
+}
+
+function renderMarkdown(content) {
+  return marked.parse(content || '')
+}
+
+function splitAnalysisSegments(text) {
+  return String(text || '')
+    .split(/\n{2,}/)
+    .map(item => item.replace(/^#{1,6}\s*/gm, '').trim())
+    .filter(item => item.length >= 12)
+    .slice(0, 8)
+    .map(item => ({
+      label: item.length > 48 ? `${item.slice(0, 48)}...` : item,
+      value: item
+    }))
+}
 </script>
 
 <style scoped>
+.history-actions {
+  display: flex;
+  gap: 8px;
+}
+
 .analysis-dialog {
   display: grid;
   gap: 16px;
@@ -146,5 +216,20 @@ const viewAnalysis = (record) => {
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
 }
-</style>
 
+.full-button {
+  width: 100%;
+}
+
+.markdown-body :deep(h1),
+.markdown-body :deep(h2),
+.markdown-body :deep(h3),
+.markdown-body :deep(h4) {
+  margin-top: 0;
+}
+
+.markdown-body :deep(ul),
+.markdown-body :deep(ol) {
+  padding-left: 20px;
+}
+</style>

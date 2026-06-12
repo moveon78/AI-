@@ -12,12 +12,15 @@
             <p>基于你的画像和练习数据，AI 规划的科学学习路线</p>
           </div>
           <div class="path-controls">
-            <el-select v-model="selectedSubject" placeholder="选择科目">
+            <el-select v-model="selectedSubject" placeholder="选择科目" @change="loadEvaluations">
               <el-option v-for="s in subjects" :key="s" :label="s" :value="s" />
             </el-select>
             <el-button type="primary" @click="generatePath" :loading="generating" :disabled="!selectedSubject">
               <el-icon><MagicStick /></el-icon>
               生成学习路径
+            </el-button>
+            <el-button @click="runEvaluation" :loading="evaluating" :disabled="!selectedSubject">
+              学习评估
             </el-button>
           </div>
         </div>
@@ -121,8 +124,33 @@
                   {{ topic }}
                 </el-tag>
               </div>
+              <el-button type="primary" plain size="small" @click="advanceCurrentPath" :loading="advancing">
+                完成当前阶段
+              </el-button>
             </template>
             <el-empty v-else description="暂无当前阶段" :image-size="70" />
+          </div>
+        </el-card>
+
+        <el-card>
+          <div class="side-section">
+            <h4>最近评估</h4>
+            <template v-if="latestEvaluation">
+              <div class="score-ring">{{ Number(latestEvaluation.overall_score || 0).toFixed(0) }}</div>
+              <p>{{ latestEvaluation.motivational_message || latestEvaluation.specific_feedback }}</p>
+              <div class="stage-tags">
+                <el-tag
+                  v-for="item in (latestEvaluation.weaknesses_to_address || []).slice(0, 4)"
+                  :key="item"
+                  type="danger"
+                  size="small"
+                  effect="plain"
+                >
+                  {{ item }}
+                </el-tag>
+              </div>
+            </template>
+            <el-empty v-else description="暂无评估报告" :image-size="70" />
           </div>
         </el-card>
 
@@ -143,6 +171,31 @@
           </div>
         </el-card>
       </aside>
+    </section>
+
+    <section v-if="latestEvaluation" class="evaluation-report">
+      <el-card>
+        <div class="section-title compact">
+          <div>
+            <h3>学习效果评估报告</h3>
+            <p>评估结果会反向触发路径调整和后续资源推荐。</p>
+          </div>
+          <el-tag type="success" effect="plain">已入库</el-tag>
+        </div>
+        <div class="report-grid">
+          <div class="dimension-list">
+            <div
+              v-for="(score, key) in latestEvaluation.dimensions || {}"
+              :key="key"
+              class="dimension-row"
+            >
+              <span>{{ dimensionLabel(key) }}</span>
+              <el-progress :percentage="Number(score || 0)" :stroke-width="8" />
+            </div>
+          </div>
+          <div class="markdown-body" v-html="renderMarkdown(latestEvaluation.report || latestEvaluation.specific_feedback || '')"></div>
+        </div>
+      </el-card>
     </section>
 
     <!-- 空状态 -->
@@ -167,6 +220,7 @@
 import { computed, ref, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { marked } from 'marked'
 import api from '../api'
 
 const route = useRoute()
@@ -176,6 +230,9 @@ const currentPath = ref(null)
 const subjects = ref([])
 const selectedSubject = ref('')
 const generating = ref(false)
+const evaluating = ref(false)
+const advancing = ref(false)
+const evaluations = ref([])
 
 const stageCount = computed(() => currentPath.value?.stages?.length || 0)
 const resourceCount = computed(() => {
@@ -190,6 +247,7 @@ const currentStage = computed(() => {
   const index = Math.max((currentPath.value?.current_stage || 1) - 1, 0)
   return currentPath.value?.stages?.[index] || null
 })
+const latestEvaluation = computed(() => normalizeEvaluation(evaluations.value[0] || null))
 const linkedHint = computed(() => {
   if (route.query.source !== 'recommendation') return ''
   const topic = route.query.topic ? `，优先衔接 ${route.query.topic}` : ''
@@ -200,7 +258,7 @@ onMounted(async () => {
   if (typeof route.query.subject === 'string' && route.query.subject) {
     selectedSubject.value = route.query.subject
   }
-  await Promise.all([loadSubjects(), loadPaths()])
+  await Promise.all([loadSubjects(), loadPaths(), loadEvaluations()])
 })
 
 async function loadSubjects() {
@@ -227,6 +285,14 @@ async function loadPaths() {
   } catch {}
 }
 
+async function loadEvaluations() {
+  try {
+    const params = selectedSubject.value ? { subject: selectedSubject.value } : {}
+    const data = await api.getEvaluations(user.value.id, params)
+    evaluations.value = data.evaluations || []
+  } catch {}
+}
+
 async function generatePath() {
   if (!selectedSubject.value) return
 
@@ -246,7 +312,7 @@ async function generatePath() {
     })
     currentPath.value = path
     ElMessage.success('学习路径已生成！')
-    await loadPaths()
+    await Promise.all([loadPaths(), loadEvaluations()])
   } catch (e) {
     ElMessage.error('生成路径失败')
   } finally {
@@ -254,9 +320,50 @@ async function generatePath() {
   }
 }
 
+async function runEvaluation() {
+  if (!selectedSubject.value) return
+  let profileData = null
+  let statsData = {}
+  try { const p = await api.getProfile(user.value.id); if (p.exists) profileData = p.profile } catch {}
+  try { statsData = await api.getPracticeStatistics(user.value.id) } catch {}
+  evaluating.value = true
+  try {
+    const result = await api.evaluateLearning({
+      user_id: user.value.id,
+      subject: selectedSubject.value,
+      profile: profileData,
+      stats: statsData
+    })
+    ElMessage.success(result.adjusted_path_id ? '评估完成，学习路径已自动调整' : '评估报告已生成')
+    await Promise.all([loadEvaluations(), loadPaths()])
+  } catch {
+    ElMessage.error('评估失败')
+  } finally {
+    evaluating.value = false
+  }
+}
+
+async function advanceCurrentPath() {
+  if (!currentPath.value?.id) return
+  advancing.value = true
+  try {
+    await api.advancePath(currentPath.value.id, {
+      user_id: user.value.id,
+      event: { action: 'complete_stage', stage: currentPath.value.current_stage || 1 }
+    })
+    ElMessage.success('当前阶段已完成')
+    await loadPaths()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || '阶段更新失败')
+  } finally {
+    advancing.value = false
+  }
+}
+
 function switchPath(p) {
   currentPath.value = p
   if (p.subject && p.subject !== 'general') selectedSubject.value = p.subject
+  loadEvaluations()
 }
 
 function stageStatus(index) {
@@ -266,6 +373,131 @@ function stageStatus(index) {
     done: index + 1 < current,
     upcoming: index + 1 > current
   }
+}
+
+function cleanJsonLikeText(text) {
+  return String(text || '')
+    .replace(/```json/gi, '')
+    .replace(/```/g, '')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, '"')
+    .replace(/：/g, ':')
+    .trim()
+}
+
+function parseJsonLikeText(text) {
+  const cleaned = cleanJsonLikeText(text)
+  if (!cleaned) return null
+  const directCandidates = [cleaned]
+  const match = cleaned.match(/\{[\s\S]*\}/)
+  if (match) directCandidates.unshift(match[0])
+
+  for (const candidate of directCandidates) {
+    try {
+      return JSON.parse(candidate)
+    } catch {}
+  }
+  return null
+}
+
+function normalizeStringList(value) {
+  if (Array.isArray(value)) return value.map(item => String(item).trim()).filter(Boolean)
+  if (typeof value === 'string' && value.trim()) {
+    return value
+      .split(/[\n,;；]/)
+      .map(item => item.replace(/^[-*]\s*/, '').trim())
+      .filter(Boolean)
+  }
+  return []
+}
+
+function normalizeEvaluation(raw) {
+  if (!raw) return null
+
+  let payload = { ...raw }
+  const embedded = parseJsonLikeText(raw.report) || parseJsonLikeText(raw.specific_feedback)
+  if (embedded && typeof embedded === 'object') {
+    payload = { ...payload, ...embedded }
+  }
+
+  const dimensions = payload.dimensions && typeof payload.dimensions === 'object' ? payload.dimensions : {}
+  const quickDimensions = payload.quick_stats?.dimensions && typeof payload.quick_stats.dimensions === 'object'
+    ? payload.quick_stats.dimensions
+    : {}
+
+  const overallScore = Number(payload.overall_score ?? payload.quick_stats?.overall_score ?? 0) || 0
+  const normalized = {
+    ...payload,
+    overall_score: overallScore,
+    dimensions: {
+      accuracy_score: Number(dimensions.accuracy_score ?? quickDimensions.accuracy_score ?? 0) || 0,
+      efficiency_score: Number(dimensions.efficiency_score ?? quickDimensions.efficiency_score ?? 0) || 0,
+      stability_score: Number(dimensions.stability_score ?? quickDimensions.stability_score ?? 0) || 0,
+      progress_score: Number(dimensions.progress_score ?? quickDimensions.progress_score ?? 0) || 0,
+      coverage_score: Number(dimensions.coverage_score ?? quickDimensions.coverage_score ?? 0) || 0
+    },
+    strengths: normalizeStringList(payload.strengths),
+    weaknesses_to_address: normalizeStringList(payload.weaknesses_to_address),
+    next_focus_recommendations: normalizeStringList(payload.next_focus_recommendations),
+    specific_feedback: typeof payload.specific_feedback === 'string' ? cleanJsonLikeText(payload.specific_feedback) : '',
+    motivational_message: typeof payload.motivational_message === 'string' ? payload.motivational_message.trim() : ''
+  }
+
+  normalized.report = buildEvaluationReport(normalized)
+  return normalized
+}
+
+function buildEvaluationReport(evaluation) {
+  if (!evaluation) return ''
+  const strengths = evaluation.strengths?.length
+    ? evaluation.strengths.map(item => `- ${item}`).join('\n')
+    : '- 暂无明显优势摘要，建议继续积累练习数据。'
+  const weaknesses = evaluation.weaknesses_to_address?.length
+    ? evaluation.weaknesses_to_address.map(item => `- ${item}`).join('\n')
+    : '- 当前暂无突出短板，可继续保持。'
+  const nextFocus = evaluation.next_focus_recommendations?.length
+    ? evaluation.next_focus_recommendations.map(item => `- ${item}`).join('\n')
+    : '- 建议继续完成当前学习路径中的阶段任务。'
+  const feedback = evaluation.specific_feedback || '系统已完成本次学习效果评估。'
+
+  return [
+    '# 学习效果评估报告',
+    '',
+    '## 综合得分',
+    '',
+    `${Number(evaluation.overall_score || 0).toFixed(0)}`,
+    '',
+    '## 优势',
+    '',
+    strengths,
+    '',
+    '## 待提升',
+    '',
+    weaknesses,
+    '',
+    '## 个性化反馈',
+    '',
+    feedback,
+    '',
+    '## 下一步建议',
+    '',
+    nextFocus
+  ].join('\n')
+}
+
+function renderMarkdown(text) {
+  return marked.parse(text || '')
+}
+
+function dimensionLabel(key) {
+  const map = {
+    accuracy_score: '准确率',
+    efficiency_score: '效率',
+    stability_score: '稳定性',
+    progress_score: '进步幅度',
+    coverage_score: '覆盖度'
+  }
+  return map[key] || key
 }
 </script>
 
@@ -403,6 +635,55 @@ function stageStatus(index) {
   color: var(--color-muted);
   line-height: 1.7;
 }
+.score-ring {
+  width: 72px;
+  height: 72px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 12px;
+  border-radius: 50%;
+  background: #eff6ff;
+  border: 6px solid #bfdbfe;
+  color: #1d4ed8;
+  font-size: 24px;
+  font-weight: 800;
+}
+.evaluation-report {
+  margin-top: 18px;
+}
+.report-grid {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 20px;
+}
+.dimension-list {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.dimension-row {
+  padding: 12px;
+  background: #f9fafb;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+.dimension-row span {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+.markdown-body {
+  line-height: 1.8;
+}
+.markdown-body :deep(h1),
+.markdown-body :deep(h2),
+.markdown-body :deep(h3) {
+  margin-top: 0;
+}
+.markdown-body :deep(ul) {
+  padding-left: 20px;
+}
 
 .empty-path .empty-center { text-align: center; padding: 40px 20px; }
 .empty-path h3 { margin: 16px 0 8px; }
@@ -426,7 +707,8 @@ function stageStatus(index) {
 
 @media (max-width: 980px) {
   .path-layout,
-  .path-metrics {
+  .path-metrics,
+  .report-grid {
     grid-template-columns: 1fr;
   }
 }

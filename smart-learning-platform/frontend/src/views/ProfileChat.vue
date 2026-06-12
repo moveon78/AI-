@@ -27,21 +27,50 @@
           <div class="side-section">
             <h3>学习画像</h3>
             <div class="dim-grid">
-              <div class="dim-item" :class="{ filled: profileSummary.knowledgeBase }">
-                <span class="dim-label">知识基础</span>
-                <strong>{{ profileSummary.knowledgeBase }}</strong>
+              <div
+                v-for="item in portraitCards"
+                :key="item.label"
+                class="dim-item"
+                :class="{ filled: item.filled }"
+              >
+                <span class="dim-label">{{ item.label }}</span>
+                <strong>{{ item.value }}</strong>
+                <small>{{ item.hint }}</small>
               </div>
-              <div class="dim-item" :class="{ filled: profileSummary.cognitiveStyle }">
-                <span class="dim-label">认知风格</span>
-                <strong>{{ profileSummary.cognitiveStyle }}</strong>
-              </div>
-              <div class="dim-item" :class="{ filled: profileSummary.learningPace }">
-                <span class="dim-label">学习节奏</span>
-                <strong>{{ profileSummary.learningPace }}</strong>
-              </div>
-              <div class="dim-item" :class="{ filled: profileSummary.goalOrientation }">
-                <span class="dim-label">学习目标</span>
-                <strong>{{ profileSummary.goalOrientation }}</strong>
+            </div>
+          </div>
+        </el-card>
+
+        <el-card>
+          <div class="side-section">
+            <h3>画像提炼</h3>
+            <div class="metric-row">
+              <span>已识别维度</span>
+              <strong>{{ resolvedDimensionCount }}/6</strong>
+            </div>
+            <div class="metric-row">
+              <span>累计对话轮次</span>
+              <strong>{{ dialogueTurns }}</strong>
+            </div>
+            <div class="metric-row">
+              <span>最近更新</span>
+              <strong>{{ lastUpdatedText }}</strong>
+            </div>
+            <div class="summary-panel">
+              <span class="dim-label">系统总结</span>
+              <p>{{ diagnosisSummary }}</p>
+            </div>
+            <div class="next-panel">
+              <span class="dim-label">下一步建议</span>
+              <div class="tag-wrap">
+                <el-tag
+                  v-for="item in nextActions"
+                  :key="item"
+                  type="success"
+                  effect="plain"
+                >
+                  {{ item }}
+                </el-tag>
               </div>
             </div>
           </div>
@@ -62,28 +91,28 @@
               <span class="dim-label">薄弱环节</span>
               <div class="tag-wrap">
                 <el-tag
-                  v-for="(wp, i) in (currentProfile?.weak_points || []).slice(0, 6)"
+                  v-for="(wp, i) in weakPointList.slice(0, 6)"
                   :key="i"
                   type="danger"
                   effect="plain"
                 >
                   {{ wp }}
                 </el-tag>
-                <span v-if="!(currentProfile?.weak_points || []).length" class="empty-note">先聊聊你的难点，系统会慢慢补全。</span>
+                <span v-if="!weakPointList.length" class="empty-note">先聊聊你的难点，系统会慢慢补全。</span>
               </div>
             </div>
             <div class="tag-panel">
               <span class="dim-label">感兴趣科目</span>
               <div class="tag-wrap">
                 <el-tag
-                  v-for="(interest, i) in (currentProfile?.subject_interests || []).slice(0, 6)"
+                  v-for="(interest, i) in subjectInterestList.slice(0, 6)"
                   :key="i"
                   effect="plain"
                   type="primary"
                 >
                   {{ interest }}
                 </el-tag>
-                <span v-if="!(currentProfile?.subject_interests || []).length" class="empty-note">你告诉我正在学什么，我会把它记录进画像。</span>
+                <span v-if="!subjectInterestList.length" class="empty-note">你告诉我正在学什么，我会把它记录进画像。</span>
               </div>
             </div>
           </div>
@@ -188,12 +217,79 @@ const suggestedQuestions = ref([])
 const msgContainer = ref(null)
 const stats = ref({ total_questions: 0, accuracy: 0 })
 
+const weakPointList = computed(() => normalizeList(currentProfile.value?.weak_points))
+const subjectInterestList = computed(() => normalizeList(currentProfile.value?.subject_interests))
+
 const profileSummary = computed(() => ({
   knowledgeBase: formatKnowledgeBase(currentProfile.value?.knowledge_base),
   cognitiveStyle: currentProfile.value?.cognitive_style || '待了解',
   learningPace: currentProfile.value?.learning_pace || '待了解',
   goalOrientation: currentProfile.value?.goal_orientation || '待了解',
 }))
+
+const portraitCards = computed(() => [
+  {
+    label: '知识基础',
+    value: profileSummary.value.knowledgeBase,
+    hint: '当前掌握层次',
+    filled: profileSummary.value.knowledgeBase !== '待了解',
+  },
+  {
+    label: '认知风格',
+    value: profileSummary.value.cognitiveStyle,
+    hint: '更偏理解还是演练',
+    filled: profileSummary.value.cognitiveStyle !== '待了解',
+  },
+  {
+    label: '学习节奏',
+    value: profileSummary.value.learningPace,
+    hint: '快节奏 or 慢精学',
+    filled: profileSummary.value.learningPace !== '待了解',
+  },
+  {
+    label: '学习目标',
+    value: profileSummary.value.goalOrientation,
+    hint: '提分 / 竞赛 / 项目',
+    filled: profileSummary.value.goalOrientation !== '待了解',
+  },
+  {
+    label: '薄弱环节',
+    value: weakPointList.value[0] || '待了解',
+    hint: weakPointList.value.length > 1 ? `另有 ${weakPointList.value.length - 1} 个待强化点` : '待补充错因',
+    filled: weakPointList.value.length > 0,
+  },
+  {
+    label: '兴趣方向',
+    value: subjectInterestList.value[0] || '待了解',
+    hint: subjectInterestList.value.length > 1 ? `另有 ${subjectInterestList.value.length - 1} 个兴趣科目` : '待补充科目兴趣',
+    filled: subjectInterestList.value.length > 0,
+  },
+])
+
+const resolvedDimensionCount = computed(() => portraitCards.value.filter(item => item.filled).length)
+const dialogueTurns = computed(() => messages.value.filter(item => item.role === 'user').length)
+const lastUpdatedText = computed(() => formatDateTime(currentProfile.value?.updated_at || currentProfile.value?.created_at))
+const diagnosisSummary = computed(() => {
+  const parts = []
+  if (subjectInterestList.value.length) parts.push(`当前更关注 ${subjectInterestList.value.join('、')}`)
+  if (weakPointList.value.length) parts.push(`主要薄弱点集中在 ${weakPointList.value.join('、')}`)
+  if (profileSummary.value.learningPace !== '待了解') parts.push(`适合采用「${profileSummary.value.learningPace}」节奏推进`)
+  if (profileSummary.value.goalOrientation !== '待了解') parts.push(`当前目标偏向「${profileSummary.value.goalOrientation}」`)
+  return parts.length
+    ? `${parts.join('；')}。`
+    : '当前画像还在补全阶段，继续补充你的学习目标、节奏和薄弱点后，系统会生成更稳定的个性化建议。'
+})
+
+const nextActions = computed(() => {
+  const actions = []
+  if (!subjectInterestList.value.length) actions.push('补充正在学习的课程与知识点')
+  if (!weakPointList.value.length) actions.push('说明最近最常出错的题型或章节')
+  if (stats.value.total_questions < 10) actions.push('先完成一轮基础练习，方便系统建立判断')
+  if (profileSummary.value.goalOrientation === '待了解') actions.push('补充学习目标，便于后续路径规划')
+  return actions.length
+    ? actions.slice(0, 4)
+    : ['画像已较完整，可以去学习路径页生成阶段计划', '也可以进入 AI 辅导继续针对难点提问']
+})
 
 const starterPrompts = computed(() => {
   const prompts = [
@@ -219,18 +315,18 @@ async function loadProfileAndHistory() {
       currentProfile.value = res.profile
       completeness.value = res.profile.profile_completeness || 0
       messages.value = res.profile.chat_history?.length
-        ? res.profile.chat_history
+        ? res.profile.chat_history.map(normalizeAssistantMessage)
         : [{ role: 'assistant', content: '欢迎回来，我们继续完善你的学习画像。你最近学得最吃力的是哪一块？' }]
       suggestedQuestions.value = inferSuggestedQuestions()
     } else {
       const initRes = await api.initProfile(user.value.id)
       if (initRes.initial_message) {
-        messages.value = [{ role: 'assistant', content: initRes.initial_message }]
+        messages.value = [{ role: 'assistant', content: normalizeAssistantContent(initRes.initial_message) }]
       }
       suggestedQuestions.value = initRes.next_questions || []
       await loadProfileOnly()
     }
-  } catch (e) {
+  } catch {
     messages.value = [{ role: 'assistant', content: '你好！我是你的 AI 学情诊断助手。告诉我你正在学什么、哪里最吃力，我会帮你整理学习画像。' }]
     suggestedQuestions.value = inferSuggestedQuestions()
   } finally {
@@ -267,11 +363,11 @@ async function sendMessage() {
 
   try {
     const res = await api.profileChat(user.value.id, msg)
-    messages.value.push({ role: 'assistant', content: res.response || '' })
+    messages.value.push({ role: 'assistant', content: normalizeAssistantContent(res.response || '') })
     suggestedQuestions.value = res.next_questions?.length ? res.next_questions : inferSuggestedQuestions()
     if (res.completeness !== undefined) completeness.value = res.completeness
     await loadProfileOnly()
-  } catch (e) {
+  } catch {
     messages.value.push({ role: 'assistant', content: '抱歉，这一轮诊断没有成功。你可以换个说法，我继续接着分析。' })
     suggestedQuestions.value = inferSuggestedQuestions()
   } finally {
@@ -284,7 +380,7 @@ async function restartProfile() {
   loading.value = true
   try {
     const res = await api.initProfile(user.value.id)
-    messages.value = res.initial_message ? [{ role: 'assistant', content: res.initial_message }] : []
+    messages.value = res.initial_message ? [{ role: 'assistant', content: normalizeAssistantContent(res.initial_message) }] : []
     suggestedQuestions.value = res.next_questions || []
     await loadProfileOnly()
     ElMessage.success('画像已重新初始化')
@@ -299,7 +395,7 @@ async function restartProfile() {
 function inferSuggestedQuestions() {
   const prompts = []
   if (!currentProfile.value?.knowledge_base) prompts.push('你现在主要学到哪一章了？')
-  if (!currentProfile.value?.weak_points?.length) prompts.push('哪类题最容易让你卡住？')
+  if (!weakPointList.value.length) prompts.push('哪类题最容易让你卡住？')
   if (!currentProfile.value?.goal_orientation) prompts.push('你更偏向考试提分、竞赛还是兴趣学习？')
   if (!currentProfile.value?.learning_pace) prompts.push('你喜欢快速刷题还是慢一点吃透？')
   return prompts.slice(0, 3)
@@ -323,6 +419,22 @@ function renderMarkdown(text) {
   return marked(text)
 }
 
+function normalizeAssistantMessage(message) {
+  if (!message || message.role !== 'assistant') return message
+  return { ...message, content: normalizeAssistantContent(message.content) }
+}
+
+function normalizeAssistantContent(content) {
+  if (typeof content !== 'string') return content
+  const trimmed = content.trim()
+  if (!trimmed.startsWith('{')) return content
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (parsed && typeof parsed.response === 'string') return parsed.response
+  } catch {}
+  return content
+}
+
 function formatPercent(value) {
   return `${Number(value || 0).toFixed(1)}%`
 }
@@ -335,6 +447,30 @@ function formatKnowledgeBase(value) {
     return Object.entries(value).map(([key, val]) => `${key}:${val}`).join('；') || '待了解'
   }
   return String(value)
+}
+
+function normalizeList(value) {
+  if (!value) return []
+  if (Array.isArray(value)) return value.filter(Boolean)
+  if (typeof value === 'string') {
+    return value
+      .split(/[、,，；;]/)
+      .map(item => item.trim())
+      .filter(Boolean)
+  }
+  return []
+}
+
+function formatDateTime(value) {
+  if (!value) return '刚刚'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '刚刚'
+  return date.toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 }
 </script>
 
@@ -387,7 +523,7 @@ function formatKnowledgeBase(value) {
 
 .profile-layout {
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-columns: 360px minmax(0, 1fr);
   gap: 18px;
 }
 
@@ -408,7 +544,7 @@ function formatKnowledgeBase(value) {
 }
 
 .dim-item {
-  min-height: 92px;
+  min-height: 112px;
   padding: 12px;
   background: #f9fafb;
   border: 1px solid var(--color-border);
@@ -432,6 +568,13 @@ function formatKnowledgeBase(value) {
   line-height: 1.6;
 }
 
+.dim-item small {
+  display: block;
+  margin-top: 6px;
+  color: var(--color-muted);
+  line-height: 1.6;
+}
+
 .metric-row {
   display: flex;
   justify-content: space-between;
@@ -443,8 +586,16 @@ function formatKnowledgeBase(value) {
   color: var(--color-text);
 }
 
+.summary-panel,
+.next-panel,
 .tag-panel {
   margin-top: 14px;
+}
+
+.summary-panel p {
+  margin: 0;
+  color: #475569;
+  line-height: 1.8;
 }
 
 .tag-wrap {
@@ -573,12 +724,25 @@ function formatKnowledgeBase(value) {
   animation: bounce 1.4s infinite ease-in-out both;
 }
 
-.dot:nth-child(2) { animation-delay: 0.16s; }
-.dot:nth-child(3) { animation-delay: 0.32s; }
+.dot:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.dot:nth-child(3) {
+  animation-delay: 0.32s;
+}
 
 @keyframes bounce {
-  0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
-  40% { transform: scale(1); opacity: 1; }
+  0%,
+  80%,
+  100% {
+    transform: scale(0.6);
+    opacity: 0.4;
+  }
+  40% {
+    transform: scale(1);
+    opacity: 1;
+  }
 }
 
 .chat-input-row {

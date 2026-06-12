@@ -1,21 +1,39 @@
 <template>
   <div class="page-stack">
-    <!-- 页面头部 -->
     <section class="import-header">
       <el-card>
         <div class="header-row">
           <div>
             <h2>学习资料导入</h2>
-            <p>支持 JSON / CSV 格式批量导入题目，或使用在线编辑器手动录入</p>
+            <p>支持题目批量导入，也支持把课程讲义、笔记、PDF 导入为可检索知识库，直接支撑 RAG 与资源生成。</p>
           </div>
           <el-tag type="info" size="large">当前题库：{{ totalQuestions }} 题</el-tag>
+        </div>
+
+        <div class="knowledge-stats">
+          <div class="stat-box">
+            <span>课程资料</span>
+            <strong>{{ materials.length }}</strong>
+          </div>
+          <div class="stat-box">
+            <span>知识片段</span>
+            <strong>{{ totalChunks }}</strong>
+          </div>
+          <div class="stat-box">
+            <span>覆盖科目</span>
+            <strong>{{ materialSubjectCount }}</strong>
+          </div>
+          <div class="stat-box">
+            <span>最近导入</span>
+            <strong>{{ latestMaterialTime }}</strong>
+          </div>
         </div>
       </el-card>
     </section>
 
-    <!-- 导入方式选择 -->
     <section class="import-tabs">
       <el-radio-group v-model="activeTab" size="large">
+        <el-radio-button value="material">课程知识库导入</el-radio-button>
         <el-radio-button value="file">文件上传导入</el-radio-button>
         <el-radio-button value="json">JSON文本导入</el-radio-button>
         <el-radio-button value="manual">手动添加题目</el-radio-button>
@@ -23,7 +41,127 @@
       </el-radio-group>
     </section>
 
-    <!-- 方式1: 文件上传 -->
+    <section v-if="activeTab === 'material'" class="import-section">
+      <el-card>
+        <div class="knowledge-layout">
+          <div class="knowledge-form">
+            <h3>导入课程资料</h3>
+            <p class="muted">支持 Markdown、TXT、PDF。系统会自动识别章节、抽取知识点并切分为可检索片段，供资源生成和智能辅导引用。</p>
+            <el-form label-position="top">
+              <el-form-item label="课程科目 *">
+                <el-select v-model="materialForm.subject" filterable allow-create placeholder="例如：人工智能导论">
+                  <el-option v-for="s in allSubjects" :key="s" :label="s" :value="s" />
+                </el-select>
+              </el-form-item>
+              <el-form-item label="资料标题">
+                <el-input v-model="materialForm.title" placeholder="不填则使用文件名" />
+              </el-form-item>
+              <el-form-item label="来源链接 / 资料出处">
+                <el-input v-model="materialForm.sourceUrl" placeholder="可选，用于文档说明和引用追溯" />
+              </el-form-item>
+              <el-upload
+                ref="materialUpload"
+                drag
+                :auto-upload="false"
+                :limit="1"
+                accept=".md,.markdown,.txt,.pdf"
+                :on-change="handleMaterialFileChange"
+                :on-remove="() => { materialFile = null }"
+              >
+                <el-icon :size="44" color="#c0c4cc"><UploadFilled /></el-icon>
+                <div class="upload-text">
+                  <p>拖入课程资料，或 <em>点击选择文件</em></p>
+                  <p class="upload-hint">建议导入一门完整课程的讲义、章节笔记或教材摘要</p>
+                </div>
+              </el-upload>
+              <div class="action-row">
+                <el-button type="primary" @click="doMaterialImport" :loading="materialImporting" :disabled="!materialFile || !materialForm.subject">
+                  导入知识库
+                </el-button>
+                <el-button @click="loadMaterials" :loading="loadingMaterials">刷新列表</el-button>
+              </div>
+            </el-form>
+          </div>
+
+          <div class="knowledge-list">
+            <div class="section-head">
+              <h3>已导入课程资料</h3>
+              <el-tag type="primary" effect="plain">{{ materials.length }} 份</el-tag>
+            </div>
+            <el-empty v-if="materials.length === 0 && !loadingMaterials" description="暂无课程资料" :image-size="70" />
+            <div v-else class="material-list" v-loading="loadingMaterials">
+              <article v-for="item in materials" :key="item.id" class="material-card">
+                <div class="material-title">
+                  <strong>{{ item.title }}</strong>
+                  <el-tag size="small" type="info">{{ item.source_type }}</el-tag>
+                </div>
+                <div class="material-meta">
+                  <span>{{ item.subject }}</span>
+                  <span>{{ item.chunk_count }} 个知识片段</span>
+                  <span>{{ formatTime(item.created_at) }}</span>
+                </div>
+                <div class="tag-wrap">
+                  <el-tag v-for="point in (item.knowledge_points || []).slice(0, 8)" :key="point" size="small" effect="plain">
+                    {{ point }}
+                  </el-tag>
+                </div>
+                <div class="material-actions">
+                  <el-button text type="primary" @click="showMaterialDetail(item)">查看片段</el-button>
+                  <el-button text type="success" @click="openTutorWithMaterial(item)">去 AI 辅导</el-button>
+                  <el-button text type="danger" @click="removeMaterial(item)">删除</el-button>
+                </div>
+              </article>
+            </div>
+          </div>
+        </div>
+      </el-card>
+
+      <el-card>
+        <div class="section-head">
+          <div>
+            <h3>知识库检索演示</h3>
+            <p>这里可以直接验证课程知识库是否已经可检索、可引用、可联动到辅导与资源生成。</p>
+          </div>
+          <el-tag effect="plain" type="success">RAG 检索体验</el-tag>
+        </div>
+
+        <div class="search-bar">
+          <el-select v-model="knowledgeSearch.subject" placeholder="科目（可选）" clearable>
+            <el-option v-for="s in allSubjects" :key="s" :label="s" :value="s" />
+          </el-select>
+          <el-input
+            v-model="knowledgeSearch.query"
+            placeholder="例如：递归终止条件、Huffman 编码、洛必达法则、氧化还原"
+            @keyup.enter="runKnowledgeSearch"
+            clearable
+          />
+          <el-button type="primary" @click="runKnowledgeSearch" :loading="searchingKnowledge" :disabled="!knowledgeSearch.query.trim()">
+            检索知识库
+          </el-button>
+        </div>
+
+        <div v-if="knowledgeResults.length" class="knowledge-result-list">
+          <article v-for="item in knowledgeResults" :key="item.chunk_id" class="knowledge-result-card">
+            <div class="knowledge-result-head">
+              <div>
+                <strong>{{ item.title }}</strong>
+                <p>{{ item.subject }} · {{ item.chapter || '未分章' }}</p>
+              </div>
+              <div class="result-actions">
+                <el-button size="small" type="primary" plain @click="openTutorWithChunk(item)">去 AI 辅导</el-button>
+                <el-button size="small" @click="openResourceWithChunk(item)">生成配套资源</el-button>
+              </div>
+            </div>
+            <p class="chunk-text">{{ item.content }}</p>
+            <div class="tag-wrap">
+              <el-tag v-for="kw in item.keywords" :key="kw" size="small" type="info" effect="plain">{{ kw }}</el-tag>
+            </div>
+          </article>
+        </div>
+        <el-empty v-else-if="knowledgeSearched && !searchingKnowledge" description="没有检索到匹配片段，换个关键词再试试" />
+      </el-card>
+    </section>
+
     <section v-if="activeTab === 'file'" class="import-section">
       <el-card>
         <el-upload
@@ -42,7 +180,6 @@
           </div>
         </el-upload>
 
-        <!-- 文件预览 -->
         <div v-if="previewData.length > 0" class="preview-area">
           <div class="preview-header">
             <span><strong>预览：</strong>{{ selectedFile?.name }} — 共 {{ previewData.length }} 道题</span>
@@ -63,7 +200,6 @@
       </el-card>
     </section>
 
-    <!-- 方式2: JSON文本导入 -->
     <section v-if="activeTab === 'json'" class="import-section">
       <el-card>
         <div class="json-editor-area">
@@ -87,7 +223,6 @@
       </el-card>
     </section>
 
-    <!-- 方式3: 手动添加 -->
     <section v-if="activeTab === 'manual'" class="import-section">
       <el-card>
         <el-form :model="manualForm" label-width="100px" label-position="top">
@@ -153,7 +288,6 @@
           </el-form-item>
         </el-form>
 
-        <!-- 待导入列表 -->
         <div v-if="pendingQuestions.length > 0" class="pending-list">
           <el-table :data="pendingQuestions" stripe size="small" max-height="280">
             <el-table-column prop="title" label="标题" show-overflow-tooltip />
@@ -173,7 +307,6 @@
       </el-card>
     </section>
 
-    <!-- 方式4: 模板说明 -->
     <section v-if="activeTab === 'template'" class="import-section">
       <el-card>
         <h3>导入格式说明</h3>
@@ -202,7 +335,6 @@ Python基础,以下哪个方法可以在列表末尾添加元素？,single_choic
       </el-card>
     </section>
 
-    <!-- 导入历史 -->
     <section class="history-section">
       <el-card>
         <div class="section-head">
@@ -222,10 +354,10 @@ Python基础,以下哪个方法可以在列表末尾添加元素？,single_choic
               <div class="history-info">
                 <strong>{{ record.file_name || 'JSON批量导入' }}</strong>
                 <el-tag size="small" :type="record.source === 'csv_file' ? 'success' : ''">
-                  {{ record.source === 'json_file' ? 'JSON' : record.source === 'csv_file' ? 'CSV' : '手动' }}
+                  {{ record.source === 'json_file' ? 'JSON' : record.source === 'csv_file' ? 'CSV' : record.source === 'materials' ? '课程资料' : '手动' }}
                 </el-tag>
                 <span class="stat">
-                  共{{ record.total_count }}题 · 成功<em class="ok">{{ record.success_count }}</em> · 失败<em class="err">{{ record.failed_count }}</em>
+                  共{{ record.total_count }}项 · 成功<em class="ok">{{ record.success_count }}</em> · 失败<em class="err">{{ record.failed_count }}</em>
                 </span>
                 <span v-if="record.subjects_covered && record.subjects_covered.length" class="subjects">
                   科目：<el-tag v-for="s in record.subjects_covered" :key="s" size="small" effect="plain">{{ s }}</el-tag>
@@ -236,22 +368,57 @@ Python基础,以下哪个方法可以在列表末尾添加元素？,single_choic
         </el-timeline>
       </el-card>
     </section>
+
+    <el-dialog v-model="materialDetailVisible" :title="selectedMaterial?.title" width="820px" top="6vh">
+      <div v-if="selectedMaterial" class="material-detail">
+        <div class="tag-wrap detail-tags">
+          <el-tag v-for="chapter in (selectedMaterial.chapters || []).slice(0, 12)" :key="chapter.title" effect="plain">
+            {{ chapter.title }}
+          </el-tag>
+        </div>
+        <el-collapse>
+          <el-collapse-item
+            v-for="chunk in (selectedMaterial.chunks || []).slice(0, 20)"
+            :key="chunk.id"
+            :title="`${chunk.chunk_index + 1}. ${chunk.chapter_title || '全文'}`"
+          >
+            <p class="chunk-text">{{ chunk.content }}</p>
+            <div class="tag-wrap">
+              <el-tag v-for="kw in chunk.keywords" :key="kw" size="small" type="info" effect="plain">{{ kw }}</el-tag>
+            </div>
+          </el-collapse-item>
+        </el-collapse>
+      </div>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 
+const router = useRouter()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
-const activeTab = ref('file')
+const activeTab = ref('material')
 const totalQuestions = ref(0)
 const importing = ref(false)
 const loadingHistory = ref(false)
+const materialImporting = ref(false)
+const loadingMaterials = ref(false)
+const searchingKnowledge = ref(false)
+const knowledgeSearched = ref(false)
 
 const selectedFile = ref(null)
 const previewData = ref([])
+const materialFile = ref(null)
+const materialForm = ref({ subject: '', title: '', sourceUrl: '' })
+const materials = ref([])
+const materialDetailVisible = ref(false)
+const selectedMaterial = ref(null)
+const knowledgeResults = ref([])
+const knowledgeSearch = ref({ subject: '', query: '' })
 
 const jsonText = ref('')
 const jsonParseError = ref('')
@@ -274,6 +441,13 @@ const pendingQuestions = ref([])
 const allSubjects = ref([])
 const importHistory = ref([])
 
+const totalChunks = computed(() => materials.value.reduce((sum, item) => sum + Number(item.chunk_count || 0), 0))
+const materialSubjectCount = computed(() => new Set(materials.value.map(item => item.subject).filter(Boolean)).size)
+const latestMaterialTime = computed(() => {
+  if (!materials.value.length) return '暂无'
+  return formatDateOnly(materials.value[0].created_at)
+})
+
 const diffTag = (d) => ({ easy: 'success', medium: 'warning', hard: 'danger' }[d] || 'info')
 const diffText = { easy: '简单', medium: '中等', hard: '困难' }
 
@@ -285,7 +459,7 @@ const validateManual = computed(() =>
 )
 
 onMounted(async () => {
-  await Promise.all([loadTotalQuestions(), loadSubjects(), loadHistory()])
+  await Promise.all([loadTotalQuestions(), loadSubjects(), loadHistory(), loadMaterials()])
 })
 
 async function loadTotalQuestions() {
@@ -302,7 +476,123 @@ async function loadSubjects() {
   try {
     const data = await api.getSubjects()
     allSubjects.value = data.subjects || []
+    if (!materialForm.value.subject && allSubjects.value.length) materialForm.value.subject = allSubjects.value[0]
   } catch {}
+}
+
+async function loadMaterials() {
+  loadingMaterials.value = true
+  try {
+    const data = await api.getMaterials(user.value.id)
+    materials.value = data.materials || []
+  } catch {} finally {
+    loadingMaterials.value = false
+  }
+}
+
+function handleMaterialFileChange(uploadFile) {
+  materialFile.value = uploadFile.raw
+  if (!materialForm.value.title) {
+    materialForm.value.title = uploadFile.name.replace(/\.(md|markdown|txt|pdf)$/i, '')
+  }
+}
+
+async function doMaterialImport() {
+  if (!materialFile.value || !materialForm.value.subject) return
+  materialImporting.value = true
+  try {
+    const result = await api.importMaterial(
+      materialFile.value,
+      user.value.id,
+      materialForm.value.subject,
+      materialForm.value.title,
+      materialForm.value.sourceUrl
+    )
+    ElMessage.success(result.message || '课程资料已导入')
+    materialFile.value = null
+    materialForm.value.title = ''
+    materialForm.value.sourceUrl = ''
+    await Promise.all([loadMaterials(), loadHistory()])
+  } catch {
+    ElMessage.error('课程资料导入失败')
+  } finally {
+    materialImporting.value = false
+  }
+}
+
+async function showMaterialDetail(item) {
+  try {
+    const detail = await api.getMaterialDetail(item.id, user.value.id)
+    selectedMaterial.value = detail
+    materialDetailVisible.value = true
+  } catch {
+    ElMessage.error('资料详情加载失败')
+  }
+}
+
+async function removeMaterial(item) {
+  try {
+    await api.deleteMaterial(item.id, user.value.id)
+    ElMessage.success('课程资料已删除')
+    await loadMaterials()
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || '删除失败')
+  }
+}
+
+async function runKnowledgeSearch() {
+  if (!knowledgeSearch.value.query.trim()) return
+  searchingKnowledge.value = true
+  knowledgeSearched.value = true
+  try {
+    const data = await api.searchKnowledge({
+      user_id: user.value.id,
+      q: knowledgeSearch.value.query.trim(),
+      subject: knowledgeSearch.value.subject || undefined,
+      limit: 8
+    })
+    knowledgeResults.value = data.results || []
+  } catch {
+    knowledgeResults.value = []
+    ElMessage.error('知识检索失败')
+  } finally {
+    searchingKnowledge.value = false
+  }
+}
+
+function openTutorWithMaterial(item) {
+  router.push({
+    path: '/tutor',
+    query: {
+      source: 'material',
+      subject: item.subject || '',
+      context: `我想围绕课程资料《${item.title}》继续学习，请结合相关知识片段给我讲解。`
+    }
+  })
+}
+
+function openTutorWithChunk(item) {
+  router.push({
+    path: '/tutor',
+    query: {
+      source: 'knowledge-search',
+      subject: item.subject || '',
+      context: `请基于以下课程资料片段继续讲解：${item.title} / ${item.chapter || '未分章'}\n${item.content}`,
+      prompt: `请先解释这个知识点，再告诉我容易错在哪里：${knowledgeSearch.value.query.trim()}`
+    }
+  })
+}
+
+function openResourceWithChunk(item) {
+  router.push({
+    path: '/resources',
+    query: {
+      source: 'knowledge-search',
+      subject: item.subject || '',
+      topic: knowledgeSearch.value.query.trim() || item.chapter || item.title,
+      type: 'lecture_doc'
+    }
+  })
 }
 
 async function loadHistory() {
@@ -370,9 +660,9 @@ function loadTemplateToEditor() {
 
 async function doJsonImport() {
   if (!jsonText.value.trim()) { ElMessage.warning('请输入JSON数据'); return }
-  var questions = []
+  let questions = []
   try {
-    var data = JSON.parse(jsonText.value)
+    const data = JSON.parse(jsonText.value)
     questions = Array.isArray(data) ? data : (data.questions || [])
   } catch (e) {
     ElMessage.error('JSON格式错误: ' + e.message); return
@@ -384,7 +674,7 @@ async function doJsonImport() {
     ElMessage.success(result.message)
     jsonText.value = ''
     await Promise.all([loadTotalQuestions(), loadHistory()])
-  } catch (e) {
+  } catch {
     ElMessage.error('导入失败')
   } finally {
     importing.value = false
@@ -392,7 +682,7 @@ async function doJsonImport() {
 }
 
 function addManualQuestion() {
-  var opts = null
+  let opts = null
   if (manualForm.value.optionsRaw) {
     opts = manualForm.value.optionsRaw.split('\n').map(function(s) { return s.trim() }).filter(Boolean)
   }
@@ -406,8 +696,8 @@ function addManualQuestion() {
     correct_answer: manualForm.value.correct_answer,
     explanation: manualForm.value.explanation || ''
   })
-  var keepSubject = manualForm.value.subject
-  var keepType = manualForm.value.question_type
+  const keepSubject = manualForm.value.subject
+  const keepType = manualForm.value.question_type
   manualForm.value = {
     title: '', content: '', question_type: keepType,
     difficulty: 'medium', subject: keepSubject, correct_answer: '',
@@ -424,7 +714,7 @@ async function doBatchImport() {
     ElMessage.success('成功导入 ' + result.success_count + ' 道题')
     pendingQuestions.value = []
     await Promise.all([loadTotalQuestions(), loadHistory()])
-  } catch (e) {
+  } catch {
     ElMessage.error('批量导入失败')
   } finally {
     importing.value = false
@@ -432,7 +722,7 @@ async function doBatchImport() {
 }
 
 function downloadTemplate(format) {
-  var content, filename, type
+  let content, filename, type
   if (format === 'json') {
     content = templateExample
     filename = 'questions_template.json'
@@ -442,9 +732,9 @@ function downloadTemplate(format) {
     filename = 'questions_template.csv'
     type = 'text/csv'
   }
-  var blob = new Blob([content], { type: type })
-  var url = URL.createObjectURL(blob)
-  var a = document.createElement('a')
+  const blob = new Blob([content], { type: type })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
   a.href = url
   a.download = filename
   a.click()
@@ -455,12 +745,39 @@ function formatTime(dateStr) {
   if (!dateStr) return ''
   return new Date(dateStr).toLocaleString('zh-CN')
 }
+
+function formatDateOnly(dateStr) {
+  if (!dateStr) return '暂无'
+  return new Date(dateStr).toLocaleDateString('zh-CN')
+}
 </script>
 
 <style scoped>
 .header-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
 .header-row h2 { margin: 0; font-size: 22px; }
-.header-row p { margin: 4px 0 0; color: var(--color-muted); }
+.header-row p { margin: 4px 0 0; color: var(--color-muted); line-height: 1.7; }
+.knowledge-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+.stat-box {
+  padding: 14px;
+  background: #f9fafb;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+.stat-box span {
+  display: block;
+  color: var(--color-muted);
+  font-size: 12px;
+}
+.stat-box strong {
+  display: block;
+  margin-top: 6px;
+  font-size: 24px;
+}
 .import-tabs { margin-bottom: 16px; }
 .upload-text p { margin: 6px 0 0; color: #666; font-size: 14px; }
 .upload-text em { color: #2563eb; font-style: normal; }
@@ -476,8 +793,9 @@ function formatTime(dateStr) {
 .field-desc { margin-top: 12px; }
 .field-desc code { background: #f0f0f0; padding: 2px 6px; border-radius: 4px; font-size: 13px; }
 .code-block { background: #1e1e2e; color: #cdd6f4; padding: 16px; border-radius: 8px; font-family: monospace; font-size: 13px; overflow-x: auto; white-space: pre-wrap; line-height: 1.7; }
-.section-head { display: flex; justify-content: space-between; align-items: center; }
+.section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
 .section-head h3 { margin: 0; }
+.section-head p { margin: 4px 0 0; color: var(--color-muted); line-height: 1.7; }
 .history-card { padding: 8px 12px; }
 .history-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .history-info strong { font-size: 14px; }
@@ -485,7 +803,86 @@ function formatTime(dateStr) {
 .stat em.ok { color: #67c23a; font-style: normal; font-weight: bold; }
 .stat em.err { color: #f56c6c; font-style: normal; font-weight: bold; }
 .subjects { display: flex; gap: 4px; align-items: center; }
+.muted { color: var(--color-muted); line-height: 1.7; margin: 0 0 14px; }
+.knowledge-layout { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 20px; }
+.knowledge-form h3, .knowledge-list h3 { margin: 0 0 8px; }
+.action-row { display: flex; gap: 10px; margin-top: 14px; }
+.material-list { display: grid; gap: 12px; }
+.material-card,
+.knowledge-result-card {
+  padding: 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: #f9fafb;
+}
+.material-title, .material-meta, .material-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.material-title { justify-content: space-between; }
+.material-meta { margin: 8px 0; color: var(--color-muted); font-size: 13px; }
+.material-actions { justify-content: flex-end; margin-top: 8px; }
+.tag-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+.detail-tags { margin-bottom: 14px; }
+.chunk-text { white-space: pre-wrap; line-height: 1.8; color: #374151; }
+.search-bar {
+  display: flex;
+  gap: 10px;
+  margin: 16px 0;
+  flex-wrap: wrap;
+}
+.search-bar .el-select {
+  width: 170px;
+}
+.search-bar .el-input {
+  flex: 1 1 320px;
+}
+.knowledge-result-list {
+  display: grid;
+  gap: 12px;
+}
+.knowledge-result-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+.knowledge-result-head strong {
+  display: block;
+}
+.knowledge-result-head p {
+  margin: 6px 0 0;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+.result-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 980px) {
+  .knowledge-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 @media (max-width: 760px) {
-  .header-row { flex-direction: column; align-items: stretch; }
+  .header-row,
+  .preview-header,
+  .knowledge-result-head,
+  .search-bar,
+  .result-actions,
+  .action-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .knowledge-layout { grid-template-columns: 1fr; }
+  .knowledge-stats { grid-template-columns: 1fr; }
+  .search-bar .el-select,
+  .search-bar .el-input,
+  .search-bar .el-button {
+    width: 100%;
+  }
 }
 </style>
