@@ -1,0 +1,29 @@
+
+> smart-learning-frontend@1.0.0 dev
+> vite --host 0.0.0.0
+
+Re-optimizing dependencies because vite config has changed
+
+  [32m[1mVITE[22m v5.4.21[39m  [2mready in [0m[1m391[22m[2m[0m ms[22m
+
+  [32m➜[39m  [1mLocal[22m:   [36mhttp://localhost:[1m5173[22m/[39m
+  [32m➜[39m  [1mNetwork[22m: [36mhttp://198.18.0.1:[1m5173[22m/[39m
+  [32m➜[39m  [1mNetwork[22m: [36mhttp://192.168.235.54:[1m5173[22m/[39m
+[2m23:50:20[22m [36m[1m[vite][22m[39m [32mpage reload [39m[2msrc/main.js[22m
+[2m23:50:25[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.vue, /src/App.vue?vue&type=style&index=0&lang.css[22m
+[2m23:50:30[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/App.vue, /src/App.vue?vue&type=style&index=0&lang.css[22m
+[2m23:50:43[22m [36m[1m[vite][22m[39m [32mpage reload [39m[2msrc/router/index.js[22m
+[2m23:50:50[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/Home.vue, /src/views/Home.vue?vue&type=style&index=0&scoped=2dc54a20&lang.css[22m
+[2m23:51:37[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/Home.vue, /src/views/Home.vue?vue&type=style&index=0&scoped=2dc54a20&lang.css[22m
+[2m23:51:44[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/QuestionBank.vue, /src/views/QuestionBank.vue?vue&type=style&index=0&scoped=ccb16a0d&lang.css[22m
+[2m23:52:26[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/QuestionBank.vue, /src/views/QuestionBank.vue?vue&type=style&index=0&scoped=ccb16a0d&lang.css[22m
+[2m23:52:31[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/History.vue, /src/views/History.vue?vue&type=style&index=0&scoped=89ccdf85&lang.css[22m
+[2m23:53:01[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/History.vue, /src/views/History.vue?vue&type=style&index=0&scoped=89ccdf85&lang.css[22m
+[2m23:53:06[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/Progress.vue, /src/views/Progress.vue?vue&type=style&index=0&scoped=31e86750&lang.css[22m
+[2m23:53:33[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/Progress.vue, /src/views/Progress.vue?vue&type=style&index=0&scoped=31e86750&lang.css[22m
+[2m23:53:38[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/Recommendations.vue, /src/views/Recommendations.vue?vue&type=style&index=0&scoped=c0877dc2&lang.css[22m
+[2m23:54:13[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/Recommendations.vue, /src/views/Recommendations.vue?vue&type=style&index=0&scoped=c0877dc2&lang.css[22m
+[2m23:54:22[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/Practice.vue, /src/views/Practice.vue?vue&type=style&index=0&scoped=4dd1eabc&lang.css[22m
+[2m23:55:26[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/Practice.vue, /src/views/Practice.vue?vue&type=style&index=0&scoped=4dd1eabc&lang.css[22m
+[2m23:55:32[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/Login.vue, /src/views/Login.vue?vue&type=style&index=0&scoped=08aaad4e&lang.css[22m
+[2m23:56:15[22m [36m[1m[vite][22m[39m [32mhmr update [39m[2m/src/views/Login.vue, /src/views/Login.vue?vue&type=style&index=0&scoped=08aaad4e&lang.css[22m
