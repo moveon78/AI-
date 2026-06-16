@@ -104,7 +104,7 @@
             <strong>最近学习评估</strong>
             <span class="score-chip">{{ Number(latestEvaluation.overall_score || 0).toFixed(0) }}</span>
           </div>
-          <p>{{ latestEvaluation.specific_feedback || latestEvaluation.motivational_message || '系统已生成最近一次评估。' }}</p>
+          <p>{{ latestEvaluationSummary }}</p>
           <div class="mini-tags">
             <el-tag
               v-for="item in (latestEvaluation.weaknesses_to_address || []).slice(0, 4)"
@@ -302,6 +302,12 @@ const currentPath = ref(null)
 const latestEvaluation = ref(null)
 const materials = ref([])
 const resources = ref([])
+const latestEvaluationSummary = computed(() => {
+  if (!latestEvaluation.value) return ''
+  return latestEvaluation.value.specific_feedback
+    || latestEvaluation.value.motivational_message
+    || '系统已生成最近一次评估。'
+})
 
 const subjectEntries = computed(() => Object.entries(stats.value.subject_stats || {}))
 const materialCount = computed(() => materials.value.length)
@@ -435,7 +441,7 @@ const loadPaths = async () => {
 const loadEvaluations = async () => {
   try {
     const data = await api.getEvaluations(user.value.id, { limit: 1 })
-    latestEvaluation.value = (data.evaluations || [])[0] || null
+    latestEvaluation.value = normalizeEvaluation((data.evaluations || [])[0] || null)
   } catch (error) {
     console.error(error)
   }
@@ -480,6 +486,61 @@ const startRandomPractice = async () => {
 
 function goAction(item) {
   item.action?.()
+}
+
+function cleanJsonLikeText(text) {
+  return String(text || '')
+    .replace(/```json/gi, '')
+    .replace(/```/g, '')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, '"')
+    .replace(/：/g, ':')
+    .trim()
+}
+
+function parseJsonLikeText(text) {
+  const cleaned = cleanJsonLikeText(text)
+  if (!cleaned) return null
+  const candidates = [cleaned]
+  const match = cleaned.match(/\{[\s\S]*\}/)
+  if (match) candidates.unshift(match[0])
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate)
+    } catch {}
+  }
+  return null
+}
+
+function normalizeStringList(value) {
+  if (Array.isArray(value)) return value.map(item => String(item).trim()).filter(Boolean)
+  if (typeof value === 'string' && value.trim()) {
+    return value
+      .split(/[\n,;；]/)
+      .map(item => item.replace(/^[-*]\s*/, '').trim())
+      .filter(Boolean)
+  }
+  return []
+}
+
+function normalizeEvaluation(raw) {
+  if (!raw) return null
+  let payload = { ...raw }
+  const embedded = parseJsonLikeText(raw.report) || parseJsonLikeText(raw.specific_feedback)
+  if (embedded && typeof embedded === 'object') {
+    payload = { ...payload, ...embedded }
+  }
+  const specificFeedback = typeof payload.specific_feedback === 'string'
+    ? cleanJsonLikeText(payload.specific_feedback)
+    : ''
+  return {
+    ...payload,
+    strengths: normalizeStringList(payload.strengths),
+    weaknesses_to_address: normalizeStringList(payload.weaknesses_to_address),
+    next_focus_recommendations: normalizeStringList(payload.next_focus_recommendations),
+    motivational_message: typeof payload.motivational_message === 'string' ? payload.motivational_message.trim() : '',
+    specific_feedback: /^[\[{]/.test(specificFeedback) ? '' : specificFeedback
+  }
 }
 </script>
 

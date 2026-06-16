@@ -9,6 +9,7 @@ import Recommendations from '../views/Recommendations.vue'
 import ProfileChat from '../views/ProfileChat.vue'
 import AITutor from '../views/AITutor.vue'
 import LearningPath from '../views/LearningPath.vue'
+import KnowledgeGraph from '../views/KnowledgeGraph.vue'
 import ResourceHub from '../views/ResourceHub.vue'
 import MaterialImport from '../views/MaterialImport.vue'
 
@@ -52,6 +53,10 @@ const routes = [
   {
     path: '/learning-path', name: 'LearningPath', component: LearningPath,
     meta: { requiresAuth: true, title: '学习路径', subtitle: 'AI 规划的个性化学习路线图' }
+  },
+  {
+    path: '/knowledge-graph', name: 'KnowledgeGraph', component: KnowledgeGraph,
+    meta: { requiresAuth: true, title: '知识图谱', subtitle: '课程结构、知识点与练习专题的 3D 立体图谱' }
   },
   {
     path: '/resources', name: 'ResourceHub', component: ResourceHub,

@@ -350,7 +350,8 @@ def normalize_chat_messages(messages: list | None) -> list:
         normalized.append({
             "role": role,
             "content": str(content or "").strip(),
-            "citations": message.get("citations") or []
+            "citations": message.get("citations") or [],
+            "workflow_id": message.get("workflow_id") or None
         })
     return normalized
 
@@ -1591,7 +1592,15 @@ async def tutor_stream(body: dict, db: Session = Depends(get_db)):
     citations = serialize_citations(chunks)
     rag_context = build_rag_context(chunks)
     merged_context = "\n\n".join(part for part in [context, rag_context] if part)
+    profile_fields = 0
+    if isinstance(profile, dict):
+        profile_fields = sum(1 for value in profile.values() if value not in (None, "", [], {}))
 
+    add_workflow_log(
+        db, workflow_id, user_id, "tutor", "画像分析", "ProfileAgent",
+        input_summary=subject or "general",
+        output_summary=f"识别当前科目 {subject or '综合'}，读取 {profile_fields} 项画像信息，补充上下文 {len(context or '')} 字"
+    )
     add_workflow_log(db, workflow_id, user_id, "tutor", "资料检索", "KnowledgeRetriever",
                      input_summary=question, output_summary=f"命中 {len(citations)} 条课程资料", citations=citations)
     add_workflow_log(db, workflow_id, user_id, "tutor", "智能辅导", "TutoringAgent",
@@ -1604,9 +1613,22 @@ async def tutor_stream(body: dict, db: Session = Depends(get_db)):
         async for chunk in orchestrator.tutoring_agent.tutor_stream(question, merged_context, profile):
             response_text += chunk or ""
             yield f"data: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+        sanitized_response = safety_checker.sanitize_output(response_text)
+        safety_result = await safety_checker.check_content_safety(sanitized_response)
+        safety_summary = "安全检测通过，回答可直接展示"
+        if not safety_result.get("is_safe", True):
+            issues = "；".join(safety_result.get("issues", [])[:2]) or "检测到潜在风险"
+            safety_summary = f"检测到需要关注的问题：{issues}"
         if user_id:
             local_db = SessionLocal()
             try:
+                add_workflow_log(
+                    local_db, workflow_id, user_id, "tutor", "安全校验", "SafetyAgent",
+                    input_summary=question[:300],
+                    output_summary=safety_summary,
+                    citations=citations,
+                    status="completed" if safety_result.get("is_safe", True) else "running"
+                )
                 default_titles = {
                     "tutor": "AI 智能辅导",
                     "practice_followup": "答题后复盘追问"
@@ -1626,7 +1648,12 @@ async def tutor_stream(body: dict, db: Session = Depends(get_db)):
                     messages = history
                 if not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != question:
                     messages.append({"role": "user", "content": question, "citations": []})
-                messages.append({"role": "assistant", "content": response_text, "citations": citations})
+                messages.append({
+                    "role": "assistant",
+                    "content": sanitized_response,
+                    "citations": citations,
+                    "workflow_id": workflow_id
+                })
                 conversation.messages = messages[-40:]
                 conversation.updated_at = datetime.utcnow()
                 local_db.commit()

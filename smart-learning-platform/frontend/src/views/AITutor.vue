@@ -73,6 +73,10 @@
               <span>当前模式</span>
               <strong>{{ streaming ? '流式讲解中' : '等待提问' }}</strong>
             </div>
+            <div class="metric-row">
+              <span>辅导模式</span>
+              <strong>{{ tutorModeLabel }}</strong>
+            </div>
           </div>
         </el-card>
       </aside>
@@ -140,6 +144,27 @@
             </el-button>
           </div>
         </el-card>
+
+        <el-card class="workflow-card">
+          <div class="workflow-card-head">
+            <div>
+              <strong>本次多角色协同</strong>
+              <p>{{ workflowSummary }}</p>
+            </div>
+            <div class="workflow-meta">
+              <el-tag effect="plain">{{ tutorModeLabel }}</el-tag>
+              <el-tag v-if="currentWorkflowId" type="primary" effect="plain">已记录流程</el-tag>
+            </div>
+          </div>
+
+          <WorkflowVisualizer
+            :logs="currentWorkflowLogs"
+            :preview-steps="workflowPreviewSteps"
+            headline="AI 辅导协同链路"
+            :caption="workflowCaption"
+            compact
+          />
+        </el-card>
       </section>
     </section>
   </div>
@@ -151,6 +176,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
+import WorkflowVisualizer from '../components/WorkflowVisualizer.vue'
 
 const route = useRoute()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
@@ -164,6 +190,8 @@ const contextNote = ref('')
 const stats = ref({ total_questions: 0, accuracy: 0 })
 const subjects = ref([])
 const profile = ref(null)
+const currentWorkflowId = ref('')
+const currentWorkflowLogs = ref([])
 
 const latestAssistantMessage = computed(() => {
   return [...messages.value].reverse().find((msg) => msg.role === 'assistant' && msg.content)
@@ -172,11 +200,46 @@ const latestAssistantMessage = computed(() => {
 const profileCompleteness = computed(() => {
   return `${Math.round((profile.value?.profile_completeness || 0) * 100)}%`
 })
+const tutorModeLabel = computed(() => ((stats.value.total_questions || 0) > 0 ? '进度联动' : '推荐起步'))
 const linkedHint = computed(() => {
   if (!route.query.source) return ''
   if (route.query.source === 'knowledge-search') return '你是从知识库检索结果跳转过来的，当前上下文已自动带入相关课程片段。'
   if (route.query.source === 'material') return '你是从课程资料页跳转过来的，当前辅导会优先围绕该课程资料展开。'
   return '当前辅导上下文已根据上一个模块自动带入。'
+})
+const workflowPreviewSteps = computed(() => ([
+  {
+    title: '画像分析',
+    desc: (stats.value.total_questions || 0) > 0
+      ? '读取做题量、正确率和当前上下文，判断优先补弱方向和讲解深浅'
+      : '暂无做题数据时，先用默认入门路线决定讲解顺序'
+  },
+  {
+    title: '资料检索',
+    desc: '从课程资料、章节片段和关键词中检索可引用依据'
+  },
+  {
+    title: '智能辅导',
+    desc: '把概念拆成步骤、例子和下一步动作，输出贴合进度的回答'
+  },
+  {
+    title: '安全校验',
+    desc: '对讲解结果进行最终复核，确认表达清晰且可直接展示'
+  }
+]))
+const workflowSummary = computed(() => {
+  if (currentWorkflowLogs.value.length) {
+    return `当前回答已经串联 ${currentWorkflowLogs.value.length} 个步骤，并引用了 ${latestAssistantMessage.value?.citations?.length || 0} 条资料依据。`
+  }
+  return (stats.value.total_questions || 0) > 0
+    ? '提问后会先读取你的做题进度，再决定检索哪些资料、怎么讲更适合你。'
+    : '你还没开始做题时，系统会先走推荐起步路线，再补充更适合入门的讲解方式。'
+})
+const workflowCaption = computed(() => {
+  if (currentWorkflowLogs.value.length) {
+    return '这次回答已经把画像分析、知识检索、讲解生成和结果复核串成一条可见链路。'
+  }
+  return '发送问题后，这里会展示本次辅导由哪些角色接力完成。'
 })
 
 const suggestedPrompts = computed(() => {
@@ -245,6 +308,11 @@ async function loadConversation() {
       if (res.conversation.context_summary) {
         contextNote.value = res.conversation.context_summary
       }
+      const workflowId = res.conversation.extra?.workflow_id
+      if (workflowId) {
+        currentWorkflowId.value = workflowId
+        await loadWorkflow(workflowId)
+      }
       scrollToBottom()
       return
     }
@@ -275,8 +343,10 @@ async function sendMessage() {
   scrollToBottom()
 
   const aiMsgIndex = messages.value.length
-  messages.value.push({ role: 'assistant', content: '', streaming: true })
+  messages.value.push({ role: 'assistant', content: '', citations: [], workflow_id: '', streaming: true })
   streaming.value = true
+  currentWorkflowId.value = ''
+  currentWorkflowLogs.value = []
 
   try {
     let profileData = null
@@ -303,9 +373,14 @@ async function sendMessage() {
       history: messages.value.filter(item => !item.streaming).map(item => ({
         role: item.role,
         content: item.content,
-        citations: item.citations || []
+        citations: item.citations || [],
+        workflow_id: item.workflow_id || null
       }))
     })) {
+      if (chunk.workflow_id && messages.value[aiMsgIndex]) {
+        messages.value[aiMsgIndex].workflow_id = chunk.workflow_id
+        currentWorkflowId.value = chunk.workflow_id
+      }
       if (chunk.citations && messages.value[aiMsgIndex]) {
         messages.value[aiMsgIndex].citations = chunk.citations
       }
@@ -317,6 +392,9 @@ async function sendMessage() {
 
     if (messages.value[aiMsgIndex]) {
       messages.value[aiMsgIndex].streaming = false
+    }
+    if (currentWorkflowId.value) {
+      await loadWorkflow(currentWorkflowId.value)
     }
   } catch (e) {
     if (messages.value[aiMsgIndex]) {
@@ -339,6 +417,8 @@ function clearConversation() {
     content: '我们重新开始这轮辅导吧。你可以直接贴题目，或者告诉我你卡在哪一步。'
   }]
   messages.value = initialMessages
+  currentWorkflowId.value = ''
+  currentWorkflowLogs.value = []
   api.clearConversationHistory(user.value.id, { scenario: 'tutor' }).catch(() => {})
   api.ensureConversation(user.value.id, {
     scenario: 'tutor',
@@ -347,6 +427,16 @@ function clearConversation() {
     context_summary: contextNote.value || '',
     initial_messages: initialMessages
   }).catch(() => {})
+}
+
+async function loadWorkflow(workflowId) {
+  if (!workflowId) return
+  try {
+    const data = await api.getWorkflowLogs(workflowId, user.value.id)
+    currentWorkflowLogs.value = data.logs || []
+  } catch {
+    currentWorkflowLogs.value = []
+  }
 }
 
 async function copyLatestAnswer() {
@@ -477,11 +567,40 @@ function formatPercent(value) {
   background: #eff6ff;
 }
 
+.chat-section {
+  display: grid;
+  gap: 18px;
+}
+
 .chat-card {
   display: flex;
   flex-direction: column;
   height: calc(100vh - 280px);
   min-height: 560px;
+}
+
+.workflow-card-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 14px;
+  align-items: flex-start;
+  margin-bottom: 16px;
+}
+
+.workflow-card-head strong {
+  display: block;
+}
+
+.workflow-card-head p {
+  margin: 6px 0 0;
+  color: var(--color-muted);
+  line-height: 1.7;
+}
+
+.workflow-meta {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .chat-topbar {
@@ -663,7 +782,8 @@ function formatPercent(value) {
 
   .chat-topbar,
   .chat-input-row,
-  .topbar-actions {
+  .topbar-actions,
+  .workflow-card-head {
     flex-direction: column;
     align-items: stretch;
   }

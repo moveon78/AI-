@@ -241,12 +241,13 @@
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
 import QuestionFollowupDialog from '../components/QuestionFollowupDialog.vue'
 
+const route = useRoute()
 const router = useRouter()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const loading = ref(false)
@@ -303,6 +304,12 @@ const followupContext = computed(() => {
 })
 
 onMounted(async () => {
+  if (typeof route.query.subject === 'string' && route.query.subject) {
+    filters.value.subject = route.query.subject
+  }
+  if (typeof route.query.category === 'string' && route.query.category) {
+    filters.value.category = route.query.category
+  }
   await loadSubjects()
   await loadCategories()
   await loadQuestions()

@@ -3,8 +3,12 @@
     <section class="path-header">
       <el-card>
         <div v-if="linkedHint" class="linked-banner">
-          <el-tag type="primary" effect="plain">来自 AI 推荐</el-tag>
+          <el-tag type="primary" effect="plain">{{ linkedSourceLabel }}</el-tag>
           <span>{{ linkedHint }}</span>
+        </div>
+        <div v-if="focusedStageMeta" class="linked-banner focus-banner">
+          <el-tag type="success" effect="plain">已定位阶段</el-tag>
+          <span>{{ focusedStageMeta.pathTitle }} · {{ focusedStageMeta.stageName }}</span>
         </div>
         <div class="header-row">
           <div>
@@ -80,6 +84,7 @@
             <div
               v-for="(stage, i) in currentPath.stages"
               :key="i"
+              :id="`stage-anchor-${i + 1}`"
               class="stage-node"
               :class="stageStatus(i)"
             >
@@ -116,15 +121,31 @@
         <el-card>
           <div class="side-section">
             <h4>当前聚焦</h4>
-            <template v-if="currentStage">
-              <strong>{{ currentStage.name || `阶段 ${currentPath.current_stage || 1}` }}</strong>
-              <p v-if="currentStage.goals?.length">{{ currentStage.goals[0] }}</p>
+            <template v-if="displayStage">
+              <strong>{{ displayStage.name || `阶段 ${displayStageIndex}` }}</strong>
+              <p v-if="displayStage.goals?.length">{{ displayStage.goals[0] }}</p>
               <div class="stage-tags">
-                <el-tag v-for="topic in (currentStage.topics || []).slice(0, 5)" :key="topic" size="small" effect="plain">
+                <el-tag v-for="topic in (displayStage.topics || []).slice(0, 5)" :key="topic" size="small" effect="plain">
                   {{ topic }}
                 </el-tag>
               </div>
-              <el-button type="primary" plain size="small" @click="advanceCurrentPath" :loading="advancing">
+              <p v-if="!isFocusedStageCurrent" class="focus-note">当前为图谱定位阶段，路径实际推进仍以“当前阶段”为准。</p>
+              <el-button
+                v-if="!isFocusedStageCurrent"
+                plain
+                size="small"
+                @click="clearStageFocus"
+              >
+                返回当前阶段
+              </el-button>
+              <el-button
+                type="primary"
+                plain
+                size="small"
+                @click="advanceCurrentPath"
+                :loading="advancing"
+                :disabled="!isFocusedStageCurrent"
+              >
                 完成当前阶段
               </el-button>
             </template>
@@ -217,7 +238,7 @@
 </template>
 
 <script setup>
-import { computed, ref, onMounted } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
@@ -233,6 +254,7 @@ const generating = ref(false)
 const evaluating = ref(false)
 const advancing = ref(false)
 const evaluations = ref([])
+const focusedStageIndex = ref(null)
 
 const stageCount = computed(() => currentPath.value?.stages?.length || 0)
 const resourceCount = computed(() => {
@@ -247,19 +269,45 @@ const currentStage = computed(() => {
   const index = Math.max((currentPath.value?.current_stage || 1) - 1, 0)
   return currentPath.value?.stages?.[index] || null
 })
+const displayStageIndex = computed(() => focusedStageIndex.value || (currentPath.value?.current_stage || 1))
+const displayStage = computed(() => {
+  const index = Math.max(displayStageIndex.value - 1, 0)
+  return currentPath.value?.stages?.[index] || null
+})
+const isFocusedStageCurrent = computed(() => displayStageIndex.value === (currentPath.value?.current_stage || 1))
 const latestEvaluation = computed(() => normalizeEvaluation(evaluations.value[0] || null))
+const linkedSourceLabel = computed(() => route.query.source === 'knowledge-graph' ? '来自知识图谱' : '来自 AI 推荐')
+const focusedStageMeta = computed(() => {
+  if (!currentPath.value || !focusedStageIndex.value) return null
+  return {
+    pathTitle: currentPath.value.title || '学习路径',
+    stageName: currentPath.value.stages?.[focusedStageIndex.value - 1]?.name || `阶段 ${focusedStageIndex.value}`
+  }
+})
 const linkedHint = computed(() => {
-  if (route.query.source !== 'recommendation') return ''
+  if (!['recommendation', 'knowledge-graph'].includes(route.query.source)) return ''
   const topic = route.query.topic ? `，优先衔接 ${route.query.topic}` : ''
+  if (route.query.source === 'knowledge-graph') {
+    return `已从知识图谱切换到 ${selectedSubject.value || '当前科目'} 的路径规划${topic}。`
+  }
   return `已按 ${selectedSubject.value || '当前科目'} 的推荐结果切换到学习路径${topic}。`
 })
 
 onMounted(async () => {
-  if (typeof route.query.subject === 'string' && route.query.subject) {
-    selectedSubject.value = route.query.subject
-  }
+  syncRouteContext()
   await Promise.all([loadSubjects(), loadPaths(), loadEvaluations()])
+  if (route.query.auto_generate === '1' && selectedSubject.value) {
+    await generatePath()
+  }
 })
+
+watch(
+  () => route.query,
+  async () => {
+    syncRouteContext()
+    await Promise.all([loadPaths(), loadEvaluations()])
+  }
+)
 
 async function loadSubjects() {
   try {
@@ -275,12 +323,20 @@ async function loadPaths() {
     paths.value = data.paths || []
     if (paths.value.length > 0) {
       const routedSubject = typeof route.query.subject === 'string' ? route.query.subject : ''
-      currentPath.value = routedSubject
-        ? paths.value.find(item => item.subject === routedSubject) || paths.value[0]
-        : paths.value[0]
+      const routedPathId = typeof route.query.path_id === 'string' ? route.query.path_id : ''
+      currentPath.value = routedPathId
+        ? paths.value.find(item => String(item.id) === routedPathId) || null
+        : null
+      if (!currentPath.value) {
+        currentPath.value = routedSubject
+          ? paths.value.find(item => item.subject === routedSubject) || paths.value[0]
+          : paths.value[0]
+      }
       if (currentPath.value?.subject && currentPath.value.subject !== 'general' && !selectedSubject.value) {
         selectedSubject.value = currentPath.value.subject
       }
+      syncStageFocus()
+      await scrollToFocusedStage()
     }
   } catch {}
 }
@@ -362,17 +418,56 @@ async function advanceCurrentPath() {
 
 function switchPath(p) {
   currentPath.value = p
+  focusedStageIndex.value = null
   if (p.subject && p.subject !== 'general') selectedSubject.value = p.subject
   loadEvaluations()
 }
 
 function stageStatus(index) {
   const current = currentPath.value?.current_stage || 1
+  const focused = focusedStageIndex.value || 0
   return {
     active: index + 1 === current,
+    focused: focused > 0 && index + 1 === focused,
     done: index + 1 < current,
     upcoming: index + 1 > current
   }
+}
+
+function syncRouteContext() {
+  if (typeof route.query.subject === 'string' && route.query.subject) {
+    selectedSubject.value = route.query.subject
+  }
+  focusedStageIndex.value = null
+  if (typeof route.query.stage_index === 'string' && route.query.stage_index) {
+    const parsed = Number(route.query.stage_index)
+    if (Number.isFinite(parsed) && parsed > 0) {
+      focusedStageIndex.value = parsed
+    }
+  }
+}
+
+function syncStageFocus() {
+  if (!currentPath.value) {
+    focusedStageIndex.value = null
+    return
+  }
+  if (!focusedStageIndex.value) return
+  const max = currentPath.value.stages?.length || 0
+  if (focusedStageIndex.value > max) {
+    focusedStageIndex.value = max || null
+  }
+}
+
+async function scrollToFocusedStage() {
+  if (!focusedStageIndex.value) return
+  await nextTick()
+  const target = document.getElementById(`stage-anchor-${focusedStageIndex.value}`)
+  target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
+function clearStageFocus() {
+  focusedStageIndex.value = null
 }
 
 function cleanJsonLikeText(text) {
@@ -514,6 +609,12 @@ function dimensionLabel(key) {
   color: #1d4ed8;
 }
 
+.focus-banner {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #15803d;
+}
+
 .header-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
 .header-row h2 { margin: 0; font-size: 22px; }
 .header-row p { margin: 4px 0 0; color: var(--color-muted); }
@@ -597,6 +698,7 @@ function dimensionLabel(key) {
   font-size: 13px; font-weight: 700; z-index: 1;
 }
 .stage-node.active .stage-num { background: #2563eb; color: #fff; box-shadow: 0 0 0 5px #dbeafe; }
+.stage-node.focused .stage-num { box-shadow: 0 0 0 5px rgba(34, 197, 94, 0.16); border: 2px solid #22c55e; }
 .stage-node.done .stage-num { background: #16a34a; color: #fff; }
 
 .stage-line {
@@ -607,6 +709,7 @@ function dimensionLabel(key) {
 
 .stage-content { background: #f9fafb; border: 1px solid var(--color-border); border-radius: 10px; padding: 14px 18px; }
 .stage-node.active .stage-content { background: #eff6ff; border-color: #bfdbfe; }
+.stage-node.focused .stage-content { background: #f0fdf4; border-color: #86efac; }
 .stage-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
 .stage-head strong { font-size: 15px; }
 .stage-goals { margin: 6px 0; font-size: 13px; color: #555; }
@@ -634,6 +737,12 @@ function dimensionLabel(key) {
   margin: 0 0 12px;
   color: var(--color-muted);
   line-height: 1.7;
+}
+
+.focus-note {
+  margin: 10px 0 12px;
+  color: #15803d;
+  font-size: 12px;
 }
 .score-ring {
   width: 72px;

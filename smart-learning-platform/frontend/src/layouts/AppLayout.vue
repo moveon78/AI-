@@ -75,6 +75,7 @@ const navItems = [
   { path: '/tutor', label: 'AI辅导', icon: 'ChatDotRound' },
   { path: '/questions', label: '题库', icon: 'Reading' },
   { path: '/learning-path', label: '学习路径', icon: 'Guide' },
+  { path: '/knowledge-graph', label: '知识图谱', icon: 'Share' },
   { path: '/resources', label: '资源中心', icon: 'FolderOpened' },
   { path: '/import', label: '资料导入', icon: 'UploadFilled' },
   { path: '/history', label: '历史', icon: 'Clock' },
@@ -96,4 +97,3 @@ const logout = () => {
   router.push('/login')
 }
 </script>
-

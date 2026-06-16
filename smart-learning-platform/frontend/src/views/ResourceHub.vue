@@ -2,7 +2,7 @@
   <div class="page-stack">
     <el-card>
       <div v-if="linkedHint" class="linked-banner">
-        <el-tag type="primary" effect="plain">来自 AI 推荐</el-tag>
+        <el-tag type="primary" effect="plain">{{ linkedSourceLabel }}</el-tag>
         <span>{{ linkedHint }}</span>
       </div>
       <div class="resource-hero">
@@ -62,17 +62,12 @@
 
       <div class="gen-workbench">
         <div class="workbench-card">
-          <span class="workbench-label">资源生产链路</span>
-          <div class="workbench-steps">
-            <div
-              v-for="step in pipelineSteps"
-              :key="step.title"
-              class="workbench-step"
-            >
-              <strong>{{ step.title }}</strong>
-              <p>{{ step.desc }}</p>
-            </div>
-          </div>
+          <WorkflowVisualizer
+            compact
+            headline="多角色协同工作台"
+            caption="当前资源会经历画像分析、路径规划、知识检索、资源生成与安全校验的接力流程。"
+            :preview-steps="pipelineSteps"
+          />
         </div>
         <div class="workbench-card compact">
           <span class="workbench-label">当前生成策略</span>
@@ -520,26 +515,11 @@
           <el-tab-pane :label="`协同过程 ${workflowLogs.length}`" name="workflow">
             <div class="detail-pane">
               <div v-if="workflowLogs.length" class="workflow-panel standalone">
-                <div class="workflow-header">
-                  <div>
-                    <h4>多智能体协同过程</h4>
-                    <p>系统按步骤记录了资源从分析到安全校验的完整工作流。</p>
-                  </div>
-                  <div class="workflow-summary">
-                    <div>
-                      <span>步骤数</span>
-                      <strong>{{ workflowLogs.length }}</strong>
-                    </div>
-                    <div>
-                      <span>参与 Agent</span>
-                      <strong>{{ workflowAgentCount }}</strong>
-                    </div>
-                    <div>
-                      <span>引用资料</span>
-                      <strong>{{ workflowCitationCount }}</strong>
-                    </div>
-                  </div>
-                </div>
+                <WorkflowVisualizer
+                  headline="多角色协同过程"
+                  caption="这里展示了真实执行中的角色接力、输入、输出和引用依据。"
+                  :logs="workflowLogs"
+                />
 
                 <div class="workflow-list">
                   <article
@@ -612,6 +592,7 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
+import WorkflowVisualizer from '../components/WorkflowVisualizer.vue'
 
 const route = useRoute()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
@@ -641,6 +622,7 @@ let mermaidLib = null
 const pipelineSteps = [
   { title: '画像分析', desc: '结合学习画像、练习表现与当前目标确认资源粒度。' },
   { title: '路径规划', desc: '参考当前阶段任务与薄弱点决定内容组织方式。' },
+  { title: '资料检索', desc: '从课程知识库命中章节片段和关键词，为内容生成提供依据。' },
   { title: '资源生成', desc: '调用课程知识库与大模型生成文档、导图、代码或分镜。' },
   { title: '安全校验', desc: '对输出结构、内容可读性与引用信息做最终检查。' }
 ]
@@ -671,6 +653,7 @@ const linkedHint = computed(() => {
   const topic = route.query.topic ? `，已预填主题「${route.query.topic}」` : ''
   if (source === 'recommendation') return `当前资源面板已按 ${subject} 的推荐结果联动${topic}。`
   if (source === 'knowledge-search') return `你刚才检索到的课程知识片段已联动到资源中心，可直接围绕 ${subject} 继续生成资料${topic}。`
+  if (source === 'knowledge-graph') return `已从知识图谱节点跳转到资源中心，可直接围绕 ${subject} 生成该知识点的专属资源${topic}。`
   if (source === 'material') return `当前资源中心已根据导入资料中的 ${subject} 内容预填主题，可直接生成讲解或代码案例${topic}。`
   return ''
 })
@@ -683,6 +666,7 @@ const detailSuggestion = computed(() => {
   return '学完后进入路径页推进下一阶段'
 })
 const detailDialogWidth = computed(() => selectedResource.value?.resource_type === 'mind_map' ? '92vw' : '860px')
+const linkedSourceLabel = computed(() => route.query.source === 'knowledge-graph' ? '来自知识图谱' : '来自 AI 推荐')
 const workflowAgentCount = computed(() => new Set(workflowLogs.value.map(log => log.agent_name)).size)
 const workflowCitationCount = computed(() => workflowLogs.value.reduce((sum, log) => sum + (Array.isArray(log.citations) ? log.citations.length : 0), 0))
 const practiceQuestionItems = computed(() => parsePracticeQuestions(fullContent.value))
@@ -701,6 +685,9 @@ onMounted(async () => {
     filterType.value = route.query.type
   }
   await Promise.all([loadSubjects(), loadResources()])
+  if (route.query.auto_generate === '1' && genTopic.value.trim()) {
+    await generate(true)
+  }
 })
 
 async function loadSubjects() {
@@ -728,7 +715,7 @@ async function loadResources() {
   }
 }
 
-async function generate() {
+async function generate(keepTopic = false) {
   if (!genTopic.value) return
 
   let profileData = null
@@ -745,7 +732,7 @@ async function generate() {
       subject: genSubject.value
     })
     ElMessage.success(`${typeMeta(genType.value).label}已生成！`)
-    genTopic.value = ''
+    if (!keepTopic) genTopic.value = ''
     await loadResources()
   } catch (e) {
     ElMessage.error('生成失败')
