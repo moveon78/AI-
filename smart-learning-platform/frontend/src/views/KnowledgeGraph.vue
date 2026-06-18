@@ -1,5 +1,5 @@
 <template>
-  <div class="page-stack">
+  <div class="page-stack knowledge-graph-page">
     <section class="graph-hero">
       <div class="hero-copy">
         <h2>课程知识图谱</h2>
@@ -888,11 +888,12 @@ function goToResources(autoGenerate = false) {
 
 function goToPath(autoGenerate = false) {
   router.push({
-    path: '/learning-path',
+    path: '/learning-plan',
     query: {
       source: 'knowledge-graph',
       subject: selectedCourse.value?.subject || '',
       topic: activeTopicLabel(),
+      view: 'path',
       auto_generate: autoGenerate ? '1' : '0'
     }
   })
@@ -901,11 +902,12 @@ function goToPath(autoGenerate = false) {
 function goToPathStage(stageRef) {
   if (!stageRef) return
   router.push({
-    path: '/learning-path',
+    path: '/learning-plan',
     query: {
       source: 'knowledge-graph',
       subject: selectedCourse.value?.subject || '',
       topic: activeTopicLabel(),
+      view: 'path',
       path_id: stageRef.path_id || '',
       stage_index: String(stageRef.stage_index || 1),
       stage_name: stageRef.stage_name || '',
@@ -916,8 +918,9 @@ function goToPathStage(stageRef) {
 
 function goToQuestions() {
   router.push({
-    path: '/questions',
+    path: '/practice-center',
     query: {
+      tab: 'bank',
       subject: selectedCourse.value?.subject || '',
       category: activeCategoryLabel()
     }
@@ -1072,18 +1075,20 @@ function topicProgressNote(meta, point) {
 .graph-hero {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 18px;
+  gap: 22px;
   align-items: start;
 }
 
 .hero-copy h2 {
-  margin: 0;
-  font-size: 26px;
+  margin: 14px 0 0;
+  font-size: clamp(2rem, 1.6rem + 0.7vw, 3rem);
+  line-height: 1.02;
+  letter-spacing: -0.04em;
 }
 
 .hero-copy p {
   margin: 8px 0 0;
-  color: var(--color-muted);
+  color: var(--ink-soft);
   line-height: 1.8;
   max-width: 720px;
 }
@@ -1094,31 +1099,27 @@ function topicProgressNote(meta, point) {
   gap: 10px;
 }
 
-.hero-stats div,
-.course-chip,
-.side-card,
-.insight-card {
-  background: #ffffff;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-}
-
 .hero-stats div {
-  padding: 14px;
+  padding: 16px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(244, 248, 255, 0.84));
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 22px;
+  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.05);
 }
 
 .hero-stats span,
 .section-label,
 .side-label {
   display: block;
-  color: var(--color-muted);
+  color: var(--ink-soft);
   font-size: 12px;
 }
 
 .hero-stats strong {
   display: block;
   margin-top: 6px;
-  font-size: 22px;
+  font-size: 24px;
+  letter-spacing: -0.03em;
 }
 
 .course-strip {
@@ -1128,17 +1129,21 @@ function topicProgressNote(meta, point) {
 }
 
 .course-chip {
-  padding: 16px;
+  padding: 18px;
   text-align: left;
   cursor: pointer;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(245, 248, 255, 0.82));
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 24px;
+  box-shadow: 0 18px 34px rgba(15, 23, 42, 0.05);
   transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .course-chip:hover,
 .course-chip.active {
-  border-color: var(--color-primary);
+  border-color: rgba(91, 140, 255, 0.34);
   transform: translateY(-2px);
-  box-shadow: 0 12px 28px rgba(37, 99, 235, 0.12);
+  box-shadow: 0 20px 40px rgba(15, 23, 42, 0.08);
 }
 
 .course-chip strong {
@@ -1149,14 +1154,14 @@ function topicProgressNote(meta, point) {
 .course-chip span {
   display: block;
   margin-top: 8px;
-  color: #2563eb;
+  color: var(--brand-700);
   font-size: 13px;
 }
 
 .course-chip small {
   display: block;
   margin-top: 6px;
-  color: var(--color-muted);
+  color: var(--ink-soft);
   line-height: 1.7;
 }
 
@@ -1177,7 +1182,11 @@ function topicProgressNote(meta, point) {
 }
 
 .side-card {
-  padding: 16px;
+  padding: 18px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(246, 249, 255, 0.82));
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 24px;
+  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.05);
 }
 
 .side-card h3 {
@@ -1187,7 +1196,7 @@ function topicProgressNote(meta, point) {
 
 .side-card p {
   margin: 0;
-  color: var(--color-muted);
+  color: var(--ink-soft);
   line-height: 1.8;
 }
 
@@ -1207,7 +1216,7 @@ function topicProgressNote(meta, point) {
 }
 
 .mastery-head span {
-  color: var(--color-muted);
+  color: var(--ink-soft);
   line-height: 1.7;
 }
 
@@ -1223,10 +1232,10 @@ function topicProgressNote(meta, point) {
   gap: 6px;
   padding: 7px 10px;
   border-radius: 999px;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
+  background: rgba(248, 250, 255, 0.86);
+  border: 1px solid rgba(214, 221, 234, 0.62);
   font-size: 12px;
-  color: #475569;
+  color: var(--ink-soft);
 }
 
 .progress-pill i {
@@ -1259,12 +1268,13 @@ function topicProgressNote(meta, point) {
   gap: 10px;
   align-items: center;
   padding: 12px;
-  background: #f8fafc;
-  border-radius: 12px;
+  background: rgba(248, 250, 255, 0.82);
+  border: 1px solid rgba(214, 221, 234, 0.56);
+  border-radius: 18px;
 }
 
 .structure-item span {
-  color: var(--color-muted);
+  color: var(--ink-soft);
   font-size: 13px;
 }
 
@@ -1278,16 +1288,16 @@ function topicProgressNote(meta, point) {
 
 .feedback-summary {
   margin: 0;
-  color: var(--color-muted);
+  color: var(--ink-soft);
   line-height: 1.7;
 }
 
 .feedback-event-card {
   margin-top: 12px;
   padding: 14px;
-  border-radius: 16px;
-  background: linear-gradient(135deg, rgba(239, 246, 255, 0.95), rgba(240, 253, 244, 0.9));
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(242, 247, 255, 0.96), rgba(247, 252, 248, 0.92));
+  border: 1px solid rgba(176, 195, 226, 0.24);
 }
 
 .feedback-event-head {
@@ -1299,7 +1309,7 @@ function topicProgressNote(meta, point) {
 
 .feedback-event-head span {
   font-size: 12px;
-  color: var(--color-muted);
+  color: var(--ink-soft);
 }
 
 .feedback-event-card strong {
@@ -1319,11 +1329,11 @@ function topicProgressNote(meta, point) {
 }
 
 .drawer-header {
-  padding: 18px;
+  padding: 20px;
   margin-bottom: 18px;
-  background: linear-gradient(135deg, #eff6ff, #f8fafc);
-  border: 1px solid #bfdbfe;
-  border-radius: 18px;
+  background: linear-gradient(135deg, rgba(240, 245, 255, 0.96), rgba(248, 250, 255, 0.88));
+  border: 1px solid rgba(191, 219, 254, 0.82);
+  border-radius: 24px;
 }
 
 .drawer-header h3 {
@@ -1337,7 +1347,7 @@ function topicProgressNote(meta, point) {
 
 .drawer-header p {
   margin: 0;
-  color: #4b5563;
+  color: var(--ink-default);
   line-height: 1.8;
 }
 
@@ -1353,7 +1363,10 @@ function topicProgressNote(meta, point) {
 }
 
 .insight-card {
-  padding: 14px;
+  padding: 16px;
+  background: linear-gradient(180deg, rgba(250, 252, 255, 0.92), rgba(244, 247, 253, 0.82));
+  border: 1px solid rgba(214, 221, 234, 0.62);
+  border-radius: 20px;
 }
 
 .insight-card strong {
@@ -1363,7 +1376,7 @@ function topicProgressNote(meta, point) {
 
 .insight-card p {
   margin: 8px 0 0;
-  color: #4b5563;
+  color: var(--ink-default);
   line-height: 1.8;
 }
 
@@ -1380,15 +1393,15 @@ function topicProgressNote(meta, point) {
 
 .feedback-metrics div {
   padding: 12px 14px;
-  border-radius: 14px;
-  background: rgba(59, 130, 246, 0.06);
-  border: 1px solid rgba(59, 130, 246, 0.12);
+  border-radius: 18px;
+  background: rgba(241, 246, 255, 0.88);
+  border: 1px solid rgba(168, 191, 232, 0.22);
 }
 
 .feedback-metrics span {
   display: block;
   font-size: 12px;
-  color: var(--color-muted);
+  color: var(--ink-soft);
 }
 
 .feedback-metrics strong {

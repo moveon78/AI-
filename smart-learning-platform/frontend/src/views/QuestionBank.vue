@@ -1,6 +1,6 @@
 <template>
-  <div class="page-stack">
-    <el-card>
+  <div class="page-stack question-bank-page">
+    <el-card class="catalog-hero-card">
       <div class="section-title">
         <div>
           <h2>题库分类</h2>
@@ -50,7 +50,7 @@
       </div>
     </el-card>
 
-    <el-card>
+    <el-card class="catalog-filter-card">
       <div class="toolbar">
         <el-select v-model="filters.subject" placeholder="选择科目" clearable @change="loadQuestions">
           <el-option
@@ -86,7 +86,7 @@
         </el-button>
       </div>
 
-      <el-table :data="questions" style="width: 100%" v-loading="loading">
+      <el-table :data="questions" class="question-table" style="width: 100%" v-loading="loading">
         <el-table-column prop="id" label="ID" width="72" />
         <el-table-column prop="title" label="题目标题" min-width="260" show-overflow-tooltip>
           <template #default="{ row }">
@@ -487,7 +487,7 @@ function splitExplanationSegments(text) {
 
 <style scoped>
 .specialization-panel {
-  margin-top: 18px;
+  margin-top: 22px;
 }
 
 .specialization-grid {
@@ -506,14 +506,18 @@ function splitExplanationSegments(text) {
 .specialization-item {
   display: grid;
   gap: 8px;
-  padding: 14px;
+  padding: 16px;
   text-align: left;
-  color: var(--color-text);
-  background: #ffffff;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  color: var(--ink-default);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(246, 249, 255, 0.82));
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  border-radius: 24px;
   cursor: pointer;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  box-shadow: 0 16px 34px rgba(15, 23, 42, 0.05);
+  transition:
+    transform var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-base) var(--ease-premium);
 }
 
 .category-item {
@@ -524,24 +528,27 @@ function splitExplanationSegments(text) {
 .category-item.active,
 .specialization-item:hover,
 .specialization-item.active {
-  border-color: var(--color-primary);
-  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.12);
+  transform: translateY(-2px);
+  border-color: rgba(91, 140, 255, 0.34);
+  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.08);
 }
 
 .category-item span,
 .specialization-item span {
-  color: var(--color-muted);
+  color: var(--ink-soft);
   font-size: 13px;
 }
 
 .category-item strong,
 .specialization-item strong {
-  font-size: 28px;
+  font-size: 30px;
+  line-height: 1;
+  letter-spacing: -0.03em;
 }
 
 .category-item small,
 .specialization-item small {
-  color: var(--color-muted);
+  color: var(--ink-soft);
   line-height: 1.6;
 }
 
@@ -578,7 +585,7 @@ function splitExplanationSegments(text) {
 
 .detail-head p {
   margin: 0;
-  color: #374151;
+  color: var(--ink-default);
   line-height: 1.8;
 }
 
@@ -596,10 +603,10 @@ function splitExplanationSegments(text) {
 .option-preview div,
 .ai-note,
 .answer-panel {
-  padding: 14px;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  padding: 16px;
+  background: linear-gradient(180deg, rgba(250, 252, 255, 0.92), rgba(244, 247, 253, 0.82));
+  border: 1px solid rgba(214, 221, 234, 0.66);
+  border-radius: 22px;
 }
 
 .answer-panel {
@@ -610,7 +617,7 @@ function splitExplanationSegments(text) {
 .answer-panel span {
   display: block;
   margin-bottom: 6px;
-  color: var(--color-muted);
+  color: var(--ink-soft);
   font-size: 13px;
 }
 
@@ -649,6 +656,20 @@ function splitExplanationSegments(text) {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+}
+
+.catalog-hero-card {
+  background:
+    radial-gradient(circle at top right, rgba(160, 189, 255, 0.18), transparent 30%),
+    linear-gradient(135deg, rgba(255, 255, 255, 0.94), rgba(240, 245, 255, 0.86));
+}
+
+.catalog-filter-card :deep(.el-card__body) {
+  padding-top: 20px;
+}
+
+.question-table :deep(.el-table__header-wrapper th.el-table__cell) {
+  backdrop-filter: blur(10px);
 }
 
 @media (max-width: 760px) {

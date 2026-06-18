@@ -6,6 +6,113 @@ const api = axios.create({
   timeout: 60000
 })
 
+function cleanJsonLikeText(text = '') {
+  return String(text || '')
+    .replace(/```json/gi, '')
+    .replace(/```/g, '')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, '"')
+    .replace(/：/g, ':')
+    .trim()
+}
+
+function parseJsonLikeText(text) {
+  const cleaned = cleanJsonLikeText(text)
+  if (!cleaned) return null
+  const candidates = [cleaned]
+  for (const pattern of [/\[[\s\S]*\]/, /\{[\s\S]*\}/]) {
+    const match = cleaned.match(pattern)
+    if (match) candidates.unshift(match[0])
+  }
+  const expandedCandidates = []
+  for (const candidate of candidates) {
+    expandedCandidates.push(candidate)
+    const repaired = candidate
+      .replace(/""([A-Za-z0-9_\u4e00-\u9fff]+)"\s*:/g, '"$1":')
+      .replace(/,(\s*[}\]])/g, '$1')
+    if (repaired !== candidate) expandedCandidates.push(repaired)
+  }
+  for (const candidate of expandedCandidates) {
+    try {
+      return JSON.parse(candidate)
+    } catch {}
+  }
+  return null
+}
+
+function normalizeStringList(value) {
+  if (Array.isArray(value)) return value.map(item => String(item).trim()).filter(Boolean)
+  if (typeof value === 'string' && value.trim()) {
+    return value
+      .split(/[\n,;；]/)
+      .map(item => item.replace(/^[-*]\s*/, '').trim())
+      .filter(Boolean)
+  }
+  return []
+}
+
+function normalizeLearningStage(stage, index) {
+  let payload = stage
+  if (typeof payload === 'string') {
+    const parsed = parseJsonLikeText(payload)
+    payload = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { name: payload }
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  return {
+    stage: Number(payload.stage || index + 1),
+    name: String(payload.name || `阶段 ${index + 1}`).trim(),
+    goals: normalizeStringList(payload.goals),
+    topics: normalizeStringList(payload.topics),
+    resources: normalizeStringList(payload.resources),
+    estimated_hours: Number(payload.estimated_hours || 0),
+    prerequisites: normalizeStringList(payload.prerequisites)
+  }
+}
+
+function normalizeLearningPath(path) {
+  if (!path || typeof path !== 'object') return path
+
+  let payload = { ...path }
+  for (const field of ['description', 'title']) {
+    const value = payload[field]
+    if (typeof value !== 'string') continue
+    const embedded = parseJsonLikeText(value)
+    if (embedded && typeof embedded === 'object' && !Array.isArray(embedded) && (
+      embedded.stages || embedded.title || embedded.description || embedded.total_estimated_hours
+    )) {
+      payload = {
+        ...payload,
+        title: embedded.title || payload.title,
+        description: embedded.description || payload.description,
+        stages: embedded.stages ?? payload.stages,
+        total_estimated_hours: embedded.total_estimated_hours ?? payload.total_estimated_hours
+      }
+      break
+    }
+  }
+
+  let stages = payload.stages
+  if (typeof stages === 'string') {
+    const parsed = parseJsonLikeText(stages)
+    stages = Array.isArray(parsed) ? parsed : []
+  }
+  const normalizedStages = Array.isArray(stages)
+    ? stages.map((stage, index) => normalizeLearningStage(stage, index)).filter(Boolean)
+    : []
+
+  const totalEstimatedHours = Number(payload.total_estimated_hours || 0) > 0
+    ? Number(payload.total_estimated_hours || 0)
+    : normalizedStages.reduce((sum, stage) => sum + Number(stage.estimated_hours || 0), 0)
+
+  return {
+    ...payload,
+    title: String(payload.title || '学习路径').trim(),
+    description: typeof payload.description === 'string' ? cleanJsonLikeText(payload.description) : '',
+    stages: normalizedStages,
+    total_estimated_hours: Number(totalEstimatedHours.toFixed(1))
+  }
+}
+
 function withSilentError(config = {}) {
   return {
     ...config,
@@ -27,8 +134,17 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   response => response.data,
   error => {
+    const status = error.response?.status
+    const rawDetail = error.response?.data?.detail
+    const detailText = typeof rawDetail === 'string' ? rawDetail : ''
+    let friendlyMessage = detailText || '请求失败'
+
+    if (status === 429) {
+      friendlyMessage = 'AI 服务暂时繁忙，请稍后重试'
+    }
+
     if (!error.config?.__silentErrorToast) {
-      ElMessage.error(error.response?.data?.detail || '请求失败')
+      ElMessage.error(friendlyMessage)
     }
     return Promise.reject(error)
   }
@@ -83,6 +199,9 @@ export default {
           detail = (await response.text()) || detail
         } catch {}
       }
+      if (response.status === 429) {
+        detail = 'AI 服务暂时繁忙，请稍后重试'
+      }
       throw new Error(detail)
     }
     if (!response.body) {
@@ -117,8 +236,14 @@ export default {
   deleteResource: (resourceId, userId) => api.delete(`/resources/${resourceId}`, withSilentError({ params: { user_id: userId } })),
   getWorkflowLogs: (workflowId, userId) => api.get(`/workflows/${workflowId}`, { params: { user_id: userId } }),
 
-  planPath: (data) => api.post('/path/plan', data),
-  getPaths: (userId) => api.get(`/path/${userId}`),
+  planPath: async (data) => normalizeLearningPath(await api.post('/path/plan', data)),
+  getPaths: async (userId) => {
+    const data = await api.get(`/path/${userId}`)
+    return {
+      ...data,
+      paths: (data.paths || []).map(normalizeLearningPath)
+    }
+  },
   advancePath: (pathId, data) => api.post(`/path/${pathId}/advance`, data, withSilentError()),
 
   evaluateLearning: (data) => api.post('/evaluate', data),

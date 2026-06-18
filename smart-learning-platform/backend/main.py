@@ -366,12 +366,111 @@ def extract_json_payload(text: str):
         match = re.search(pattern, cleaned)
         if match:
             candidates.insert(0, match.group(0))
+    expanded_candidates = []
     for candidate in candidates:
+        expanded_candidates.append(candidate)
+        repaired = re.sub(r'""([A-Za-z0-9_\u4e00-\u9fff]+)"\s*:', r'"\1":', candidate)
+        repaired = re.sub(r",(\s*[}\]])", r"\1", repaired)
+        if repaired != candidate:
+            expanded_candidates.append(repaired)
+    for candidate in expanded_candidates:
         try:
             return json.loads(candidate)
         except Exception:
             continue
     return None
+
+
+def normalize_learning_path_payload(path: dict | None) -> dict:
+    payload = dict(path or {})
+    embedded = None
+
+    for field in ("description", "title"):
+        value = payload.get(field)
+        if isinstance(value, str):
+            parsed = extract_json_payload(value)
+            if isinstance(parsed, dict) and any(key in parsed for key in ("stages", "title", "description", "total_estimated_hours")):
+                embedded = parsed
+                break
+
+    def as_text(value, default=""):
+        if value is None:
+            return default
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, ensure_ascii=False, indent=2)
+        text = str(value).strip()
+        return text or default
+
+    def as_float(value, default=0.0):
+        try:
+            return float(value)
+        except Exception:
+            return float(default)
+
+    def as_list(value):
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str) and value.strip():
+            return [item.strip("- ").strip() for item in re.split(r"[\n,;；]", value) if item.strip()]
+        return []
+
+    if embedded:
+        if embedded.get("title"):
+            payload["title"] = embedded.get("title")
+        if embedded.get("description"):
+            payload["description"] = embedded.get("description")
+        if embedded.get("stages") is not None:
+            payload["stages"] = embedded.get("stages")
+        if embedded.get("total_estimated_hours") is not None:
+            payload["total_estimated_hours"] = embedded.get("total_estimated_hours")
+        if embedded.get("adaptation_rules") is not None and not payload.get("adaptation_rules"):
+            payload["adaptation_rules"] = embedded.get("adaptation_rules")
+
+    raw_stages = payload.get("stages")
+    if isinstance(raw_stages, str):
+        parsed_stages = extract_json_payload(raw_stages)
+        raw_stages = parsed_stages if isinstance(parsed_stages, list) else []
+
+    normalized_stages = []
+    for index, stage in enumerate(raw_stages or [], start=1):
+        if isinstance(stage, str):
+            parsed_stage = extract_json_payload(stage)
+            stage = parsed_stage if isinstance(parsed_stage, dict) else {"name": stage}
+        if not isinstance(stage, dict):
+            continue
+        normalized_stages.append({
+            "stage": int(stage.get("stage") or index),
+            "name": as_text(stage.get("name"), f"阶段 {index}"),
+            "goals": as_list(stage.get("goals")),
+            "topics": as_list(stage.get("topics")),
+            "resources": as_list(stage.get("resources")),
+            "estimated_hours": as_float(stage.get("estimated_hours"), 0.0),
+            "prerequisites": as_list(stage.get("prerequisites")),
+        })
+
+    total_estimated_hours = as_float(payload.get("total_estimated_hours"), 0.0)
+    if total_estimated_hours <= 0 and normalized_stages:
+        total_estimated_hours = round(sum(stage.get("estimated_hours", 0.0) for stage in normalized_stages), 1)
+
+    stage_count = len(normalized_stages)
+    try:
+        current_stage = int(payload.get("current_stage") or 1)
+    except Exception:
+        current_stage = 1
+    if stage_count > 0:
+        current_stage = max(1, min(current_stage, stage_count))
+    else:
+        current_stage = 1
+
+    return {
+        **payload,
+        "title": as_text(payload.get("title"), "学习路径"),
+        "description": as_text(payload.get("description"), ""),
+        "stages": normalized_stages,
+        "total_estimated_hours": total_estimated_hours,
+        "current_stage": current_stage,
+        "status": as_text(payload.get("status"), "active"),
+    }
 
 
 def normalize_question_type(value: str | None, fallback: str = "single_choice") -> str:
@@ -1842,7 +1941,7 @@ async def plan_path(body: dict, db: Session = Depends(get_db)):
     add_workflow_log(db, workflow_id, user_id, "path", "路径规划", "PathAgent",
                      input_summary=json.dumps(stats, ensure_ascii=False)[:600],
                      output_summary="规划阶段式学习路径")
-    path_data = await orchestrator.plan_learning_path(profile, stats, subject)
+    path_data = normalize_learning_path_payload(await orchestrator.plan_learning_path(profile, stats, subject))
     if user_id:
         normalized_subject = subject or "general"
         existing = db.query(LearningPath).filter(
@@ -1879,11 +1978,51 @@ async def plan_path(body: dict, db: Session = Depends(get_db)):
 def get_paths(user_id: int, db: Session = Depends(get_db)):
     paths = db.query(LearningPath).filter(LearningPath.user_id == user_id)\
         .order_by(LearningPath.updated_at.desc()).all()
-    return {"paths": [{"id": p.id, "subject": p.subject, "title": p.title,
-                       "description": p.description, "stages": p.stages,
-                       "total_estimated_hours": p.total_estimated_hours,
-                       "current_stage": p.current_stage, "status": p.status,
-                       "created_at": str(p.created_at)} for p in paths]}
+    serialized_paths = []
+    should_commit = False
+    for p in paths:
+        normalized = normalize_learning_path_payload({
+            "id": p.id,
+            "subject": p.subject,
+            "title": p.title,
+            "description": p.description,
+            "stages": p.stages,
+            "total_estimated_hours": p.total_estimated_hours,
+            "current_stage": p.current_stage,
+            "status": p.status,
+        })
+
+        if (
+            p.title != normalized["title"]
+            or p.description != normalized["description"]
+            or p.stages != normalized["stages"]
+            or float(p.total_estimated_hours or 0) != float(normalized["total_estimated_hours"] or 0)
+            or int(p.current_stage or 1) != int(normalized["current_stage"] or 1)
+            or (p.status or "active") != normalized["status"]
+        ):
+            p.title = normalized["title"]
+            p.description = normalized["description"]
+            p.stages = normalized["stages"]
+            p.total_estimated_hours = normalized["total_estimated_hours"]
+            p.current_stage = normalized["current_stage"]
+            p.status = normalized["status"]
+            should_commit = True
+
+        serialized_paths.append({
+            "id": p.id,
+            "subject": p.subject,
+            "title": normalized["title"],
+            "description": normalized["description"],
+            "stages": normalized["stages"],
+            "total_estimated_hours": normalized["total_estimated_hours"],
+            "current_stage": normalized["current_stage"],
+            "status": normalized["status"],
+            "created_at": str(p.created_at)
+        })
+
+    if should_commit:
+        db.commit()
+    return {"paths": serialized_paths}
 
 
 @app.post("/api/path/{path_id}/advance")

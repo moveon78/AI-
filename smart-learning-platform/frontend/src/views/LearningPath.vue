@@ -1,238 +1,238 @@
 <template>
-  <div class="page-stack">
-    <section class="path-header">
-      <el-card>
-        <div v-if="linkedHint" class="linked-banner">
-          <el-tag type="primary" effect="plain">{{ linkedSourceLabel }}</el-tag>
-          <span>{{ linkedHint }}</span>
-        </div>
-        <div v-if="focusedStageMeta" class="linked-banner focus-banner">
-          <el-tag type="success" effect="plain">已定位阶段</el-tag>
-          <span>{{ focusedStageMeta.pathTitle }} · {{ focusedStageMeta.stageName }}</span>
-        </div>
-        <div class="header-row">
-          <div>
-            <h2>个性化学习路径</h2>
-            <p>基于你的画像和练习数据，AI 规划的科学学习路线</p>
-          </div>
-          <div class="path-controls">
+  <div class="page-stack learning-path-page">
+    <section class="path-hero section-card">
+      <div class="path-hero-grid" :class="{ 'is-empty': !currentPath }">
+        <article class="path-hero-copy">
+          <span class="section-kicker">课程路径</span>
+          <h1>{{ currentPath?.title || '个性化学习路径' }}</h1>
+          <p>{{ currentPath?.description || '根据学习画像、练习反馈和课程资料，把当前最值得推进的内容收束成一条清晰主线。' }}</p>
+
+          <div class="path-control-row">
             <el-select v-model="selectedSubject" placeholder="选择科目" @change="loadEvaluations">
-              <el-option v-for="s in subjects" :key="s" :label="s" :value="s" />
+              <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
             </el-select>
             <el-button type="primary" @click="generatePath" :loading="generating" :disabled="!selectedSubject">
               <el-icon><MagicStick /></el-icon>
               生成学习路径
             </el-button>
             <el-button @click="runEvaluation" :loading="evaluating" :disabled="!selectedSubject">
-              学习评估
+              重新评估
             </el-button>
           </div>
-        </div>
-      </el-card>
-    </section>
 
-    <section class="path-metrics">
-      <div class="metric-tile">
-        <span>已有路径</span>
-        <strong>{{ paths.length }}</strong>
-      </div>
-      <div class="metric-tile">
-        <span>当前阶段</span>
-        <strong>{{ currentPath ? `${currentPath.current_stage || 1}/${stageCount || 1}` : '-' }}</strong>
-      </div>
-      <div class="metric-tile">
-        <span>预计时长</span>
-        <strong>{{ currentPath ? `${Number(currentPath.total_estimated_hours || 0).toFixed(1)}h` : '-' }}</strong>
-      </div>
-      <div class="metric-tile">
-        <span>推荐资源</span>
-        <strong>{{ resourceCount }}</strong>
-      </div>
-    </section>
-
-    <!-- 路径概览 -->
-    <section v-if="currentPath" class="path-layout">
-      <el-card>
-        <div class="overview-top">
-          <div>
-            <h3>{{ currentPath.title || '学习路径' }}</h3>
-            <p>{{ currentPath.description || '' }}</p>
-          </div>
-          <div class="overview-meta">
-            <el-tag type="info">预计 {{ (currentPath.total_estimated_hours || 0).toFixed(1) }} 小时</el-tag>
-            <el-tag :type="currentPath.status === 'active' ? 'success' : 'info'">{{ currentPath.status === 'active' ? '进行中' : '未开始' }}</el-tag>
-          </div>
-        </div>
-
-        <div class="progress-band">
-          <div>
-            <span>学习进度</span>
-            <strong>{{ progressPercent }}%</strong>
-          </div>
-          <el-progress :percentage="progressPercent" :stroke-width="10" />
-        </div>
-
-        <!-- 阶段时间线 -->
-        <div v-if="currentPath.stages?.length" class="stages-timeline">
-          <div class="section-title compact">
-            <div>
-              <h4>学习阶段</h4>
-              <p>优先完成当前阶段，再按依赖顺序推进。</p>
+          <div class="path-meta-grid">
+            <div class="meta-card">
+              <span>当前阶段</span>
+              <strong>{{ currentPath ? `${currentPath.current_stage || 1}/${stageCount || 1}` : '-' }}</strong>
+            </div>
+            <div class="meta-card">
+              <span>预计时长</span>
+              <strong>{{ currentPath ? `${Number(currentPath.total_estimated_hours || 0).toFixed(1)}h` : '-' }}</strong>
+            </div>
+            <div class="meta-card">
+              <span>推荐资源</span>
+              <strong>{{ resourceCount }}</strong>
             </div>
           </div>
+
+          <div class="path-hero-preview">
+            <article
+              v-for="item in plannerPreviewCards"
+              :key="item.key"
+              class="preview-card"
+              :class="item.state"
+            >
+              <span>{{ item.step }}</span>
+              <strong>{{ item.title }}</strong>
+              <p>{{ item.desc }}</p>
+            </article>
+          </div>
+        </article>
+
+        <aside class="path-hero-side">
+          <article class="mentor-card">
+            <div>
+              <strong>{{ displayStage?.name || '等待路径生成' }}</strong>
+              <p>{{ displayStage?.goals?.[0] || linkedHint || '从路径里挑出最值得继续的模块，不必自己重新规划。' }}</p>
+            </div>
+          </article>
+
+          <article v-if="!currentPath" class="planner-card">
+            <span class="section-kicker">开始方式</span>
+            <h3>先选一门学科，首页就会切成课程产品视图。</h3>
+            <p>路径生成后，当前阶段、模块缩略卡和资源推荐会一起收束到首页与路径页的主视图里。</p>
+            <div class="planner-tags">
+              <span v-for="tag in plannerTags" :key="tag">{{ tag }}</span>
+            </div>
+          </article>
+
+          <article v-if="latestEvaluation" class="evaluation-card">
+            <span class="section-kicker">最近评估</span>
+            <div class="score-ring">{{ Number(latestEvaluation.overall_score || 0).toFixed(0) }}</div>
+            <p>{{ latestEvaluation.motivational_message || latestEvaluation.specific_feedback }}</p>
+          </article>
+        </aside>
+      </div>
+    </section>
+
+    <section v-if="currentPath" class="current-program">
+      <div class="section-title compact">
+        <div>
+          <h3>当前主课程</h3>
+          <p>先看到“现在学什么”和“接下来去哪里”，时间线细节退后。</p>
+        </div>
+        <div class="header-actions">
+          <el-tag type="success" effect="plain">{{ currentStageLabel }}</el-tag>
+          <el-button
+            type="primary"
+            plain
+            size="small"
+            @click="advanceCurrentPath"
+            :loading="advancing"
+            :disabled="!isFocusedStageCurrent"
+          >
+            完成当前阶段
+          </el-button>
+        </div>
+      </div>
+
+      <article class="program-card section-card">
+        <div class="program-top">
+          <div>
+            <span class="section-kicker">{{ currentPath.subject || '综合方向' }}</span>
+            <h3>{{ currentPath.title || '学习路径' }}</h3>
+            <p>{{ displayStage?.goals?.[0] || currentPath.description || '系统已为你准备好接下来的课程模块。' }}</p>
+          </div>
+          <div class="program-pills">
+            <span>{{ progressPercent }}% 已推进</span>
+            <span>{{ stageCount }} 个阶段</span>
+          </div>
+        </div>
+
+        <div class="module-grid">
+          <button
+            v-for="card in currentStageCards"
+            :key="card.key"
+            type="button"
+            class="module-card"
+            :class="card.state"
+            @click="focusStage(card.stageIndex)"
+          >
+            <span class="module-step">{{ card.step }}</span>
+            <strong>{{ card.title }}</strong>
+            <p>{{ card.description }}</p>
+            <small>{{ card.meta }}</small>
+          </button>
+        </div>
+      </article>
+    </section>
+
+    <section v-if="paths.length" class="path-catalog">
+      <div class="section-title compact">
+        <div>
+          <h3>路径目录</h3>
+          <p>把已有路径组织成更像课程组的浏览方式，而不是列表式管理。</p>
+        </div>
+      </div>
+
+      <div class="catalog-grid">
+        <article
+          v-for="path in orderedPaths"
+          :key="path.id"
+          class="catalog-card section-card"
+          :class="{ active: currentPath?.id === path.id }"
+        >
+          <div class="catalog-head">
+            <div>
+              <span class="section-kicker">{{ path.subject || '综合方向' }}</span>
+              <h3>{{ path.title || '学习路径' }}</h3>
+              <p>{{ path.description || '根据画像和练习反馈生成的阶段式学习路线。' }}</p>
+            </div>
+            <el-button plain size="small" @click="switchPath(path)">查看此路径</el-button>
+          </div>
+
+          <div class="catalog-modules">
+            <div v-for="(stage, index) in (path.stages || []).slice(0, 4)" :key="`${path.id}-${index}`" class="catalog-module">
+              <span>{{ String(index + 1).padStart(2, '0') }}</span>
+              <strong>{{ stage.name || `阶段 ${index + 1}` }}</strong>
+              <small>{{ stage.topics?.slice(0, 2).join(' · ') || stage.goals?.[0] || '继续推进该阶段。' }}</small>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section v-if="currentPath" class="path-details">
+      <div class="section-title compact">
+        <div>
+          <h3>阶段详情</h3>
+          <p>这里保留更完整的阶段时间线与推荐资源，作为主课程卡之后的细节层。</p>
+        </div>
+        <el-button v-if="!isFocusedStageCurrent" plain size="small" @click="clearStageFocus">返回当前阶段</el-button>
+      </div>
+
+      <div class="details-grid">
+        <article class="section-card roadmap-card">
           <div class="timeline">
             <div
-              v-for="(stage, i) in currentPath.stages"
-              :key="i"
-              :id="`stage-anchor-${i + 1}`"
-              class="stage-node"
-              :class="stageStatus(i)"
+              v-for="(stage, index) in currentPath.stages || []"
+              :key="index"
+              :id="`stage-anchor-${index + 1}`"
+              class="timeline-row"
+              :class="stageStatus(index)"
             >
-              <div class="stage-marker">
-                <span class="stage-num">{{ i + 1 }}</span>
-                <div class="stage-line" v-if="i < currentPath.stages.length - 1"></div>
+              <div class="timeline-marker">
+                <span>{{ index + 1 }}</span>
+                <div v-if="index < (currentPath.stages?.length || 0) - 1" class="timeline-line"></div>
               </div>
-              <div class="stage-content">
-                <div class="stage-head">
-                  <strong>{{ stage.name || `阶段 ${i + 1}` }}</strong>
-                  <el-tag size="small" type="warning">{{ stage.estimated_hours }}h</el-tag>
+              <div class="timeline-card">
+                <div class="timeline-head">
+                  <strong>{{ stage.name || `阶段 ${index + 1}` }}</strong>
+                  <small>{{ stage.estimated_hours || 0 }}h</small>
                 </div>
-                <p v-if="stage.goals?.length" class="stage-goals">
-                  目标：<template v-for="(g, gi) in stage.goals" :key="gi"><em>{{ g }}</em><template v-if="gi < stage.goals.length - 1">、</template></template>
-                </p>
-                <div v-if="stage.topics?.length" class="stage-tags">
-                  <el-tag v-for="(t, ti) in stage.topics" :key="ti" size="small" effect="plain">{{ t }}</el-tag>
-                </div>
-                <div v-if="stage.resources?.length" class="stage-resources">
-                  <span class="label">推荐资源：</span>
-                  <span v-for="(r, ri) in stage.resources" :key="ri" class="res-link">{{ r }}</span>
+                <p>{{ stage.goals?.[0] || stage.topics?.slice(0, 2).join(' · ') || '继续推进这一阶段的学习任务。' }}</p>
+                <div class="timeline-tags">
+                  <span v-for="topic in (stage.topics || []).slice(0, 5)" :key="topic">{{ topic }}</span>
                 </div>
               </div>
             </div>
           </div>
-        </div>
+        </article>
 
-        <div v-else class="empty-stages">
-          <p>暂无阶段数据，请点击"生成学习路径"</p>
-        </div>
-      </el-card>
-
-      <aside class="path-side">
-        <el-card>
-          <div class="side-section">
-            <h4>当前聚焦</h4>
-            <template v-if="displayStage">
-              <strong>{{ displayStage.name || `阶段 ${displayStageIndex}` }}</strong>
-              <p v-if="displayStage.goals?.length">{{ displayStage.goals[0] }}</p>
-              <div class="stage-tags">
-                <el-tag v-for="topic in (displayStage.topics || []).slice(0, 5)" :key="topic" size="small" effect="plain">
-                  {{ topic }}
-                </el-tag>
-              </div>
-              <p v-if="!isFocusedStageCurrent" class="focus-note">当前为图谱定位阶段，路径实际推进仍以“当前阶段”为准。</p>
-              <el-button
-                v-if="!isFocusedStageCurrent"
-                plain
-                size="small"
-                @click="clearStageFocus"
-              >
-                返回当前阶段
-              </el-button>
-              <el-button
-                type="primary"
-                plain
-                size="small"
-                @click="advanceCurrentPath"
-                :loading="advancing"
-                :disabled="!isFocusedStageCurrent"
-              >
-                完成当前阶段
-              </el-button>
-            </template>
-            <el-empty v-else description="暂无当前阶段" :image-size="70" />
-          </div>
-        </el-card>
-
-        <el-card>
-          <div class="side-section">
-            <h4>最近评估</h4>
-            <template v-if="latestEvaluation">
-              <div class="score-ring">{{ Number(latestEvaluation.overall_score || 0).toFixed(0) }}</div>
-              <p>{{ latestEvaluation.motivational_message || latestEvaluation.specific_feedback }}</p>
-              <div class="stage-tags">
-                <el-tag
-                  v-for="item in (latestEvaluation.weaknesses_to_address || []).slice(0, 4)"
-                  :key="item"
-                  type="danger"
-                  size="small"
-                  effect="plain"
-                >
-                  {{ item }}
-                </el-tag>
-              </div>
-            </template>
-            <el-empty v-else description="暂无评估报告" :image-size="70" />
-          </div>
-        </el-card>
-
-        <el-card v-if="paths.length > 1">
-          <div class="side-section">
-            <h4>历史路径</h4>
-            <button
-              v-for="p in paths"
-              :key="p.id"
-              type="button"
-              class="history-item"
-              :class="{ active: currentPath?.id === p.id }"
-              @click="switchPath(p)"
-            >
-              <strong>{{ p.title || '学习路径' }}</strong>
-              <span>{{ p.subject || '综合' }} · {{ p.stages?.length || 0 }} 个阶段</span>
-            </button>
-          </div>
-        </el-card>
-      </aside>
-    </section>
-
-    <section v-if="latestEvaluation" class="evaluation-report">
-      <el-card>
-        <div class="section-title compact">
-          <div>
-            <h3>学习效果评估报告</h3>
-            <p>评估结果会反向触发路径调整和后续资源推荐。</p>
-          </div>
-          <el-tag type="success" effect="plain">已入库</el-tag>
-        </div>
-        <div class="report-grid">
-          <div class="dimension-list">
-            <div
-              v-for="(score, key) in latestEvaluation.dimensions || {}"
-              :key="key"
-              class="dimension-row"
-            >
-              <span>{{ dimensionLabel(key) }}</span>
-              <el-progress :percentage="Number(score || 0)" :stroke-width="8" />
+        <aside class="details-side">
+          <article class="section-card side-card">
+            <h4>推荐资源</h4>
+            <div v-if="displayStage?.resources?.length" class="resource-list">
+              <span v-for="item in displayStage.resources" :key="item">{{ item }}</span>
             </div>
-          </div>
-          <div class="markdown-body" v-html="renderMarkdown(latestEvaluation.report || latestEvaluation.specific_feedback || '')"></div>
-        </div>
-      </el-card>
+            <el-empty v-else description="该阶段暂无额外推荐资源" :image-size="60" />
+          </article>
+
+          <article class="section-card side-card">
+            <h4>维度评估</h4>
+            <div v-if="latestEvaluation?.dimensions" class="dimension-list">
+              <div v-for="(score, key) in latestEvaluation.dimensions" :key="key" class="dimension-row">
+                <div class="dimension-row-head">
+                  <span>{{ dimensionLabel(key) }}</span>
+                  <strong>{{ Number(score || 0).toFixed(0) }}</strong>
+                </div>
+                <el-progress :percentage="Number(score || 0)" :stroke-width="8" />
+              </div>
+            </div>
+            <el-empty v-else description="暂无评估数据" :image-size="60" />
+          </article>
+        </aside>
+      </div>
     </section>
 
-    <!-- 空状态 -->
-    <section v-else class="empty-path">
-      <el-card>
-        <div class="empty-center">
-          <el-icon :size="64" color="#d1d5db"><TrendCharts /></el-icon>
-          <h3>还没有学习路径</h3>
-          <p>选择科目后，AI 将根据你的画像和练习数据生成个性化路径</p>
-          <div class="subject-actions">
-            <el-button type="primary" size="large" @click="generatePath" :disabled="!selectedSubject" :loading="generating">
-              开始规划
-            </el-button>
-          </div>
-        </div>
-      </el-card>
+    <section v-if="!currentPath" class="empty-path">
+      <article class="section-card empty-card">
+        <h3>还没有学习路径</h3>
+        <p>先选择科目并生成一条路径，页面就会切换成课程组浏览模式。</p>
+        <el-button type="primary" size="large" @click="generatePath" :disabled="!selectedSubject" :loading="generating">
+          开始规划
+        </el-button>
+      </article>
     </section>
   </div>
 </template>
@@ -241,7 +241,6 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { marked } from 'marked'
 import api from '../api'
 
 const route = useRoute()
@@ -257,9 +256,7 @@ const evaluations = ref([])
 const focusedStageIndex = ref(null)
 
 const stageCount = computed(() => currentPath.value?.stages?.length || 0)
-const resourceCount = computed(() => {
-  return (currentPath.value?.stages || []).reduce((sum, stage) => sum + (stage.resources?.length || 0), 0)
-})
+const resourceCount = computed(() => (currentPath.value?.stages || []).reduce((sum, stage) => sum + (stage.resources?.length || 0), 0))
 const progressPercent = computed(() => {
   if (!stageCount.value) return 0
   const current = Math.min(currentPath.value?.current_stage || 1, stageCount.value)
@@ -276,21 +273,51 @@ const displayStage = computed(() => {
 })
 const isFocusedStageCurrent = computed(() => displayStageIndex.value === (currentPath.value?.current_stage || 1))
 const latestEvaluation = computed(() => normalizeEvaluation(evaluations.value[0] || null))
-const linkedSourceLabel = computed(() => route.query.source === 'knowledge-graph' ? '来自知识图谱' : '来自 AI 推荐')
-const focusedStageMeta = computed(() => {
-  if (!currentPath.value || !focusedStageIndex.value) return null
-  return {
-    pathTitle: currentPath.value.title || '学习路径',
-    stageName: currentPath.value.stages?.[focusedStageIndex.value - 1]?.name || `阶段 ${focusedStageIndex.value}`
-  }
-})
 const linkedHint = computed(() => {
   if (!['recommendation', 'knowledge-graph'].includes(route.query.source)) return ''
-  const topic = route.query.topic ? `，优先衔接 ${route.query.topic}` : ''
-  if (route.query.source === 'knowledge-graph') {
-    return `已从知识图谱切换到 ${selectedSubject.value || '当前科目'} 的路径规划${topic}。`
+  const topic = route.query.topic ? `，当前优先衔接 ${route.query.topic}` : ''
+  return `该路径已根据外部入口重新聚焦${topic}。`
+})
+const currentStageLabel = computed(() => displayStage.value?.name || `阶段 ${displayStageIndex.value}`)
+
+const currentStageCards = computed(() => {
+  const stages = currentPath.value?.stages || []
+  if (!stages.length) return []
+  return stages.map((stage, index) => ({
+    key: `${stage.name || 'stage'}-${index}`,
+    stageIndex: index + 1,
+    step: String(index + 1).padStart(2, '0'),
+    title: stage.name || `阶段 ${index + 1}`,
+    description: stage.goals?.[0] || stage.topics?.slice(0, 2).join(' · ') || '继续推进该阶段学习任务。',
+    meta: `${stage.estimated_hours || 0}h · ${(stage.topics || []).length} 个知识点`,
+    state: index + 1 === (currentPath.value?.current_stage || 1) ? 'current' : index + 1 < (currentPath.value?.current_stage || 1) ? 'done' : 'upcoming'
+  }))
+})
+const plannerPreviewCards = computed(() => {
+  const stages = currentPath.value?.stages || []
+  if (stages.length) {
+    return stages.slice(0, 3).map((stage, index) => ({
+      key: `${stage.name || 'preview'}-${index}`,
+      step: String(index + 1).padStart(2, '0'),
+      title: stage.name || `阶段 ${index + 1}`,
+      desc: stage.goals?.[0] || stage.topics?.slice(0, 2).join(' · ') || '推进这一阶段的课程任务。',
+      state: index + 1 === (currentPath.value?.current_stage || 1) ? 'current' : index + 1 < (currentPath.value?.current_stage || 1) ? 'done' : 'upcoming'
+    }))
   }
-  return `已按 ${selectedSubject.value || '当前科目'} 的推荐结果切换到学习路径${topic}。`
+  return [
+    { key: 'seed-1', step: '01', title: '读取学习画像', desc: '先理解目标、节奏和当前短板。', state: 'current' },
+    { key: 'seed-2', step: '02', title: '整理课程资料', desc: '把知识材料和资源沉淀纳入排序依据。', state: 'upcoming' },
+    { key: 'seed-3', step: '03', title: '生成主线模块', desc: '产出首页主卡与路径页模块视图。', state: 'upcoming' }
+  ]
+})
+const plannerTags = computed(() => currentPath.value
+  ? []
+  : ['当前阶段', '模块缩略卡', '推荐资源', '评估联动'])
+
+const orderedPaths = computed(() => {
+  if (!paths.value.length) return []
+  if (!currentPath.value) return paths.value
+  return [currentPath.value, ...paths.value.filter((item) => item.id !== currentPath.value.id)]
 })
 
 onMounted(async () => {
@@ -325,18 +352,20 @@ async function loadPaths() {
       const routedSubject = typeof route.query.subject === 'string' ? route.query.subject : ''
       const routedPathId = typeof route.query.path_id === 'string' ? route.query.path_id : ''
       currentPath.value = routedPathId
-        ? paths.value.find(item => String(item.id) === routedPathId) || null
+        ? paths.value.find((item) => String(item.id) === routedPathId) || null
         : null
       if (!currentPath.value) {
         currentPath.value = routedSubject
-          ? paths.value.find(item => item.subject === routedSubject) || paths.value[0]
+          ? paths.value.find((item) => item.subject === routedSubject) || paths.value[0]
           : paths.value[0]
       }
-      if (currentPath.value?.subject && currentPath.value.subject !== 'general' && !selectedSubject.value) {
+      if (currentPath.value?.subject && currentPath.value.subject !== 'general') {
         selectedSubject.value = currentPath.value.subject
       }
       syncStageFocus()
       await scrollToFocusedStage()
+    } else {
+      currentPath.value = null
     }
   } catch {}
 }
@@ -353,10 +382,15 @@ async function generatePath() {
   if (!selectedSubject.value) return
 
   let profileData = null
-  try { const p = await api.getProfile(user.value.id); if (p.exists) profileData = p.profile } catch {}
+  try {
+    const p = await api.getProfile(user.value.id)
+    if (p.exists) profileData = p.profile
+  } catch {}
 
   let statsData = {}
-  try { statsData = await api.getPracticeStatistics(user.value.id) } catch {}
+  try {
+    statsData = await api.getPracticeStatistics(user.value.id)
+  } catch {}
 
   generating.value = true
   try {
@@ -367,9 +401,9 @@ async function generatePath() {
       progress_data: statsData
     })
     currentPath.value = path
-    ElMessage.success('学习路径已生成！')
+    ElMessage.success('学习路径已生成')
     await Promise.all([loadPaths(), loadEvaluations()])
-  } catch (e) {
+  } catch {
     ElMessage.error('生成路径失败')
   } finally {
     generating.value = false
@@ -380,8 +414,13 @@ async function runEvaluation() {
   if (!selectedSubject.value) return
   let profileData = null
   let statsData = {}
-  try { const p = await api.getProfile(user.value.id); if (p.exists) profileData = p.profile } catch {}
-  try { statsData = await api.getPracticeStatistics(user.value.id) } catch {}
+  try {
+    const p = await api.getProfile(user.value.id)
+    if (p.exists) profileData = p.profile
+  } catch {}
+  try {
+    statsData = await api.getPracticeStatistics(user.value.id)
+  } catch {}
   evaluating.value = true
   try {
     const result = await api.evaluateLearning({
@@ -390,7 +429,7 @@ async function runEvaluation() {
       profile: profileData,
       stats: statsData
     })
-    ElMessage.success(result.adjusted_path_id ? '评估完成，学习路径已自动调整' : '评估报告已生成')
+    ElMessage.success(result.adjusted_path_id ? '评估完成，路径已自动调整' : '评估报告已生成')
     await Promise.all([loadEvaluations(), loadPaths()])
   } catch {
     ElMessage.error('评估失败')
@@ -416,11 +455,18 @@ async function advanceCurrentPath() {
   }
 }
 
-function switchPath(p) {
-  currentPath.value = p
+function switchPath(path) {
+  currentPath.value = path
   focusedStageIndex.value = null
-  if (p.subject && p.subject !== 'general') selectedSubject.value = p.subject
+  if (path.subject && path.subject !== 'general') {
+    selectedSubject.value = path.subject
+  }
   loadEvaluations()
+}
+
+function focusStage(stageIndex) {
+  focusedStageIndex.value = stageIndex
+  scrollToFocusedStage()
 }
 
 function stageStatus(index) {
@@ -496,11 +542,11 @@ function parseJsonLikeText(text) {
 }
 
 function normalizeStringList(value) {
-  if (Array.isArray(value)) return value.map(item => String(item).trim()).filter(Boolean)
+  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean)
   if (typeof value === 'string' && value.trim()) {
     return value
       .split(/[\n,;；]/)
-      .map(item => item.replace(/^[-*]\s*/, '').trim())
+      .map((item) => item.replace(/^[-*]\s*/, '').trim())
       .filter(Boolean)
   }
   return []
@@ -521,7 +567,7 @@ function normalizeEvaluation(raw) {
     : {}
 
   const overallScore = Number(payload.overall_score ?? payload.quick_stats?.overall_score ?? 0) || 0
-  const normalized = {
+  return {
     ...payload,
     overall_score: overallScore,
     dimensions: {
@@ -537,51 +583,6 @@ function normalizeEvaluation(raw) {
     specific_feedback: typeof payload.specific_feedback === 'string' ? cleanJsonLikeText(payload.specific_feedback) : '',
     motivational_message: typeof payload.motivational_message === 'string' ? payload.motivational_message.trim() : ''
   }
-
-  normalized.report = buildEvaluationReport(normalized)
-  return normalized
-}
-
-function buildEvaluationReport(evaluation) {
-  if (!evaluation) return ''
-  const strengths = evaluation.strengths?.length
-    ? evaluation.strengths.map(item => `- ${item}`).join('\n')
-    : '- 暂无明显优势摘要，建议继续积累练习数据。'
-  const weaknesses = evaluation.weaknesses_to_address?.length
-    ? evaluation.weaknesses_to_address.map(item => `- ${item}`).join('\n')
-    : '- 当前暂无突出短板，可继续保持。'
-  const nextFocus = evaluation.next_focus_recommendations?.length
-    ? evaluation.next_focus_recommendations.map(item => `- ${item}`).join('\n')
-    : '- 建议继续完成当前学习路径中的阶段任务。'
-  const feedback = evaluation.specific_feedback || '系统已完成本次学习效果评估。'
-
-  return [
-    '# 学习效果评估报告',
-    '',
-    '## 综合得分',
-    '',
-    `${Number(evaluation.overall_score || 0).toFixed(0)}`,
-    '',
-    '## 优势',
-    '',
-    strengths,
-    '',
-    '## 待提升',
-    '',
-    weaknesses,
-    '',
-    '## 个性化反馈',
-    '',
-    feedback,
-    '',
-    '## 下一步建议',
-    '',
-    nextFocus
-  ].join('\n')
-}
-
-function renderMarkdown(text) {
-  return marked.parse(text || '')
 }
 
 function dimensionLabel(key) {
@@ -597,235 +598,516 @@ function dimensionLabel(key) {
 </script>
 
 <style scoped>
-.linked-banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-  padding: 12px 14px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  border-radius: var(--radius);
-  color: #1d4ed8;
+.learning-path-page {
+  gap: 22px;
 }
 
-.focus-banner {
-  background: #f0fdf4;
-  border-color: #bbf7d0;
-  color: #15803d;
+.path-hero,
+.program-card,
+.catalog-card,
+.roadmap-card,
+.side-card,
+.empty-card {
+  padding: 28px;
 }
 
-.header-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.header-row h2 { margin: 0; font-size: 22px; }
-.header-row p { margin: 4px 0 0; color: var(--color-muted); }
-.path-controls { display: flex; gap: 10px; flex-wrap: wrap; }
-.path-controls .el-select { width: 180px; }
-
-.path-metrics {
+.path-hero-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.metric-tile {
-  min-height: 86px;
-  padding: 16px;
-  background: #ffffff;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-soft);
-}
-
-.metric-tile span {
-  display: block;
-  color: var(--color-muted);
-  font-size: 13px;
-}
-
-.metric-tile strong {
-  display: block;
-  margin-top: 8px;
-  color: var(--color-text);
-  font-size: 26px;
-}
-
-.path-layout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-template-columns: minmax(0, 1.06fr) minmax(280px, 0.94fr);
   gap: 18px;
 }
 
-.overview-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
-.overview-top h3 { margin: 0; font-size: 18px; color: #2563eb; }
-.overview-top p { margin: 4px 0 0; color: #666; }
-.overview-meta { display: flex; gap: 8px; flex-shrink: 0; }
-
-.progress-band {
-  display: grid;
-  gap: 10px;
-  margin-top: 18px;
-  padding: 14px;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+.path-hero-copy h1,
+.program-top h3,
+.catalog-head h3 {
+  margin: 10px 0 10px;
+  letter-spacing: -0.04em;
 }
 
-.progress-band > div {
+.path-hero-copy h1 {
+  font-size: clamp(2rem, 1.7rem + 0.8vw, 2.9rem);
+  line-height: 1.08;
+}
+
+.path-hero-copy p,
+.program-top p,
+.catalog-head p,
+.mentor-card p,
+.evaluation-card p,
+.module-card p,
+.catalog-module small,
+.timeline-card p {
+  margin: 0;
+  color: var(--ink-soft);
+  line-height: 1.76;
+}
+
+.path-control-row {
   display: flex;
-  justify-content: space-between;
-  color: var(--color-muted);
-  font-size: 13px;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 22px;
 }
 
-.progress-band strong {
-  color: var(--color-primary);
+.path-control-row :deep(.el-select) {
+  width: 190px;
 }
 
-.stages-timeline { margin-top: 20px; }
-.stages-timeline h4 { margin: 0 0 14px; }
-.section-title.compact { margin-bottom: 14px; }
-
-.timeline { display: flex; flex-direction: column; gap: 0; position: relative; padding-left: 28px; }
-
-.stage-node { position: relative; padding-bottom: 24px; }
-.stage-node:last-child { padding-bottom: 0; }
-
-.stage-marker { position: absolute; left: -28px; display: flex; flex-direction: column; align-items: center; }
-.stage-num {
-  width: 28px; height: 28px; border-radius: 50%;
-  background: #e5e7eb; color: #666;
-  display: grid; place-items: center;
-  font-size: 13px; font-weight: 700; z-index: 1;
-}
-.stage-node.active .stage-num { background: #2563eb; color: #fff; box-shadow: 0 0 0 5px #dbeafe; }
-.stage-node.focused .stage-num { box-shadow: 0 0 0 5px rgba(34, 197, 94, 0.16); border: 2px solid #22c55e; }
-.stage-node.done .stage-num { background: #16a34a; color: #fff; }
-
-.stage-line {
-  width: 2px; flex: 1; background: #e5e7eb;
-  min-height: 20px;
-}
-.stage-node.done .stage-line { background: #86efac; }
-
-.stage-content { background: #f9fafb; border: 1px solid var(--color-border); border-radius: 10px; padding: 14px 18px; }
-.stage-node.active .stage-content { background: #eff6ff; border-color: #bfdbfe; }
-.stage-node.focused .stage-content { background: #f0fdf4; border-color: #86efac; }
-.stage-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-.stage-head strong { font-size: 15px; }
-.stage-goals { margin: 6px 0; font-size: 13px; color: #555; }
-.stage-goals em { color: #2563eb; font-style: normal; }
-.stage-tags, .stage-resources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
-.stage-resources .label { font-size: 12px; color: var(--color-muted); }
-.res-link { font-size: 13px; color: #2563eb; cursor: pointer; }
-
-.path-side {
+.path-meta-grid,
+.module-grid,
+.catalog-grid {
   display: grid;
-  gap: 14px;
-  align-content: start;
+  gap: 12px;
 }
 
-.side-section h4 {
-  margin: 0 0 12px;
+.path-meta-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 22px;
 }
 
-.side-section > strong {
+.path-hero-preview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.meta-card,
+.mentor-card,
+.planner-card,
+.evaluation-card,
+.module-card,
+.catalog-module,
+.preview-card,
+.timeline-card,
+.side-card {
+  border: 1px solid rgba(16, 36, 64, 0.06);
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 10px 24px rgba(16, 36, 64, 0.04);
+}
+
+.meta-card {
+  padding: 16px;
+}
+
+.meta-card span,
+.program-pills span,
+.module-step,
+.catalog-module span,
+.timeline-card small {
+  color: var(--ink-faint);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.meta-card strong {
   display: block;
-  margin-bottom: 8px;
+  margin-top: 8px;
+  color: var(--ink-strong);
+  font-size: 1.1rem;
 }
 
-.side-section p {
-  margin: 0 0 12px;
-  color: var(--color-muted);
+.path-hero-side {
+  display: grid;
+  gap: 16px;
+}
+
+.mentor-card,
+.planner-card,
+.evaluation-card {
+  display: grid;
+  gap: 12px;
+  padding: 20px;
+}
+
+.evaluation-card {
+  justify-items: start;
+}
+
+.planner-card h3 {
+  margin: 0;
+  font-size: 1.2rem;
+  line-height: 1.32;
+}
+
+.planner-card p {
+  margin: 0;
+  color: var(--ink-soft);
+  line-height: 1.78;
+}
+
+.planner-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.planner-tags span {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  padding: 0 12px;
+  color: var(--ink-default);
+  background: rgba(241, 246, 243, 0.98);
+  border-radius: 999px;
+  font-size: 0.82rem;
+}
+
+.preview-card {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+}
+
+.preview-card.current {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(238, 245, 240, 0.96));
+}
+
+.preview-card span {
+  color: var(--brand-700);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.preview-card strong {
+  color: var(--ink-strong);
+}
+
+.preview-card p {
+  margin: 0;
+  color: var(--ink-soft);
   line-height: 1.7;
 }
 
-.focus-note {
-  margin: 10px 0 12px;
-  color: #15803d;
-  font-size: 12px;
-}
 .score-ring {
+  display: grid;
   width: 72px;
   height: 72px;
-  display: grid;
   place-items: center;
-  margin-bottom: 12px;
+  color: var(--brand-700);
+  background: rgba(235, 243, 238, 0.96);
+  border: 6px solid rgba(82, 119, 107, 0.12);
   border-radius: 50%;
-  background: #eff6ff;
-  border: 6px solid #bfdbfe;
-  color: #1d4ed8;
-  font-size: 24px;
+  font-size: 1.6rem;
   font-weight: 800;
 }
-.evaluation-report {
+
+.current-program,
+.path-catalog,
+.path-details {
+  display: grid;
+  gap: 14px;
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.program-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.program-pills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.program-pills span {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  padding: 0 12px;
+  color: var(--ink-default);
+  background: rgba(241, 246, 243, 0.96);
+  border-radius: 999px;
+}
+
+.module-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-top: 20px;
+}
+
+.module-card {
+  display: grid;
+  gap: 10px;
+  padding: 18px;
+  text-align: left;
+  transition:
+    transform var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-base) var(--ease-premium),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+
+.module-card.current,
+.catalog-card.active {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(238, 245, 240, 0.96));
+}
+
+.module-card:hover,
+.catalog-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(82, 119, 107, 0.18);
+  box-shadow: 0 16px 30px rgba(16, 36, 64, 0.07);
+}
+
+.module-card strong,
+.catalog-module strong,
+.timeline-head strong,
+.mentor-card strong,
+.side-card h4 {
+  color: var(--ink-strong);
+}
+
+.catalog-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.catalog-card {
+  transition:
+    transform var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-base) var(--ease-premium),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+
+.catalog-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.catalog-modules {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
   margin-top: 18px;
 }
-.report-grid {
+
+.catalog-module {
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
-  gap: 20px;
+  gap: 8px;
+  padding: 16px;
 }
+
+.details-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 18px;
+}
+
+.timeline {
+  display: grid;
+  gap: 14px;
+}
+
+.timeline-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 14px;
+}
+
+.timeline-marker {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.timeline-marker span {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  color: var(--ink-soft);
+  background: rgba(241, 246, 243, 0.98);
+  border-radius: 50%;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.timeline-row.active .timeline-marker span {
+  color: white;
+  background: var(--brand-600);
+}
+
+.timeline-row.focused .timeline-marker span {
+  box-shadow: 0 0 0 5px rgba(76, 139, 103, 0.16);
+}
+
+.timeline-row.done .timeline-marker span {
+  color: white;
+  background: var(--success-500);
+}
+
+.timeline-line {
+  width: 2px;
+  min-height: 34px;
+  margin-top: 8px;
+  background: rgba(202, 213, 208, 0.8);
+}
+
+.timeline-card {
+  padding: 16px 18px;
+}
+
+.timeline-row.active .timeline-card,
+.timeline-row.focused .timeline-card {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(239, 246, 241, 0.96));
+}
+
+.timeline-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.timeline-tags,
+.resource-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.timeline-tags span,
+.resource-list span {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  padding: 0 12px;
+  color: var(--ink-default);
+  background: rgba(241, 246, 243, 0.98);
+  border-radius: 999px;
+  font-size: 0.82rem;
+}
+
+.details-side {
+  display: grid;
+  gap: 16px;
+}
+
+.side-card {
+  padding: 20px;
+}
+
+.side-card h4 {
+  margin: 0 0 14px;
+}
+
 .dimension-list {
   display: grid;
   gap: 12px;
-  align-content: start;
 }
+
 .dimension-row {
-  padding: 12px;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  padding: 12px 0;
 }
-.dimension-row span {
-  display: block;
+
+.dimension-row-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
   margin-bottom: 8px;
-  color: var(--color-muted);
-  font-size: 13px;
-}
-.markdown-body {
-  line-height: 1.8;
-}
-.markdown-body :deep(h1),
-.markdown-body :deep(h2),
-.markdown-body :deep(h3) {
-  margin-top: 0;
-}
-.markdown-body :deep(ul) {
-  padding-left: 20px;
 }
 
-.empty-path .empty-center { text-align: center; padding: 40px 20px; }
-.empty-path h3 { margin: 16px 0 8px; }
-.empty-path p { color: var(--color-muted); margin-bottom: 24px; }
-.subject-actions { display: flex; justify-content: center; }
-.history-item {
-  display: block;
-  width: 100%;
-  padding: 10px 12px;
-  margin-top: 8px;
-  text-align: left;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  cursor: pointer;
-  transition: all 0.2s;
+.dimension-row-head span {
+  color: var(--ink-soft);
 }
-.history-item:hover,
-.history-item.active { border-color: #2563eb; background: #eff6ff; }
-.history-item span { display: block; font-size: 12px; color: var(--color-muted); margin-top: 4px; }
 
-@media (max-width: 980px) {
-  .path-layout,
-  .path-metrics,
-  .report-grid {
+.dimension-row-head strong {
+  color: var(--ink-strong);
+}
+
+.empty-card {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 40px 20px;
+  text-align: center;
+}
+
+.empty-card h3 {
+  margin: 0;
+}
+
+.empty-card p {
+  max-width: 38ch;
+  margin: 0;
+  color: var(--ink-soft);
+  line-height: 1.76;
+}
+
+@media (max-width: 1180px) {
+  .path-hero-grid,
+  .details-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .module-grid,
+  .catalog-grid,
+  .path-hero-preview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 900px) {
+  .path-meta-grid,
+  .catalog-modules,
+  .path-hero-preview {
     grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 760px) {
-  .overview-top { flex-direction: column; }
-  .path-controls { flex-direction: column; align-items: stretch; width: 100%; }
-  .path-controls .el-select,
-  .path-controls .el-button { width: 100%; }
+  .path-hero,
+  .program-card,
+  .catalog-card,
+  .roadmap-card,
+  .side-card {
+    padding: 18px;
+  }
+
+  .path-control-row,
+  .program-top,
+  .catalog-head,
+  .header-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .path-control-row :deep(.el-select),
+  .path-control-row :deep(.el-button),
+  .catalog-head :deep(.el-button),
+  .header-actions :deep(.el-button) {
+    width: 100%;
+  }
+
+  .module-grid,
+  .catalog-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .timeline-row {
+    grid-template-columns: 26px minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .timeline-marker span {
+    width: 26px;
+    height: 26px;
+    font-size: 0.82rem;
+  }
 }
 </style>

@@ -113,8 +113,8 @@ function initScene() {
   const height = host.clientHeight || 620
 
   scene = new THREE.Scene()
-  scene.background = new THREE.Color('#08111f')
-  scene.fog = new THREE.Fog('#08111f', 11, 20)
+  scene.background = new THREE.Color('#edf3fb')
+  scene.fog = new THREE.Fog('#edf3fb', 12, 20)
 
   camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100)
   camera.position.set(0, 0, 11.5)
@@ -125,10 +125,10 @@ function initScene() {
   host.innerHTML = ''
   host.appendChild(renderer.domElement)
 
-  const ambient = new THREE.AmbientLight('#cbd5e1', 1.8)
-  const key = new THREE.PointLight('#60a5fa', 40, 40, 2)
+  const ambient = new THREE.AmbientLight('#f8fbff', 2.4)
+  const key = new THREE.PointLight('#8fb6ff', 38, 40, 2)
   key.position.set(7, 5, 10)
-  const rim = new THREE.PointLight('#a78bfa', 28, 40, 2)
+  const rim = new THREE.PointLight('#b5c7ff', 24, 40, 2)
   rim.position.set(-8, -5, -6)
   scene.add(ambient, key, rim)
 
@@ -140,9 +140,9 @@ function initScene() {
 
   const shellGeometry = new THREE.SphereGeometry(4.7, 42, 42)
   const shellMaterial = new THREE.MeshBasicMaterial({
-    color: '#0f2744',
+    color: '#c4d6ef',
     transparent: true,
-    opacity: 0.16,
+    opacity: 0.32,
     wireframe: true
   })
   const shell = new THREE.Mesh(shellGeometry, shellMaterial)
@@ -152,8 +152,8 @@ function initScene() {
     new THREE.SphereGeometry(1.28, 24, 24),
     new THREE.MeshPhongMaterial({
       color: '#eff6ff',
-      emissive: '#1d4ed8',
-      emissiveIntensity: 0.55,
+      emissive: '#78a1ff',
+      emissiveIntensity: 0.38,
       shininess: 120
     })
   )
@@ -183,10 +183,10 @@ function createStars() {
   }
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   const material = new THREE.PointsMaterial({
-    color: '#93c5fd',
+    color: '#9ab2dd',
     size: 0.04,
     transparent: true,
-    opacity: 0.75
+    opacity: 0.65
   })
   return new THREE.Points(geometry, material)
 }
@@ -309,6 +309,7 @@ function createLabelSprite(node, position) {
   ctx.fill()
 
   ctx.fillStyle = '#f8fafc'
+  ctx.fillStyle = '#eff5ff'
   ctx.font = '600 28px "Microsoft YaHei", sans-serif'
   ctx.textBaseline = 'middle'
   const label = String(node.label || '').slice(0, 20)
@@ -365,10 +366,10 @@ function fibonacciPosition(index, total, radius) {
 function getNodeColor(type) {
   const palette = {
     root: '#eff6ff',
-    chapter: '#60a5fa',
-    topic: '#34d399',
-    practice: '#f59e0b',
-    path: '#a78bfa'
+    chapter: '#7da8ff',
+    topic: '#71c8c3',
+    practice: '#f0b04c',
+    path: '#9fa7ff'
   }
   return palette[type] || '#94a3b8'
 }
@@ -376,9 +377,9 @@ function getNodeColor(type) {
 function getStatusColor(status) {
   const palette = {
     unstarted: '#64748b',
-    weak: '#f97316',
-    building: '#38bdf8',
-    strong: '#22c55e'
+    weak: '#e08a52',
+    building: '#71a7ff',
+    strong: '#4fbe84'
   }
   return palette[status] || '#94a3b8'
 }
@@ -446,11 +447,14 @@ function animate() {
   position: relative;
   min-height: 620px;
   overflow: hidden;
-  border-radius: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  border-radius: 30px;
   background:
-    radial-gradient(circle at top, rgba(96, 165, 250, 0.22), transparent 28%),
-    radial-gradient(circle at bottom right, rgba(167, 139, 250, 0.18), transparent 28%),
-    #08111f;
+    radial-gradient(circle at top left, rgba(138, 174, 255, 0.26), transparent 26%),
+    radial-gradient(circle at top right, rgba(255, 255, 255, 0.92), transparent 24%),
+    radial-gradient(circle at bottom right, rgba(191, 212, 255, 0.28), transparent 26%),
+    linear-gradient(180deg, #f4f8ff 0%, #ebf1f9 100%);
+  box-shadow: 0 24px 54px rgba(15, 23, 42, 0.08);
 }
 
 .sphere-canvas {
@@ -475,13 +479,13 @@ function animate() {
 
 .sphere-overlay.top strong {
   display: block;
-  color: #f8fafc;
+  color: #132238;
   font-size: 18px;
 }
 
 .sphere-overlay.top p {
   margin: 6px 0 0;
-  color: rgba(226, 232, 240, 0.78);
+  color: rgba(35, 54, 79, 0.72);
   line-height: 1.7;
 }
 
@@ -499,7 +503,7 @@ function animate() {
   display: flex;
   gap: 12px;
   flex-wrap: wrap;
-  color: rgba(226, 232, 240, 0.82);
+  color: rgba(35, 54, 79, 0.76);
   font-size: 12px;
 }
 
@@ -508,14 +512,15 @@ function animate() {
   align-items: center;
   gap: 6px;
   padding: 8px 10px;
-  background: rgba(15, 23, 42, 0.55);
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.82);
   border-radius: 999px;
+  box-shadow: 0 12px 24px rgba(15, 23, 42, 0.05);
   backdrop-filter: blur(10px);
 }
 
 .status-legend span {
-  background: rgba(8, 17, 31, 0.62);
+  background: rgba(248, 250, 255, 0.72);
 }
 
 .legend i {
@@ -527,11 +532,12 @@ function animate() {
 
 .hint {
   padding: 8px 10px;
-  color: rgba(226, 232, 240, 0.76);
+  color: rgba(35, 54, 79, 0.72);
   font-size: 12px;
-  background: rgba(15, 23, 42, 0.55);
-  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.82);
   border-radius: 999px;
+  box-shadow: 0 12px 24px rgba(15, 23, 42, 0.05);
   backdrop-filter: blur(10px);
 }
 

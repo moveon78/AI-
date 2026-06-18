@@ -31,8 +31,11 @@
                 v-for="item in portraitCards"
                 :key="item.label"
                 class="dim-item"
-                :class="{ filled: item.filled }"
+                :class="[item.tone, { filled: item.filled }]"
               >
+                <div class="dim-icon">
+                  <el-icon><component :is="item.icon" /></el-icon>
+                </div>
                 <span class="dim-label">{{ item.label }}</span>
                 <strong>{{ item.value }}</strong>
                 <small>{{ item.hint }}</small>
@@ -230,36 +233,48 @@ const profileSummary = computed(() => ({
 const portraitCards = computed(() => [
   {
     label: '知识基础',
+    icon: 'Reading',
+    tone: 'tone-blue',
     value: profileSummary.value.knowledgeBase,
     hint: '当前掌握层次',
     filled: profileSummary.value.knowledgeBase !== '待了解',
   },
   {
     label: '认知风格',
+    icon: 'Compass',
+    tone: 'tone-violet',
     value: profileSummary.value.cognitiveStyle,
     hint: '更偏理解还是演练',
     filled: profileSummary.value.cognitiveStyle !== '待了解',
   },
   {
     label: '学习节奏',
+    icon: 'Timer',
+    tone: 'tone-teal',
     value: profileSummary.value.learningPace,
     hint: '快节奏 or 慢精学',
     filled: profileSummary.value.learningPace !== '待了解',
   },
   {
     label: '学习目标',
+    icon: 'Flag',
+    tone: 'tone-amber',
     value: profileSummary.value.goalOrientation,
     hint: '提分 / 竞赛 / 项目',
     filled: profileSummary.value.goalOrientation !== '待了解',
   },
   {
     label: '薄弱环节',
+    icon: 'Warning',
+    tone: 'tone-rose',
     value: weakPointList.value[0] || '待了解',
     hint: weakPointList.value.length > 1 ? `另有 ${weakPointList.value.length - 1} 个待强化点` : '待补充错因',
     filled: weakPointList.value.length > 0,
   },
   {
     label: '兴趣方向',
+    icon: 'Star',
+    tone: 'tone-sky',
     value: subjectInterestList.value[0] || '待了解',
     hint: subjectInterestList.value.length > 1 ? `另有 ${subjectInterestList.value.length - 1} 个兴趣科目` : '待补充科目兴趣',
     filled: subjectInterestList.value.length > 0,
@@ -544,16 +559,59 @@ function formatDateTime(value) {
 }
 
 .dim-item {
+  position: relative;
   min-height: 112px;
-  padding: 12px;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  padding: 12px 12px 14px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(246, 249, 255, 0.8));
+  border: 1px solid rgba(214, 221, 234, 0.66);
+  border-radius: 18px;
+  overflow: hidden;
 }
 
 .dim-item.filled {
-  background: #eff6ff;
-  border-color: #bfdbfe;
+  border-color: rgba(174, 193, 224, 0.72);
+}
+
+.dim-item::after {
+  content: "";
+  position: absolute;
+  inset: auto -16px -20px auto;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.dim-icon {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  margin-bottom: 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+}
+
+.tone-blue .dim-icon { color: #3f72df; }
+.tone-blue::after { background: radial-gradient(circle, rgba(115, 157, 239, 0.26), transparent 68%); }
+.tone-violet .dim-icon { color: #7a63dd; }
+.tone-violet::after { background: radial-gradient(circle, rgba(155, 129, 235, 0.24), transparent 68%); }
+.tone-teal .dim-icon { color: #1f8f8b; }
+.tone-teal::after { background: radial-gradient(circle, rgba(113, 203, 196, 0.24), transparent 68%); }
+.tone-amber .dim-icon { color: #c28728; }
+.tone-amber::after { background: radial-gradient(circle, rgba(236, 193, 113, 0.24), transparent 68%); }
+.tone-rose .dim-icon { color: #d46c7f; }
+.tone-rose::after { background: radial-gradient(circle, rgba(235, 144, 165, 0.22), transparent 68%); }
+.tone-sky .dim-icon { color: #4b83d9; }
+.tone-sky::after { background: radial-gradient(circle, rgba(128, 174, 242, 0.24), transparent 68%); }
+
+.dim-item strong,
+.dim-item small,
+.dim-label {
+  position: relative;
+  z-index: 1;
 }
 
 .dim-label {
