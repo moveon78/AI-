@@ -4,8 +4,8 @@
       <el-card class="import-overview-card">
         <div class="header-row">
           <div>
-            <h2>学习资料导入</h2>
-            <p>支持题目批量导入，也支持把课程讲义、笔记、PDF 导入为可检索知识库，直接支撑 RAG 与资源生成。</p>
+            <h2>学习资料与题库工具</h2>
+            <p>在这里导入课程讲义、笔记、PDF 和题目文件，再继续搜索资料片段、生成配套讲解或维护导入历史。</p>
           </div>
           <el-tag type="info" size="large">当前题库：{{ totalQuestions }} 题</el-tag>
         </div>
@@ -32,10 +32,10 @@
     </section>
 
     <section class="import-tabs">
-      <el-radio-group v-model="activeTab" size="large" class="import-tab-switcher">
-        <el-radio-button value="material">课程知识库导入</el-radio-button>
-        <el-radio-button value="file">文件上传导入</el-radio-button>
-        <el-radio-button value="json">JSON文本导入</el-radio-button>
+        <el-radio-group v-model="activeTab" size="large" class="import-tab-switcher">
+        <el-radio-button value="material">导入课程资料</el-radio-button>
+        <el-radio-button value="file">上传题目文件</el-radio-button>
+        <el-radio-button value="json">粘贴题目JSON</el-radio-button>
         <el-radio-button value="manual">手动添加题目</el-radio-button>
         <el-radio-button value="template">查看导入模板</el-radio-button>
       </el-radio-group>
@@ -46,7 +46,7 @@
         <div class="knowledge-layout">
           <div class="knowledge-form import-form-panel">
             <h3>导入课程资料</h3>
-            <p class="muted">支持 Markdown、TXT、PDF。系统会自动识别章节、抽取知识点并切分为可检索片段，供资源生成和智能辅导引用。</p>
+            <p class="muted">支持 Markdown、TXT、PDF。系统会自动识别章节、抽取知识点并切分为可搜索片段，方便后续继续讲解、整理资源和做练习。</p>
             <el-form label-position="top">
               <el-form-item label="课程科目 *">
                 <el-select v-model="materialForm.subject" filterable allow-create placeholder="例如：人工智能导论">
@@ -120,9 +120,9 @@
         <div class="section-head">
           <div>
             <h3>知识库检索演示</h3>
-            <p>这里可以直接验证课程知识库是否已经可检索、可引用、可联动到辅导与资源生成。</p>
+            <p>这里可以直接搜索你已经导入的资料片段，再继续去讲解、去生成配套资源或核对内容来源。</p>
           </div>
-          <el-tag effect="plain" type="success">RAG 检索体验</el-tag>
+          <el-tag effect="plain" type="success">资料片段搜索</el-tag>
         </div>
 
         <div class="search-bar">

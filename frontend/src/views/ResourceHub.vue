@@ -1,371 +1,229 @@
 <template>
   <div class="page-stack resource-hub-page">
-    <el-card class="resource-shell-card">
-      <div v-if="linkedHint" class="linked-banner">
-        <el-tag type="primary" effect="plain">{{ linkedSourceLabel }}</el-tag>
-        <span>{{ linkedHint }}</span>
+    <section class="resource-hero-card section-card">
+      <div v-if="sourceMeta.summary" class="linked-banner">
+        <el-tag type="primary" effect="plain">{{ sourceMeta.label }}</el-tag>
+        <span>{{ sourceMeta.summary }}</span>
       </div>
+
       <div class="resource-hero">
-        <div>
-          <h2>学习资源</h2>
-          <p>优先继续你正在学习的资源，把讲义、练习、代码案例与拓展内容收束成可持续推进的学习面板。</p>
-          <div class="hero-utility-actions">
-            <el-button plain @click="router.push('/resources/manage')">
-              进入资源管理
-            </el-button>
-          </div>
+        <div class="resource-hero-copy">
+          <span class="section-kicker">继续学习</span>
+          <h2>继续学习资源</h2>
+          <p>基于你当前阶段「{{ currentFocusStage }}」，为你精选了最相关的学习资源，帮你快速推进到下一阶段。</p>
+          <button type="button" class="hero-primary-btn" @click="router.push('/resources/manage')">
+            打开工具区
+          </button>
         </div>
 
-        <div class="resource-stats">
-          <div>
-            <span>资源总数</span>
+        <div class="resource-hero-stats">
+          <article class="stat-card blue">
             <strong>{{ resources.length }}</strong>
-          </div>
-          <div>
+            <span>推荐资源</span>
+          </article>
+          <article class="stat-card amber">
+            <strong>{{ totalHours }}</strong>
             <span>预计学习</span>
-            <strong>{{ totalMinutes }}分钟</strong>
-          </div>
-          <div>
-            <span>覆盖科目</span>
+          </article>
+          <article class="stat-card green">
             <strong>{{ coveredSubjects }}</strong>
-          </div>
-          <div>
-            <span>已学完</span>
+            <span>覆盖科目</span>
+          </article>
+          <article class="stat-card neutral">
             <strong>{{ statusCounts.completed || 0 }}</strong>
-          </div>
+            <span>已学完</span>
+          </article>
         </div>
       </div>
+    </section>
 
-      <div class="gen-panel">
-        <el-select v-model="genType" placeholder="资源类型">
-          <el-option
-            v-for="item in resourceTypes"
-            :key="item.value"
-            :label="item.label"
-            :value="item.value"
-          />
-        </el-select>
-        <el-select v-model="genSubject" placeholder="科目" clearable>
-          <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
-        </el-select>
-        <el-select v-model="genDifficulty" placeholder="难度">
-          <el-option label="简单" value="easy" />
-          <el-option label="中等" value="medium" />
-          <el-option label="困难" value="hard" />
-        </el-select>
-        <el-input
-          v-model="genTopic"
-          placeholder="输入知识点/主题"
-          clearable
-          @keyup.enter="generate"
-        />
-        <el-button type="primary" @click="generate" :loading="generating" :disabled="!genTopic.trim()">
-          <el-icon><MagicStick /></el-icon>
-          生成资源
-        </el-button>
+    <section class="resource-strip section-card">
+      <div class="strip-item">
+        <span>当前主题</span>
+        <strong>{{ genTopic.trim() || currentFocusTitle }}</strong>
       </div>
-
-      <div class="gen-workbench">
-        <div class="workbench-card">
-          <WorkflowVisualizer
-            compact
-            headline="多角色协同工作台"
-            caption="当前资源会经历画像分析、路径规划、知识检索、资源生成与安全校验的接力流程。"
-            :preview-steps="pipelineSteps"
-          />
-        </div>
-        <div class="workbench-card compact">
-          <span class="workbench-label">当前生成策略</span>
-          <div class="strategy-list">
-            <div class="strategy-item">
-              <span>输入主题</span>
-              <strong>{{ genTopic.trim() || '等待输入' }}</strong>
-            </div>
-            <div class="strategy-item">
-              <span>目标科目</span>
-              <strong>{{ genSubject || '综合' }}</strong>
-            </div>
-            <div class="strategy-item">
-              <span>资源类型</span>
-              <strong>{{ typeMeta(genType).label }}</strong>
-            </div>
-            <div class="strategy-item">
-              <span>难度等级</span>
-              <strong>{{ diffText[genDifficulty] }}</strong>
-            </div>
-          </div>
-        </div>
+      <div class="strip-divider"></div>
+      <div class="strip-item">
+        <span>当前阶段</span>
+        <strong>{{ currentFocusStage }}</strong>
       </div>
-    </el-card>
-
-    <el-card class="resource-filter-shell">
-      <div class="filter-row">
-        <el-radio-group v-model="filterType" size="small" @change="loadResources">
-          <el-radio-button value="">全部</el-radio-button>
-          <el-radio-button
-            v-for="item in resourceTypes"
-            :key="item.value"
-            :value="item.value"
-          >
-            {{ item.short }}
-          </el-radio-button>
-        </el-radio-group>
-
-        <el-radio-group v-model="filterStatus" size="small" @change="loadResources">
-          <el-radio-button value="">全部状态</el-radio-button>
-          <el-radio-button value="active">待学习</el-radio-button>
-          <el-radio-button value="in_progress">学习中</el-radio-button>
-          <el-radio-button value="completed">已学完</el-radio-button>
-        </el-radio-group>
-
-        <div class="filter-controls">
-          <el-select v-model="filterSubject" placeholder="科目" clearable @change="loadResources">
-            <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
-          </el-select>
-          <el-select v-model="filterDifficulty" placeholder="难度" clearable @change="loadResources">
-            <el-option label="简单" value="easy" />
-            <el-option label="中等" value="medium" />
-            <el-option label="困难" value="hard" />
-          </el-select>
-          <el-input
-            v-model="keyword"
-            placeholder="搜索标题/主题/内容"
-            clearable
-            @keyup.enter="loadResources"
-            @clear="loadResources"
-          />
-          <el-button @click="loadResources">
-            <el-icon><Search /></el-icon>
-            搜索
-          </el-button>
-        </div>
+      <div class="strip-divider"></div>
+      <div class="strip-item">
+        <span>推荐优先级</span>
+        <strong class="highlight">{{ currentFocusAction }}</strong>
       </div>
+      <div class="strip-divider"></div>
+      <div class="strip-item">
+        <span>生成设置</span>
+        <strong>{{ filterSubject || genSubject || '当前阶段 · 自动匹配' }}</strong>
+      </div>
+      <div class="strip-actions">
+        <button type="button" class="secondary-btn" @click="loadResources">刷新推荐</button>
+        <button type="button" class="primary-btn" @click="generate" :disabled="generating || !genTopic.trim()">
+          {{ generating ? '生成中...' : '生成资源' }}
+        </button>
+      </div>
+    </section>
 
-      <div class="type-overview">
+    <section class="resource-toolbar">
+      <div class="toolbar-tabs">
         <button
-          v-for="item in typeOverview"
+          v-for="item in toolbarTabs"
           :key="item.value"
           type="button"
-          class="type-chip"
-          :class="{ active: filterType === item.value }"
-          @click="setType(item.value)"
+          class="toolbar-tab"
+          :class="{ active: activeTabValue === item.value }"
+          @click="setToolbarTab(item.value)"
         >
           <span>{{ item.label }}</span>
           <strong>{{ item.count }}</strong>
         </button>
       </div>
-    </el-card>
 
-    <section v-if="!filterStatus" class="group-stack" v-loading="loading">
-      <div class="resource-group">
-      <div class="group-title">
-        <h3>继续学习中的资源</h3>
-          <span>{{ ongoingResources.length }}</span>
-        </div>
-        <div class="resource-grid">
-          <article
-            v-for="res in ongoingResources"
-            :key="res.id"
-            class="resource-card"
-          >
-            <div class="card-head">
-              <el-tag :type="typeMeta(res.resource_type).tag" size="small" effect="plain">
-                {{ typeMeta(res.resource_type).label }}
-              </el-tag>
-              <el-tag :type="diffMap[res.difficulty]" size="small" effect="plain">
-                {{ diffText[res.difficulty] || res.difficulty }}
-              </el-tag>
-              <el-tag :type="statusMeta(res.learning_status).tag" size="small" effect="plain">
-                {{ statusMeta(res.learning_status).label }}
-              </el-tag>
-              <span>{{ formatTime(res.created_at) }}</span>
-            </div>
-
-            <h3>{{ res.title }}</h3>
-            <div class="card-subtitle">
-              <span>{{ res.subject || '综合' }}</span>
-              <span v-if="res.topic">{{ res.topic }}</span>
-            </div>
-
-            <div class="card-progress">
-              <span>学习进度</span>
-              <strong>{{ res.progress_percent || 0 }}%</strong>
-            </div>
-            <el-progress :percentage="res.progress_percent || 0" :stroke-width="7" />
-
-            <div class="card-content-preview">
-              <div v-if="res.resource_type === 'mind_map'" class="visual-preview">
-                <el-icon><Share /></el-icon>
-                <span>思维导图资源</span>
-              </div>
-              <div v-else-if="res.resource_type === 'practice_questions'" class="visual-preview practice-preview">
-                <el-icon><Files /></el-icon>
-                <span>{{ practicePreviewLabel(res) }}</span>
-              </div>
-              <div v-else-if="res.resource_type === 'animation_script'" class="visual-preview animation-preview">
-                <el-icon><VideoCamera /></el-icon>
-                <span>教学动画分镜</span>
-              </div>
-              <pre v-else-if="res.resource_type === 'code_example'">{{ resourcePreviewText(res) }}</pre>
-              <p v-else>{{ resourcePreviewText(res) || '暂无内容预览' }}</p>
-            </div>
-
-            <div class="card-tags">
-              <el-tag
-                v-for="tag in (res.tags || []).slice(0, 4)"
-                :key="tag"
-                size="small"
-                effect="plain"
-                type="info"
-              >
-                {{ tag }}
-              </el-tag>
-            </div>
-
-            <div class="card-meta-strip">
-              <span>引用资料 {{ citationCount(res) }} 处</span>
-              <span>{{ res.workflow_id ? '已记录协同日志' : '本地资源' }}</span>
-            </div>
-
-            <div class="card-actions">
-              <span><el-icon><Timer /></el-icon>{{ res.estimated_minutes || 5 }}分钟</span>
-              <div class="card-action-buttons">
-                <el-button text type="success" @click="quickProgress(res, 100)">学完</el-button>
-                <el-button text type="primary" @click="showDetail(res)">详情</el-button>
-                <el-button text type="danger" @click="removeResource(res)">删除</el-button>
-              </div>
-            </div>
-          </article>
-          <el-empty v-if="ongoingResources.length === 0 && !loading" description="暂无进行中的资源" />
-        </div>
-      </div>
-
-      <div class="resource-group">
-        <div class="group-title">
-          <h3>已学完</h3>
-          <span>{{ completedResources.length }}</span>
-        </div>
-        <div class="resource-grid">
-          <article
-            v-for="res in completedResources"
-            :key="res.id"
-            class="resource-card completed"
-          >
-            <div class="card-head">
-              <el-tag :type="typeMeta(res.resource_type).tag" size="small" effect="plain">
-                {{ typeMeta(res.resource_type).label }}
-              </el-tag>
-              <el-tag type="success" size="small" effect="plain">已学完</el-tag>
-              <span>{{ formatTime(res.completed_at || res.created_at) }}</span>
-            </div>
-            <h3>{{ res.title }}</h3>
-            <div class="card-subtitle">
-              <span>{{ res.subject || '综合' }}</span>
-              <span v-if="res.topic">{{ res.topic }}</span>
-            </div>
-            <div class="card-content-preview">
-              <div v-if="res.resource_type === 'practice_questions'" class="visual-preview practice-preview">
-                <el-icon><Files /></el-icon>
-                <span>{{ practicePreviewLabel(res) }}</span>
-              </div>
-              <p v-else>{{ resourcePreviewText(res) || '暂无内容预览' }}</p>
-            </div>
-            <div class="card-meta-strip">
-              <span>引用资料 {{ citationCount(res) }} 处</span>
-              <span>{{ res.workflow_id ? '已记录协同日志' : '本地资源' }}</span>
-            </div>
-            <div class="card-actions">
-              <span><el-icon><Timer /></el-icon>{{ res.estimated_minutes || 5 }}分钟</span>
-              <div class="card-action-buttons">
-                <el-button text @click="quickProgress(res, 50)">重新学习</el-button>
-                <el-button text type="primary" @click="showDetail(res)">详情</el-button>
-                <el-button text type="danger" @click="removeResource(res)">删除</el-button>
-              </div>
-            </div>
-          </article>
-          <el-empty v-if="completedResources.length === 0 && !loading" description="还没有完成的资源" />
-        </div>
+      <div class="toolbar-controls">
+        <el-select v-model="filterStatus" placeholder="状态" clearable @change="loadResources">
+          <el-option label="全部" value="" />
+          <el-option label="待学习" value="active" />
+          <el-option label="学习中" value="in_progress" />
+          <el-option label="已学完" value="completed" />
+        </el-select>
+        <el-select v-model="filterSubject" placeholder="科目" clearable @change="loadResources">
+          <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
+        </el-select>
+        <el-select v-model="filterDifficulty" placeholder="难度" clearable @change="loadResources">
+          <el-option label="简单" value="easy" />
+          <el-option label="中等" value="medium" />
+          <el-option label="困难" value="hard" />
+        </el-select>
+        <el-input
+          v-model="keyword"
+          placeholder="输入关键词搜索资源..."
+          clearable
+          @keyup.enter="loadResources"
+          @clear="loadResources"
+        />
       </div>
     </section>
 
-    <section v-else class="resource-grid" v-loading="loading">
-      <article
-        v-for="res in resources"
-        :key="res.id"
-        class="resource-card"
-      >
-        <div class="card-head">
-          <el-tag :type="typeMeta(res.resource_type).tag" size="small" effect="plain">
-            {{ typeMeta(res.resource_type).label }}
-          </el-tag>
-          <el-tag :type="diffMap[res.difficulty]" size="small" effect="plain">
-            {{ diffText[res.difficulty] || res.difficulty }}
-          </el-tag>
-          <el-tag :type="statusMeta(res.learning_status).tag" size="small" effect="plain">
-            {{ statusMeta(res.learning_status).label }}
-          </el-tag>
-          <span>{{ formatTime(res.created_at) }}</span>
-        </div>
+    <section v-if="!filterStatus" class="resource-grid-section">
+      <div class="group-head">
+        <h3>继续学习中的资源</h3>
+        <span>{{ ongoingResources.length }}</span>
+      </div>
 
-        <h3>{{ res.title }}</h3>
-        <div class="card-subtitle">
-          <span>{{ res.subject || '综合' }}</span>
-          <span v-if="res.topic">{{ res.topic }}</span>
-        </div>
-
-        <div class="card-progress">
-          <span>学习进度</span>
-          <strong>{{ res.progress_percent || 0 }}%</strong>
-        </div>
-        <el-progress :percentage="res.progress_percent || 0" :stroke-width="7" />
-
-        <div class="card-content-preview">
-          <div v-if="res.resource_type === 'mind_map'" class="visual-preview">
-            <el-icon><Share /></el-icon>
-            <span>思维导图资源</span>
+      <div class="resource-grid" v-loading="loading">
+        <article
+          v-for="res in ongoingResources"
+          :key="res.id"
+          class="resource-card"
+        >
+          <div class="resource-card-top">
+            <div class="resource-badge-row">
+              <span class="badge" :class="typeMeta(res.resource_type).tag">{{ typeMeta(res.resource_type).label }}</span>
+              <span class="badge plain">{{ diffText[res.difficulty] || res.difficulty }}</span>
+              <span class="badge status">{{ statusMeta(res.learning_status).label }}</span>
+            </div>
+            <span class="resource-date">{{ formatTime(res.created_at) }}</span>
           </div>
-          <div v-else-if="res.resource_type === 'practice_questions'" class="visual-preview practice-preview">
-            <el-icon><Files /></el-icon>
-            <span>{{ practicePreviewLabel(res) }}</span>
+
+          <div class="resource-card-body">
+            <h4>{{ res.title }}</h4>
+            <p>{{ resourcePreviewText(res) || '暂无内容预览' }}</p>
           </div>
-          <div v-else-if="res.resource_type === 'animation_script'" class="visual-preview animation-preview">
-            <el-icon><VideoCamera /></el-icon>
-            <span>教学动画分镜</span>
+
+          <div v-if="res.learning_status === 'in_progress'" class="resource-progress">
+            <div class="resource-progress-head">
+              <span>学习进度</span>
+              <strong>{{ res.progress_percent || 0 }}%</strong>
+            </div>
+            <el-progress :percentage="res.progress_percent || 0" :stroke-width="6" />
           </div>
-          <pre v-else-if="res.resource_type === 'code_example'">{{ resourcePreviewText(res) }}</pre>
-          <p v-else>{{ resourcePreviewText(res) || '暂无内容预览' }}</p>
-        </div>
 
-        <div class="card-tags">
-          <el-tag
-            v-for="tag in (res.tags || []).slice(0, 4)"
-            :key="tag"
-            size="small"
-            effect="plain"
-            type="info"
-          >
-            {{ tag }}
-          </el-tag>
-        </div>
-
-        <div class="card-meta-strip">
-          <span>引用资料 {{ citationCount(res) }} 处</span>
-          <span>{{ res.workflow_id ? '已记录协同日志' : '本地资源' }}</span>
-        </div>
-
-        <div class="card-actions">
-          <span><el-icon><Timer /></el-icon>{{ res.estimated_minutes || 5 }}分钟</span>
-          <div class="card-action-buttons">
-            <el-button text type="success" @click="quickProgress(res, res.learning_status === 'completed' ? 50 : 100)">
-              {{ res.learning_status === 'completed' ? '重学' : '学完' }}
-            </el-button>
-            <el-button text type="primary" @click="showDetail(res)">详情</el-button>
-            <el-button text type="danger" @click="removeResource(res)">删除</el-button>
+          <div class="resource-card-footer">
+            <span class="resource-time">{{ res.estimated_minutes || 5 }}分钟</span>
+            <div class="resource-actions">
+              <button type="button" class="ghost-btn" @click="showDetail(res)">详情</button>
+              <button type="button" class="action-btn" @click="showDetail(res)">
+                {{ res.learning_status === 'in_progress' ? '继续' : '开始' }}
+              </button>
+            </div>
           </div>
-        </div>
-      </article>
+        </article>
 
-      <el-empty v-if="resources.length === 0 && !loading" description="暂无资源，试试生成一些吧" />
+        <el-empty v-if="ongoingResources.length === 0 && !loading" description="暂无进行中的资源" />
+      </div>
+
+      <div class="group-head done">
+        <h3>已学完</h3>
+        <span>{{ completedResources.length }}</span>
+      </div>
+
+      <div class="resource-grid completed-grid" v-loading="loading">
+        <article
+          v-for="res in completedResources"
+          :key="res.id"
+          class="resource-card completed"
+        >
+          <div class="resource-card-top">
+            <div class="resource-badge-row">
+              <span class="badge" :class="typeMeta(res.resource_type).tag">{{ typeMeta(res.resource_type).label }}</span>
+              <span class="badge success">已学完</span>
+            </div>
+            <span class="resource-date">{{ formatTime(res.completed_at || res.created_at) }}</span>
+          </div>
+
+          <div class="resource-card-body">
+            <h4>{{ res.title }}</h4>
+            <p>{{ resourcePreviewText(res) || '暂无内容预览' }}</p>
+          </div>
+
+          <div class="resource-card-footer">
+            <span class="resource-time">{{ res.estimated_minutes || 5 }}分钟</span>
+            <div class="resource-actions">
+              <button type="button" class="ghost-btn" @click="showDetail(res)">详情</button>
+              <button type="button" class="action-btn secondary" @click="quickProgress(res, 50)">重学</button>
+            </div>
+          </div>
+        </article>
+
+        <el-empty v-if="completedResources.length === 0 && !loading" description="还没有完成的资源" />
+      </div>
+    </section>
+
+    <section v-else class="resource-grid-section">
+      <div class="resource-grid" v-loading="loading">
+        <article
+          v-for="res in resources"
+          :key="res.id"
+          class="resource-card"
+        >
+          <div class="resource-card-top">
+            <div class="resource-badge-row">
+              <span class="badge" :class="typeMeta(res.resource_type).tag">{{ typeMeta(res.resource_type).label }}</span>
+              <span class="badge plain">{{ diffText[res.difficulty] || res.difficulty }}</span>
+              <span class="badge status">{{ statusMeta(res.learning_status).label }}</span>
+            </div>
+            <span class="resource-date">{{ formatTime(res.created_at) }}</span>
+          </div>
+
+          <div class="resource-card-body">
+            <h4>{{ res.title }}</h4>
+            <p>{{ resourcePreviewText(res) || '暂无内容预览' }}</p>
+          </div>
+
+          <div class="resource-card-footer">
+            <span class="resource-time">{{ res.estimated_minutes || 5 }}分钟</span>
+            <div class="resource-actions">
+              <button type="button" class="ghost-btn" @click="showDetail(res)">详情</button>
+              <button type="button" class="action-btn" @click="showDetail(res)">
+                {{ res.learning_status === 'in_progress' ? '继续' : '开始' }}
+              </button>
+            </div>
+          </div>
+        </article>
+
+        <el-empty v-if="resources.length === 0 && !loading" description="暂无资源，试试生成一些吧" />
+      </div>
     </section>
 
     <el-dialog v-model="detailVisible" :title="selectedResource?.title" :width="detailDialogWidth" top="4vh" destroy-on-close>
@@ -405,12 +263,12 @@
             <strong>{{ statusMeta(selectedResource.learning_status).label }}</strong>
           </div>
           <div class="production-item">
-            <span>知识库引用</span>
+            <span>参考资料</span>
             <strong>{{ citationCount(selectedResource) }} 处</strong>
           </div>
           <div class="production-item">
-            <span>协同步骤</span>
-            <strong>{{ workflowLogs.length || 0 }} 步</strong>
+            <span>生成记录</span>
+            <strong>{{ workflowLogs.length || 0 }} 条</strong>
           </div>
           <div class="production-item">
             <span>推荐下一步</span>
@@ -498,13 +356,13 @@
             </div>
           </el-tab-pane>
 
-          <el-tab-pane :label="`引用资料 ${citationCount(selectedResource)}`" name="citations">
+          <el-tab-pane :label="`参考资料 ${citationCount(selectedResource)}`" name="citations">
             <div class="detail-pane">
               <div v-if="selectedResource.citations?.length" class="citation-panel standalone">
                 <div class="panel-header">
                   <div>
                     <h4>引用课程资料</h4>
-                    <p>这里展示生成本资源时命中的课程资料片段，方便答辩时说明 RAG 依据。</p>
+                    <p>这里展示生成本资源时参考过的课程资料片段，方便继续学习和核对内容来源。</p>
                   </div>
                 </div>
                 <div v-for="cite in selectedResource.citations" :key="cite.chunk_id" class="citation-item">
@@ -517,12 +375,12 @@
             </div>
           </el-tab-pane>
 
-          <el-tab-pane :label="`协同过程 ${workflowLogs.length}`" name="workflow">
+          <el-tab-pane :label="`生成记录 ${workflowLogs.length}`" name="workflow">
             <div class="detail-pane">
               <div v-if="workflowLogs.length" class="workflow-panel standalone">
                 <WorkflowVisualizer
-                  headline="多角色协同过程"
-                  caption="这里展示了真实执行中的角色接力、输入、输出和引用依据。"
+                  headline="资源生成记录"
+                  caption="这里展示资源整理时的步骤摘要、输出结果和参考依据。"
                   :logs="workflowLogs"
                 />
 
@@ -598,6 +456,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
 import WorkflowVisualizer from '../components/WorkflowVisualizer.vue'
+import { getResourceSourceMeta } from '../utils/learningContext'
 
 const route = useRoute()
 const router = useRouter()
@@ -625,13 +484,6 @@ const statusCounts = ref({ active: 0, in_progress: 0, completed: 0 })
 const mindMapZoom = ref(1.35)
 const detailTab = ref('content')
 let mermaidLib = null
-const pipelineSteps = [
-  { title: '画像分析', desc: '结合学习画像、练习表现与当前目标确认资源粒度。' },
-  { title: '路径规划', desc: '参考当前阶段任务与薄弱点决定内容组织方式。' },
-  { title: '资料检索', desc: '从课程知识库命中章节片段和关键词，为内容生成提供依据。' },
-  { title: '资源生成', desc: '调用课程知识库与大模型生成文档、导图、代码或分镜。' },
-  { title: '安全校验', desc: '对输出结构、内容可读性与引用信息做最终检查。' }
-]
 
 const resourceTypes = [
   { value: 'lecture_doc', label: '讲解文档', short: '文档', tag: 'primary' },
@@ -645,6 +497,7 @@ const diffMap = { easy: 'success', medium: 'warning', hard: 'danger' }
 const diffText = { easy: '简单', medium: '中等', hard: '困难' }
 
 const totalMinutes = computed(() => resources.value.reduce((sum, item) => sum + Number(item.estimated_minutes || 0), 0))
+const totalHours = computed(() => `${(totalMinutes.value / 60).toFixed(1)}小时`)
 const coveredSubjects = computed(() => new Set(resources.value.map(item => item.subject || '综合')).size)
 const ongoingResources = computed(() => resources.value.filter(item => item.learning_status !== 'completed'))
 const completedResources = computed(() => resources.value.filter(item => item.learning_status === 'completed'))
@@ -652,16 +505,26 @@ const typeOverview = computed(() => resourceTypes.map(item => ({
   ...item,
   count: resources.value.filter(resource => resource.resource_type === item.value).length
 })))
-const linkedHint = computed(() => {
-  const source = route.query.source
-  if (!source) return ''
-  const subject = route.query.subject || genSubject.value || '当前科目'
-  const topic = route.query.topic ? `，已预填主题「${route.query.topic}」` : ''
-  if (source === 'recommendation') return `当前资源面板已按 ${subject} 的推荐结果联动${topic}。`
-  if (source === 'knowledge-search') return `你刚才检索到的课程知识片段已联动到资源中心，可直接围绕 ${subject} 继续生成资料${topic}。`
-  if (source === 'knowledge-graph') return `已从知识图谱节点跳转到资源中心，可直接围绕 ${subject} 生成该知识点的专属资源${topic}。`
-  if (source === 'material') return `当前资源中心已根据导入资料中的 ${subject} 内容预填主题，可直接生成讲解或代码案例${topic}。`
-  return ''
+const toolbarTabs = computed(() => ([
+  { value: '', label: '全部', count: resources.value.length },
+  ...typeOverview.value.map(item => ({ value: item.value, label: item.short, count: item.count })),
+  { value: 'completed', label: '已学完', count: completedResources.value.length }
+]))
+const activeTabValue = computed(() => filterType.value || (filterStatus.value === 'completed' ? 'completed' : ''))
+const sourceMeta = computed(() => getResourceSourceMeta(route.query))
+const currentFocusTitle = computed(() => {
+  return (genTopic.value || keyword.value || '').trim() || '当前学习主题'
+})
+const currentFocusStage = computed(() => {
+  return typeof route.query.stage_name === 'string' && route.query.stage_name
+    ? route.query.stage_name
+    : '未指定阶段'
+})
+const currentFocusAction = computed(() => {
+  if (filterStatus.value === 'completed') return '回顾已完成资源，再决定是否重学'
+  if (genType.value === 'practice_questions') return '先生成题目，再立即进入巩固'
+  if (genType.value === 'mind_map') return '先看结构，再回到练习或讲解'
+  return '先看讲解，再按需要进入练习或追问'
 })
 const detailSuggestion = computed(() => {
   if (!selectedResource.value) return '继续学习'
@@ -672,7 +535,17 @@ const detailSuggestion = computed(() => {
   return '学完后进入路径页推进下一阶段'
 })
 const detailDialogWidth = computed(() => selectedResource.value?.resource_type === 'mind_map' ? '92vw' : '860px')
-const linkedSourceLabel = computed(() => route.query.source === 'knowledge-graph' ? '来自知识图谱' : '来自 AI 推荐')
+
+function setToolbarTab(value) {
+  if (value === 'completed') {
+    filterType.value = ''
+    filterStatus.value = 'completed'
+  } else {
+    filterType.value = value
+    filterStatus.value = ''
+  }
+  loadResources()
+}
 const workflowAgentCount = computed(() => new Set(workflowLogs.value.map(log => log.agent_name)).size)
 const workflowCitationCount = computed(() => workflowLogs.value.reduce((sum, log) => sum + (Array.isArray(log.citations) ? log.citations.length : 0), 0))
 const practiceQuestionItems = computed(() => parsePracticeQuestions(fullContent.value))
@@ -1078,6 +951,25 @@ function formatDateTime(dateStr) {
   max-width: 62ch;
 }
 
+.hero-context-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.hero-context-chips span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 13px;
+  color: var(--color-text-soft);
+  font-size: 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.74);
+  border: 1px solid rgba(84, 88, 96, 0.08);
+}
+
 .hero-utility-actions {
   display: flex;
   gap: 10px;
@@ -1144,6 +1036,7 @@ function formatDateTime(dateStr) {
   background: rgba(250, 246, 241, 0.84);
   border: 1px solid rgba(84, 88, 96, 0.08);
   border-radius: 26px;
+  box-shadow: 0 12px 24px rgba(34, 37, 41, 0.04);
 }
 
 .workbench-label {
@@ -1393,6 +1286,11 @@ function formatDateTime(dateStr) {
     linear-gradient(180deg, rgba(248, 251, 247, 0.96), rgba(236, 242, 237, 0.86)),
     rgba(255, 255, 255, 0.7);
   border-color: rgba(96, 125, 103, 0.2);
+}
+
+.resource-shell-card,
+.resource-filter-shell {
+  animation: fadeUp var(--motion-slow) var(--ease-premium);
 }
 
 .card-actions span,
@@ -1785,6 +1683,446 @@ function formatDateTime(dateStr) {
   line-height: 1.7;
 }
 
+.resource-hub-page {
+  gap: 24px;
+}
+
+.resource-hero-card,
+.resource-strip,
+.resource-grid-section {
+  animation: fadeUp 0.38s ease both;
+}
+
+.resource-toolbar {
+  display: grid;
+  gap: 16px;
+}
+
+.resource-hero-card {
+  padding: 22px 24px 24px;
+}
+
+.resource-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(340px, 0.9fr);
+  gap: 24px;
+  align-items: stretch;
+}
+
+.resource-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.resource-hero-copy h2 {
+  margin: 0;
+  font-size: clamp(28px, 3.4vw, 40px);
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+.resource-hero-copy p {
+  margin: 0;
+  max-width: 720px;
+  color: var(--color-muted);
+  line-height: 1.8;
+  font-size: 15px;
+}
+
+.section-kicker {
+  display: inline-flex;
+  width: fit-content;
+  padding: 7px 12px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.08);
+  color: #4f46e5;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.hero-primary-btn,
+.primary-btn,
+.secondary-btn,
+.ghost-btn,
+.action-btn,
+.toolbar-tab,
+.strip-actions button {
+  appearance: none;
+  border: none;
+  cursor: pointer;
+  outline: none;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, background 0.2s ease, color 0.2s ease;
+}
+
+.hero-primary-btn,
+.primary-btn,
+.action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: fit-content;
+  min-height: 44px;
+  padding: 0 20px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #5b74f6, #4f46e5);
+  color: #fff;
+  font-weight: 700;
+  box-shadow: 0 18px 30px rgba(79, 70, 229, 0.18);
+}
+
+.hero-primary-btn:hover,
+.primary-btn:hover,
+.action-btn:hover,
+.toolbar-tab:hover,
+.secondary-btn:hover,
+.ghost-btn:hover {
+  transform: translateY(-1px);
+}
+
+.secondary-btn,
+.ghost-btn {
+  min-height: 42px;
+  padding: 0 18px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--color-text);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.action-btn.secondary {
+  background: rgba(79, 70, 229, 0.08);
+  color: #4f46e5;
+  box-shadow: none;
+}
+
+.resource-hero-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.stat-card {
+  display: grid;
+  gap: 8px;
+  min-height: 118px;
+  padding: 18px 18px 16px;
+  border-radius: 22px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(255, 255, 255, 0.74);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+}
+
+.stat-card strong {
+  font-size: 28px;
+  line-height: 1;
+}
+
+.stat-card span {
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.stat-card.blue {
+  background: linear-gradient(180deg, rgba(238, 242, 255, 0.95), rgba(255, 255, 255, 0.9));
+}
+
+.stat-card.amber {
+  background: linear-gradient(180deg, rgba(255, 247, 237, 0.95), rgba(255, 255, 255, 0.9));
+}
+
+.stat-card.green {
+  background: linear-gradient(180deg, rgba(240, 253, 244, 0.95), rgba(255, 255, 255, 0.9));
+}
+
+.stat-card.neutral {
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.95), rgba(255, 255, 255, 0.9));
+}
+
+.resource-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+  gap: 0;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.strip-item {
+  display: grid;
+  gap: 8px;
+  padding: 18px 20px;
+}
+
+.strip-item span {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.strip-item strong {
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+.strip-item .highlight {
+  color: #4f46e5;
+}
+
+.strip-divider {
+  width: 1px;
+  background: linear-gradient(180deg, rgba(226, 232, 240, 0), rgba(226, 232, 240, 1), rgba(226, 232, 240, 0));
+}
+
+.strip-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 18px 20px;
+}
+
+.resource-toolbar {
+  padding: 18px 20px;
+  border-radius: calc(var(--radius) + 8px);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.58)),
+    var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  backdrop-filter: blur(var(--glass-blur));
+}
+
+.toolbar-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.toolbar-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  line-height: 1.4;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.82);
+  color: #475569;
+  box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.16);
+}
+
+.toolbar-tab strong {
+  color: #0f172a;
+  font-size: 14px;
+}
+
+.toolbar-tab.active {
+  background: rgba(79, 70, 229, 0.1);
+  color: #4f46e5;
+  box-shadow: inset 0 0 0 1px rgba(99, 102, 241, 0.2);
+}
+
+.toolbar-controls {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.resource-grid-section {
+  display: grid;
+  gap: 18px;
+}
+
+.group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.group-head h3 {
+  margin: 0;
+  font-size: 26px;
+}
+
+.group-head span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(79, 70, 229, 0.08);
+  color: #4f46e5;
+  font-weight: 700;
+}
+
+.group-head.done {
+  margin-top: 6px;
+}
+
+.resource-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.resource-card {
+  display: grid;
+  gap: 16px;
+  min-height: 280px;
+  padding: 20px;
+  border-radius: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(249, 250, 251, 0.86)),
+    var(--glass-bg);
+  box-shadow: 0 22px 44px rgba(15, 23, 42, 0.08);
+  animation: fadeUp 0.38s ease both;
+}
+
+.resource-card.completed {
+  opacity: 0.92;
+}
+
+.resource-card-top,
+.resource-card-footer,
+.resource-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.resource-badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.08);
+  color: #4f46e5;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.badge.primary {
+  background: rgba(99, 102, 241, 0.1);
+  color: #4f46e5;
+}
+
+.badge.success {
+  background: rgba(34, 197, 94, 0.12);
+  color: #15803d;
+}
+
+.badge.info {
+  background: rgba(14, 165, 233, 0.12);
+  color: #0369a1;
+}
+
+.badge.warning {
+  background: rgba(245, 158, 11, 0.14);
+  color: #b45309;
+}
+
+.badge.danger {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+
+.badge.plain,
+.badge.status {
+  background: rgba(148, 163, 184, 0.12);
+  color: #475569;
+}
+
+.resource-date,
+.resource-time {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.resource-card-body {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+
+.resource-card-body h4 {
+  margin: 0;
+  font-size: 21px;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.resource-card-body p {
+  margin: 0;
+  color: #64748b;
+  line-height: 1.8;
+  font-size: 14px;
+  word-break: break-word;
+}
+
+.resource-progress {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: rgba(99, 102, 241, 0.05);
+}
+
+.resource-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.resource-actions .ghost-btn,
+.resource-actions .action-btn {
+  min-width: 76px;
+}
+
+.hero-primary-btn:focus-visible,
+.primary-btn:focus-visible,
+.secondary-btn:focus-visible,
+.ghost-btn:focus-visible,
+.action-btn:focus-visible,
+.toolbar-tab:focus-visible {
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.16);
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .resource-shell-card,
+  .resource-filter-shell,
+  .resource-card,
+  .type-chip,
+  .resource-hero-card,
+  .resource-strip,
+  .toolbar-tab {
+    animation: none;
+    transition: none;
+  }
+}
+
 .markdown-body :deep(h1), .markdown-body :deep(h2), .markdown-body :deep(h3) { margin-top: 16px; }
 .markdown-body :deep(pre) {
   background: #1e1e2e; color: #cdd6f4; padding: 14px;
@@ -1795,13 +2133,30 @@ function formatDateTime(dateStr) {
 
 @media (max-width: 760px) {
   .resource-hero,
-  .resource-grid { grid-template-columns: 1fr; }
+  .resource-hero-stats,
+  .resource-grid,
+  .toolbar-controls,
+  .resource-strip { grid-template-columns: 1fr; }
   .gen-workbench,
   .workbench-steps,
   .production-panel,
   .workflow-summary,
   .workflow-grid,
   .resource-stats { grid-template-columns: 1fr; }
+  .strip-divider {
+    display: none;
+  }
+  .strip-actions,
+  .toolbar-tabs {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .resource-card-top,
+  .resource-card-footer,
+  .group-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
   .gen-panel,
   .filter-row,
   .filter-controls,

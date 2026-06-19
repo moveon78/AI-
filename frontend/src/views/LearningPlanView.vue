@@ -1,111 +1,210 @@
 <template>
   <div class="page-stack learning-plan-view">
-    <section class="plan-hero section-card">
-      <div class="plan-hero-grid">
-        <article class="hero-copy">
-          <span class="section-kicker">学习规划</span>
-          <h2>先看学习主线，再切换到知识结构视角。</h2>
+    <section class="plan-shell">
+      <div class="plan-main">
+        <section class="plan-hero section-card">
+          <span class="section-kicker">当前学习状态</span>
+          <h2>先明确现在处在哪一步，再决定这一步先学什么。</h2>
           <p>
-            路径负责告诉你下一阶段该学什么，知识结构负责解释这些内容之间如何关联。两者放在同一个页面里理解会更连贯。
+            根据当前学习阶段、已掌握内容和后续目标，为你生成清晰的学习路径与下一步建议。
           </p>
 
-          <div class="view-switch">
-            <button
-              v-for="item in viewItems"
-              :key="item.key"
-              type="button"
-              class="view-chip"
-              :class="{ active: activeView === item.key }"
-              @click="setView(item.key)"
+          <div class="hero-info-grid">
+            <article class="hero-info-card">
+              <span>当前路径</span>
+              <strong>{{ currentPath?.title || '等待生成' }}</strong>
+            </article>
+            <article class="hero-info-card">
+              <span>当前阶段</span>
+              <strong>{{ currentStageLabel }}</strong>
+            </article>
+            <article class="hero-info-card accent">
+              <span>下一步</span>
+              <strong>{{ nextStepLabel }}</strong>
+            </article>
+          </div>
+
+          <div class="hero-actions">
+            <el-button
+              type="primary"
+              size="large"
+              @click="continueCurrentStage"
+              :disabled="!currentPath"
             >
-              <span>{{ item.label }}</span>
-              <small>{{ item.desc }}</small>
+              继续当前阶段
+            </el-button>
+            <el-button plain size="large" @click="refreshPlan">
+              重新评估
+            </el-button>
+            <el-button plain size="large" @click="openGraph">
+              查看相关图谱
+            </el-button>
+          </div>
+        </section>
+
+        <section class="plan-board section-card">
+          <div class="board-head">
+            <div>
+              <h3>学习路径总览</h3>
+              <p>{{ progressSummary }}</p>
+            </div>
+            <div class="board-progress">
+              <div class="board-progress-track">
+                <div class="board-progress-value" :style="{ width: `${progressPercent}%` }"></div>
+              </div>
+              <span>{{ progressPercent }}%</span>
+            </div>
+          </div>
+
+          <div class="stage-list">
+            <button
+              v-for="stage in normalizedStages"
+              :key="stage.id"
+              type="button"
+              class="stage-row"
+              :class="stage.state"
+              @click="selectStage(stage.index)"
+            >
+              <div class="stage-badge">
+                <span v-if="stage.state !== 'completed'">{{ stage.step }}</span>
+                <span v-else>✓</span>
+              </div>
+
+              <div class="stage-copy">
+                <div class="stage-row-head">
+                  <strong>{{ stage.name }}</strong>
+                  <span v-if="stage.state === 'current'" class="stage-chip current">进行中</span>
+                  <span v-else-if="stage.state === 'completed'" class="stage-chip done">已完成</span>
+                </div>
+                <p>{{ stage.description }}</p>
+              </div>
+
+              <div class="stage-meta">
+                <span>{{ stage.duration }}</span>
+                <span>{{ stage.topicCount }} 个主题</span>
+              </div>
             </button>
           </div>
-        </article>
+        </section>
 
-        <aside class="hero-side">
-          <div class="hero-stat-card">
-            <span>当前路径</span>
-            <strong>{{ currentPath?.title || '等待生成' }}</strong>
+        <section class="stage-detail section-card">
+          <div class="detail-head">
+            <div>
+              <div class="detail-kickers">
+                <span class="detail-kicker primary">阶段详情</span>
+                <span class="detail-kicker" :class="selectedStageStateClass">{{ selectedStageStateLabel }}</span>
+              </div>
+              <h3>{{ selectedStageLabel }}</h3>
+            </div>
+            <button type="button" class="detail-link" @click="selectStage(currentStageIndex)">查看当前</button>
           </div>
-          <div class="hero-stat-card">
-            <span>学习阶段</span>
-            <strong>{{ stageSummary }}</strong>
-          </div>
-          <div class="hero-stat-card">
-            <span>知识资料</span>
-            <strong>{{ materials.length }} 份</strong>
-          </div>
-        </aside>
-      </div>
-    </section>
 
-    <section class="plan-layout">
-      <div class="plan-main">
-        <component :is="activeComponent" />
+          <div class="detail-grid">
+            <div class="detail-block">
+              <span>阶段目标</span>
+              <p>{{ selectedStageGoal }}</p>
+            </div>
+            <div class="detail-block">
+              <span>进入前提</span>
+              <p>{{ selectedStagePrerequisite }}</p>
+            </div>
+            <div class="detail-block">
+              <span>优先主题</span>
+              <div class="pill-list">
+                <span v-for="topic in selectedStageTopics" :key="topic" class="topic-pill">
+                  {{ topic }}
+                </span>
+              </div>
+            </div>
+            <div class="detail-block">
+              <span>推荐资源</span>
+              <div class="resource-link-list">
+                <button
+                  v-for="resource in selectedStageResources"
+                  :key="resource"
+                  type="button"
+                  class="resource-link"
+                  @click="openStageResources(resource)"
+                >
+                  {{ resource }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="detail-actions">
+            <el-button type="primary" @click="startStageLearning">
+              开始学习
+            </el-button>
+            <el-button plain @click="openPractice">
+              去练习
+            </el-button>
+            <el-button plain @click="openGraph">
+              查看相关图谱
+            </el-button>
+          </div>
+        </section>
       </div>
 
       <aside class="plan-sidebar">
-        <article class="section-card side-card">
-          <div class="side-title">
-            <h3>规划摘要</h3>
-            <p>先聚焦最值得继续推进的结构信息。</p>
+        <section class="section-card side-card">
+          <h4>阶段摘要</h4>
+          <div class="sidebar-stack">
+            <div class="sidebar-item">
+              <span>本阶段目标</span>
+              <p>{{ selectedStageGoal }}</p>
+            </div>
+            <div class="sidebar-item">
+              <span>推荐主题</span>
+              <div class="sidebar-topic-list">
+                <div v-for="topic in selectedStageTopics" :key="topic" class="sidebar-topic-row">
+                  <i></i>
+                  <strong>{{ topic }}</strong>
+                </div>
+              </div>
+            </div>
+            <div class="sidebar-item">
+              <span>推荐资源</span>
+              <div class="sidebar-resource-list">
+                <button
+                  v-for="resource in selectedStageResources"
+                  :key="resource"
+                  type="button"
+                  class="sidebar-resource-link"
+                  @click="openStageResources(resource)"
+                >
+                  {{ resource }}
+                </button>
+              </div>
+            </div>
           </div>
-          <div class="summary-list">
-            <div class="summary-item">
-              <span>当前视角</span>
-              <strong>{{ activeViewLabel }}</strong>
-            </div>
-            <div class="summary-item">
-              <span>覆盖科目</span>
-              <strong>{{ coveredSubjectCount }}</strong>
-            </div>
-            <div class="summary-item">
-              <span>路径数量</span>
-              <strong>{{ paths.length }}</strong>
-            </div>
-            <div class="summary-item">
-              <span>图谱课程</span>
-              <strong>{{ graphCourseCount }}</strong>
-            </div>
-          </div>
-        </article>
+        </section>
 
-        <article class="section-card side-card">
-          <div class="side-title">
-            <h3>当前重点</h3>
-            <p>这些关键词会在路径和图谱里反复出现。</p>
+        <section class="section-card side-card">
+          <h4>推荐能力</h4>
+          <p class="sidebar-caption">本阶段完成后预计建立以下能力：</p>
+          <div class="ability-list">
+            <span v-for="item in recommendedSkills" :key="item">{{ item }}</span>
           </div>
-          <div class="tag-group">
-            <el-tag
-              v-for="item in highlightedTopics.slice(0, 8)"
-              :key="item"
-              effect="plain"
-              type="success"
-            >
-              {{ item }}
-            </el-tag>
-            <span v-if="!highlightedTopics.length" class="empty-copy">先生成学习路径或导入课程资料，这里会自动出现结构关键词。</span>
-          </div>
-        </article>
+        </section>
 
-        <article class="section-card side-card">
-          <div class="side-title">
-            <h3>关联入口</h3>
-            <p>从结构视角继续跳去行动页面。</p>
-          </div>
-          <div class="action-list">
-            <button type="button" class="action-card" @click="router.push('/resources')">
-              <strong>查看配套资源</strong>
-              <small>继续当前路径所需的讲义、导图和练习包</small>
+        <section class="section-card side-card">
+          <h4>辅助入口</h4>
+          <div class="quick-link-list">
+            <button type="button" class="quick-link" @click="openStageResources()">
+              <span>查看阶段资源</span>
+              <small>带着当前阶段上下文进入资源页</small>
             </button>
-            <button type="button" class="action-card" @click="router.push('/tutor')">
-              <strong>继续 AI 辅导</strong>
-              <small>围绕当前阶段或知识点继续追问</small>
+            <button type="button" class="quick-link" @click="openGraph">
+              <span>查看关联图谱</span>
+              <small>把当前主题放回知识结构继续理解</small>
+            </button>
+            <button type="button" class="quick-link" @click="selectStage(1)">
+              <span>返回路径起点</span>
+              <small>重新查看主线的第一阶段安排</small>
             </button>
           </div>
-        </article>
+        </section>
       </aside>
     </section>
   </div>
@@ -113,78 +212,152 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import api from '../api'
-import LearningPath from './LearningPath.vue'
-import KnowledgeGraph from './KnowledgeGraph.vue'
+import { buildResourceRoute } from '../utils/learningContext'
 
-const route = useRoute()
 const router = useRouter()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const paths = ref([])
-const materials = ref([])
+const recommendation = ref(null)
+const selectedStageIndex = ref(1)
 
-const viewItems = [
-  { key: 'path', label: '路径主线', desc: '按阶段继续推进学习' },
-  { key: 'graph', label: '知识结构', desc: '从知识点关系反向理解主线' }
-]
-
-const activeView = computed(() => {
-  const view = typeof route.query.view === 'string' ? route.query.view : 'path'
-  return viewItems.some(item => item.key === view) ? view : 'path'
-})
-const activeViewLabel = computed(() => viewItems.find(item => item.key === activeView.value)?.label || '路径主线')
-const activeComponent = computed(() => activeView.value === 'graph' ? KnowledgeGraph : LearningPath)
 const currentPath = computed(() => paths.value[0] || null)
-const stageSummary = computed(() => {
-  if (!currentPath.value?.stages?.length) return '等待生成'
-  return `${currentPath.value.current_stage || 1}/${currentPath.value.stages.length}`
+const currentStageIndex = computed(() => Math.max(Number(currentPath.value?.current_stage || 1), 1))
+const rawStages = computed(() => currentPath.value?.stages || [])
+const progressPercent = computed(() => {
+  const total = rawStages.value.length || 1
+  return currentPath.value ? Math.round((Math.min(currentStageIndex.value, total) / total) * 100) : 0
 })
-const coveredSubjectCount = computed(() => {
-  const subjects = new Set([
-    ...paths.value.map(item => item.subject).filter(Boolean),
-    ...materials.value.map(item => item.subject).filter(Boolean)
-  ])
-  return subjects.size
+const progressSummary = computed(() => `${Math.min(currentStageIndex.value, rawStages.value.length || 0)} / ${rawStages.value.length || 0} 阶段 · ${progressPercent.value}% 已推进`)
+const normalizedStages = computed(() => rawStages.value.map((stage, index) => {
+  const stageIndex = index + 1
+  const state = stageIndex < currentStageIndex.value
+    ? 'completed'
+    : stageIndex === currentStageIndex.value
+      ? 'current'
+      : 'pending'
+  return {
+    id: stage.id || `${stageIndex}-${stage.name || 'stage'}`,
+    index: stageIndex,
+    step: String(stageIndex).padStart(2, '0'),
+    state,
+    name: stage.name || `阶段 ${stageIndex}`,
+    description: stage.description || stage.goals?.[0] || stage.topics?.slice(0, 2).join('、') || '系统会根据当前主线生成阶段说明。',
+    duration: stage.estimated_hours ? `约 ${stage.estimated_hours} 小时` : '建议按当前节奏推进',
+    topicCount: stage.topics?.length || 0,
+    topics: stage.topics || [],
+    resources: stage.resources || [],
+    prerequisites: stage.prerequisites || [],
+    goals: stage.goals || []
+  }
+}))
+const currentStage = computed(() => normalizedStages.value.find((stage) => stage.index === currentStageIndex.value) || normalizedStages.value[0] || null)
+const selectedStage = computed(() => normalizedStages.value.find((stage) => stage.index === selectedStageIndex.value) || currentStage.value)
+const currentStageLabel = computed(() => currentStage.value?.name || '等待生成')
+const nextStepLabel = computed(() => selectedStage.value?.resources?.[0] || selectedStage.value?.topics?.[0] || '进入当前阶段详情层')
+const selectedStageLabel = computed(() => selectedStage.value?.name || '等待生成')
+const selectedStageStateLabel = computed(() => {
+  if (selectedStage.value?.state === 'completed') return '已完成'
+  if (selectedStage.value?.state === 'current') return '进行中'
+  return '待开始'
 })
-const graphCourseCount = computed(() => {
-  const subjectSet = new Set(materials.value.map(item => item.subject).filter(Boolean))
-  return Math.max(subjectSet.size, materials.value.length)
+const selectedStageStateClass = computed(() => selectedStage.value?.state || 'pending')
+const selectedStageGoal = computed(() => selectedStage.value?.goals?.[0] || selectedStage.value?.topics?.slice(0, 2).join('，') || '先生成学习路径，系统会收束这个阶段最值得优先推进的目标。')
+const selectedStagePrerequisite = computed(() => selectedStage.value?.prerequisites?.[0] || '完成上一阶段的基础内容后，再进入这一阶段会更顺畅。')
+const selectedStageTopics = computed(() => {
+  const topics = selectedStage.value?.topics?.slice(0, 4) || []
+  return topics.length ? topics : ['基础语法', '控制流程', '函数定义']
 })
-const highlightedTopics = computed(() => {
-  const fromPath = currentPath.value?.stages?.flatMap(stage => stage.topics || []) || []
-  const fromMaterial = materials.value.flatMap(item => item.knowledge_points || [])
-  return [...new Set([...fromPath, ...fromMaterial].filter(Boolean))].slice(0, 12)
+const selectedStageResources = computed(() => {
+  const resources = selectedStage.value?.resources?.slice(0, 2) || []
+  return resources.length ? resources : ['Python 官方文档', '阶段讲义与代码示例']
+})
+const recommendedSkills = computed(() => {
+  const fromRecommendation = [
+    ...(recommendation.value?.weak_points || []),
+    ...(recommendation.value?.route_topics || [])
+  ].filter(Boolean)
+  const fromStage = selectedStageTopics.value
+  return [...new Set([...fromStage, ...fromRecommendation])].slice(0, 6)
 })
 
 onMounted(async () => {
-  await Promise.all([loadPaths(), loadMaterials()])
+  await loadPaths()
+  await loadRecommendation()
 })
 
 async function loadPaths() {
   try {
     const data = await api.getPaths(user.value.id)
     paths.value = data.paths || []
+    selectedStageIndex.value = currentStageIndex.value
   } catch (error) {
     console.error(error)
   }
 }
 
-async function loadMaterials() {
+async function loadRecommendation() {
+  const subject = currentPath.value?.subject
+  if (!subject || subject === 'general') return
   try {
-    const data = await api.getMaterials(user.value.id)
-    materials.value = data.materials || []
+    recommendation.value = await api.getRecommendations(user.value.id, subject)
   } catch (error) {
     console.error(error)
   }
 }
 
-function setView(view) {
-  router.replace({
-    path: '/learning-plan',
+async function refreshPlan() {
+  await loadPaths()
+  await loadRecommendation()
+}
+
+function selectStage(index) {
+  selectedStageIndex.value = index
+}
+
+function continueCurrentStage() {
+  if (!currentPath.value) return
+  selectedStageIndex.value = currentStageIndex.value
+}
+
+function openStageResources(resource) {
+  if (!currentPath.value) {
+    router.push('/resources')
+    return
+  }
+  router.push(buildResourceRoute({
+    source: 'learning-plan',
+    subject: currentPath.value.subject || '',
+    topic: resource || selectedStage.value?.topics?.[0] || selectedStage.value?.name || '',
+    stageName: selectedStage.value?.name || '',
+    pathId: currentPath.value.id || '',
+    pathTitle: currentPath.value.title || '',
+    type: 'lecture_doc'
+  }))
+}
+
+function openGraph() {
+  router.push({
+    path: '/knowledge-graph',
     query: {
-      ...route.query,
-      view
+      subject: currentPath.value?.subject || '',
+      topic: selectedStage.value?.topics?.[0] || ''
+    }
+  })
+}
+
+function startStageLearning() {
+  openStageResources(selectedStage.value?.resources?.[0])
+}
+
+function openPractice() {
+  router.push({
+    path: '/practice-center',
+    query: {
+      subject: currentPath.value?.subject || '',
+      topic: selectedStage.value?.topics?.[0] || '',
+      source: 'learning-plan'
     }
   })
 }
@@ -192,125 +365,615 @@ function setView(view) {
 
 <style scoped>
 .learning-plan-view {
-  gap: 22px;
+  gap: 24px;
+}
+
+.plan-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 252px;
+  gap: 24px;
+  align-items: start;
+  animation: fadeUp var(--motion-slow) var(--ease-premium);
+}
+
+.plan-main {
+  display: grid;
+  gap: 20px;
+}
+
+.plan-sidebar {
+  display: grid;
+  gap: 16px;
 }
 
 .plan-hero,
+.plan-board,
+.stage-detail,
 .side-card {
-  padding: 28px;
+  padding: 34px;
 }
 
-.plan-hero-grid,
-.plan-layout {
-  display: grid;
-  gap: 18px;
+.plan-hero h2 {
+  margin: 12px 0 0;
+  max-width: 12ch;
+  font-size: clamp(2.45rem, 2.1rem + 0.8vw, 3.35rem);
+  line-height: 1.12;
+  letter-spacing: -0.05em;
+  text-wrap: balance;
 }
 
-.plan-hero-grid {
-  grid-template-columns: minmax(0, 1.24fr) 280px;
-}
-
-.plan-layout {
-  grid-template-columns: minmax(0, 1fr) 320px;
-  align-items: start;
-}
-
-.hero-copy h2 {
-  margin: 10px 0;
-  font-size: clamp(2rem, 1.7rem + 0.6vw, 2.7rem);
-  line-height: 1.08;
-  letter-spacing: -0.04em;
-}
-
-.hero-copy p,
-.view-chip small,
-.side-title p,
-.action-card small,
-.empty-copy {
+.plan-hero p {
+  max-width: 56ch;
+  margin: 16px 0 0;
   color: var(--ink-soft);
-  line-height: 1.76;
+  font-size: 0.95rem;
+  line-height: 1.82;
 }
 
-.view-switch,
-.summary-list,
-.tag-group,
-.action-list,
-.hero-side {
+.hero-info-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 30px;
+}
+
+.hero-info-card,
+.sidebar-item,
+.quick-link,
+.detail-block {
+  border: 1px solid rgba(84, 88, 96, 0.08);
+  border-radius: 22px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 10px 22px rgba(34, 37, 41, 0.04);
+}
+
+.hero-info-card {
+  min-height: 96px;
+  padding: 17px 18px 15px;
+  background: rgba(247, 249, 255, 0.82);
+  border-color: rgba(228, 234, 255, 0.92);
+}
+
+.hero-info-card.accent {
+  border-color: rgba(111, 133, 168, 0.18);
+  background:
+    linear-gradient(180deg, rgba(241, 245, 252, 0.96), rgba(248, 244, 238, 0.9)),
+    rgba(255, 255, 255, 0.82);
+}
+
+.hero-info-card span,
+.sidebar-item span,
+.detail-block span {
+  display: block;
+  color: var(--ink-faint);
+  font-size: 0.74rem;
+  font-weight: 700;
+  line-height: 1.45;
+  letter-spacing: 0.04em;
+}
+
+.hero-info-card strong {
+  display: block;
+  margin-top: 9px;
+  color: var(--ink-strong);
+  font-size: 0.98rem;
+  line-height: 1.42;
+  word-break: break-word;
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 24px;
+}
+
+.board-head,
+.detail-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.board-head h3,
+.stage-detail h3 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.board-head p {
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.82rem;
+}
+
+.board-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.board-progress-track {
+  width: 112px;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(235, 235, 235, 0.92);
+}
+
+.board-progress-value {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--brand-600), var(--brand-500));
+}
+
+.board-progress span {
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.stage-list {
+  display: grid;
+  gap: 12px;
+  margin-top: 26px;
+}
+
+.stage-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: start;
+  width: 100%;
+  padding: 18px 20px 18px 18px;
+  text-align: left;
+  appearance: none;
+  outline: none;
+  border: 1px solid rgba(84, 88, 96, 0.08);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.74);
+  transition:
+    transform var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard),
+    box-shadow var(--motion-fast) var(--ease-standard),
+    opacity var(--motion-fast) var(--ease-standard);
+}
+
+.stage-row.current {
+  border-color: rgba(111, 133, 168, 0.24);
+  background:
+    linear-gradient(180deg, rgba(241, 245, 252, 0.96), rgba(248, 244, 238, 0.9)),
+    rgba(255, 255, 255, 0.82);
+  box-shadow: 0 12px 24px rgba(94, 117, 162, 0.08);
+}
+
+.stage-row.current::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  border-radius: 0 999px 999px 0;
+  background: var(--brand-600);
+}
+
+.stage-row.pending {
+  opacity: 0.42;
+}
+
+.stage-row:hover {
+  transform: translateY(-1px);
+  border-color: rgba(111, 133, 168, 0.2);
+  box-shadow: 0 18px 32px rgba(34, 37, 41, 0.07);
+}
+
+.stage-badge {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 50%;
+  background: rgba(235, 235, 235, 0.92);
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.stage-row.completed .stage-badge {
+  background: rgba(220, 252, 231, 0.92);
+  color: #16914a;
+}
+
+.stage-row.current .stage-badge {
+  background: linear-gradient(145deg, var(--brand-600), var(--brand-500));
+  color: #fff;
+}
+
+.stage-copy {
+  min-width: 0;
+}
+
+.stage-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.stage-row-head strong {
+  color: var(--ink-strong);
+  font-size: 1.02rem;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.stage-row.current .stage-row-head strong {
+  color: var(--brand-700);
+}
+
+.stage-row p {
+  margin: 8px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.83rem;
+  line-height: 1.68;
+}
+
+.stage-chip,
+.detail-kicker {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.stage-chip.current,
+.detail-kicker.current {
+  color: var(--brand-700);
+  background: rgba(224, 232, 255, 0.92);
+}
+
+.stage-chip.done,
+.detail-kicker.completed {
+  color: #16914a;
+  background: rgba(220, 252, 231, 0.92);
+}
+
+.detail-kicker.pending {
+  color: var(--ink-soft);
+  background: rgba(239, 239, 239, 0.92);
+}
+
+.detail-kicker.primary {
+  color: var(--brand-700);
+  background: rgba(238, 242, 255, 0.92);
+}
+
+.stage-meta {
+  text-align: right;
+  min-width: 90px;
+}
+
+.stage-meta span {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+}
+
+.stage-meta span + span {
+  margin-top: 4px;
+}
+
+.detail-kickers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.detail-link {
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  appearance: none;
+  outline: none;
+  border: none;
+  background: transparent;
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 24px;
+}
+
+.detail-block {
+  padding: 18px;
+}
+
+.detail-block p {
+  margin: 10px 0 0;
+  color: var(--ink-default);
+  font-size: 0.85rem;
+  line-height: 1.78;
+  word-break: break-word;
+}
+
+.pill-list,
+.resource-link-list,
+.ability-list,
+.quick-link-list,
+.sidebar-stack {
   display: grid;
   gap: 12px;
 }
 
-.view-switch {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin-top: 22px;
+.pill-list {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 12px;
 }
 
-.view-chip,
-.hero-stat-card,
-.summary-item,
-.action-card {
+.topic-pill,
+.ability-list span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+}
+
+.topic-pill {
+  color: var(--brand-700);
+  background: rgba(238, 242, 255, 0.92);
+  line-height: 1.45;
+}
+
+.resource-link-list {
+  margin-top: 12px;
+}
+
+.resource-link {
+  justify-self: start;
+  color: var(--brand-700);
+  font-size: 0.83rem;
   text-align: left;
-  padding: 16px 18px;
-  border: 1px solid rgba(16, 36, 64, 0.08);
-  border-radius: 24px;
-  background: rgba(255, 255, 255, 0.9);
-  box-shadow: 0 10px 24px rgba(16, 36, 64, 0.04);
+  appearance: none;
+  outline: none;
+  border: none;
+  line-height: 1.6;
+  background: transparent;
+}
+
+.resource-link:hover,
+.sidebar-resource-link:hover {
+  color: var(--brand-700);
+}
+
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: 1px solid rgba(84, 88, 96, 0.08);
+}
+
+.side-card h4 {
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: 1rem;
+}
+
+.side-card + .side-card {
+  margin-top: 0;
+}
+
+.sidebar-stack {
+  margin-top: 16px;
+}
+
+.sidebar-item {
+  padding: 16px;
+}
+
+.sidebar-item p,
+.sidebar-caption {
+  margin: 8px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.82rem;
+  line-height: 1.74;
+  word-break: break-word;
+}
+
+.sidebar-topic-list,
+.sidebar-resource-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.sidebar-topic-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.sidebar-topic-row i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--brand-600);
+}
+
+.sidebar-topic-row strong {
+  color: var(--ink-default);
+  font-size: 0.83rem;
+  font-weight: 500;
+}
+
+.sidebar-resource-link {
+  justify-self: start;
+  text-align: left;
+  color: var(--brand-700);
+  font-size: 0.8rem;
+  appearance: none;
+  outline: none;
+  border: none;
+  line-height: 1.6;
+  background: transparent;
+}
+
+.ability-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.ability-list span {
+  color: var(--ink-soft);
+  background: rgba(245, 244, 240, 0.96);
+  border: 1px solid rgba(84, 88, 96, 0.08);
+}
+
+.quick-link-list {
+  margin-top: 14px;
+}
+
+.quick-link {
+  display: grid;
+  gap: 4px;
+  padding: 14px 16px;
+  text-align: left;
+  appearance: none;
+  outline: none;
   transition:
     transform var(--motion-fast) var(--ease-standard),
-    box-shadow var(--motion-base) var(--ease-premium),
+    box-shadow var(--motion-fast) var(--ease-standard),
     border-color var(--motion-fast) var(--ease-standard);
 }
 
-.view-chip.active,
-.view-chip:hover,
-.action-card:hover {
-  transform: translateY(-2px);
-  border-color: rgba(82, 119, 107, 0.18);
-  box-shadow: 0 16px 30px rgba(16, 36, 64, 0.07);
+.quick-link:hover {
+  transform: translateY(-1px);
+  border-color: rgba(111, 133, 168, 0.18);
+  box-shadow: 0 16px 28px rgba(34, 37, 41, 0.06);
 }
 
-.hero-stat-card span,
-.summary-item span {
-  display: block;
-  color: var(--ink-faint);
+.quick-link span {
+  color: var(--ink-strong);
+  font-size: 0.83rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.quick-link small {
+  color: var(--ink-soft);
   font-size: 0.76rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  line-height: 1.66;
 }
 
-.hero-stat-card strong,
-.summary-item strong {
-  display: block;
-  margin-top: 8px;
-  font-size: 1.16rem;
-  color: var(--ink-strong);
+.stage-row:focus-visible,
+.detail-link:focus-visible,
+.resource-link:focus-visible,
+.sidebar-resource-link:focus-visible,
+.quick-link:focus-visible {
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.16);
 }
 
-.side-title {
-  margin-bottom: 14px;
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-.side-title h3 {
-  margin: 0 0 6px;
-  color: var(--ink-strong);
+@media (prefers-reduced-motion: reduce) {
+  .plan-shell,
+  .stage-row,
+  .quick-link {
+    animation: none;
+    transition: none;
+  }
 }
 
-@media (max-width: 1180px) {
-  .plan-hero-grid,
-  .plan-layout {
+@media (max-width: 1280px) {
+  .plan-shell {
     grid-template-columns: 1fr;
+  }
+
+  .plan-sidebar {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 980px) {
+  .hero-info-grid,
+  .detail-grid,
+  .plan-sidebar {
+    grid-template-columns: 1fr;
+  }
+
+  .stage-row {
+    grid-template-columns: 40px minmax(0, 1fr);
+  }
+
+  .stage-meta {
+    grid-column: 2;
+    text-align: left;
   }
 }
 
 @media (max-width: 760px) {
   .plan-hero,
+  .plan-board,
+  .stage-detail,
   .side-card {
-    padding: 18px;
+    padding: 22px;
   }
 
-  .view-switch {
+  .plan-hero h2 {
+    max-width: none;
+    font-size: clamp(1.9rem, 1.55rem + 1vw, 2.45rem);
+  }
+
+  .hero-actions,
+  .detail-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .board-head,
+  .detail-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .board-progress {
+    justify-content: flex-start;
+  }
+
+  .stage-row {
     grid-template-columns: 1fr;
+  }
+
+  .stage-badge {
+    margin-bottom: 2px;
+  }
+
+  .stage-meta {
+    grid-column: auto;
   }
 }
 </style>

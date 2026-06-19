@@ -3,10 +3,10 @@
     <section class="manager-hero section-card">
       <div class="manager-hero-grid">
         <article>
-          <span class="section-kicker">资源管理</span>
-          <h2>把导入、模板、检索和历史都收进这里，不打断学习主线。</h2>
+          <span class="section-kicker">工具区</span>
+          <h2>把资料导入、片段搜索、模板和批量处理都收进这里，不打断学习主线。</h2>
           <p>
-            学习资源页只保留“继续学习”的内容，这里则负责课程资料导入、题目导入、知识检索与模板管理等运营工具。
+            学习资源页只保留“继续学习”的内容；这里负责导入课程资料、搜索资料片段、维护题库模板和处理批量工具任务。
           </p>
         </article>
 
@@ -15,7 +15,7 @@
             返回学习资源
           </el-button>
           <el-button plain @click="router.push('/tutor')">
-            去 AI 辅导
+            去 AI辅导
           </el-button>
         </aside>
       </div>

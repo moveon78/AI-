@@ -3,7 +3,7 @@
     <section class="graph-hero">
       <div class="hero-copy">
         <h2>课程知识图谱</h2>
-        <p>点击课程后即时生成 3D 知识球体，拖拽查看结构，点开任一知识点即可展开关联介绍、知识片段和下一步学习动作。</p>
+        <p>点击课程后查看知识结构，点开任一知识点都能继续看解释、相关片段，以及下一步该去资源、练习还是辅导。</p>
       </div>
       <div class="hero-stats">
         <div>
@@ -113,56 +113,10 @@
           </div>
         </div>
 
-        <div class="side-card">
-          <span class="side-label">图谱回写状态</span>
-          <div class="structure-list feedback-list">
-            <div class="structure-item">
-              <span>已有资源</span>
-              <strong>{{ graphFeedbackMeta.resource_count }}</strong>
-            </div>
-            <div class="structure-item">
-              <span>已学完资源</span>
-              <strong>{{ graphFeedbackMeta.completed_resource_count }}</strong>
-            </div>
-            <div class="structure-item">
-              <span>命中路径</span>
-              <strong>{{ graphFeedbackMeta.path_count }}</strong>
-            </div>
-            <div class="structure-item">
-              <span>命中阶段</span>
-              <strong>{{ graphFeedbackMeta.stage_count }}</strong>
-            </div>
-          </div>
-          <p class="feedback-summary">{{ graphFeedbackMeta.summary }}</p>
-          <div v-if="graphFeedbackMeta.latest_event" class="feedback-event-card">
-            <div class="feedback-event-head">
-              <el-tag :type="graphFeedbackMeta.latest_event.kind === 'resource' ? 'primary' : 'success'" size="small" effect="plain">
-                {{ graphFeedbackMeta.latest_event.kind === 'resource' ? '最近生成资源' : '最近纳入路径' }}
-              </el-tag>
-              <span>{{ formatRelativeTime(graphFeedbackMeta.latest_event.timestamp) }}</span>
-            </div>
-            <strong>{{ graphFeedbackMeta.latest_event.title }}</strong>
-            <p>{{ graphFeedbackMeta.latest_event.description }}</p>
-          </div>
-          <div v-if="graphFeedbackMeta.stage_refs?.length" class="side-tags">
-            <el-tag
-              v-for="stage in graphFeedbackMeta.stage_refs.slice(0, 4)"
-              :key="`${stage.path_id}-${stage.stage_index}`"
-              size="small"
-              effect="plain"
-              type="success"
-              class="clickable-tag"
-              @click="goToPathStage(stage)"
-            >
-              {{ stage.label }}
-            </el-tag>
-          </div>
-        </div>
-
         <div class="side-card action-card">
-          <span class="side-label">联动入口</span>
-          <el-button type="primary" @click="goToResources(true)">立即生成该节点资源</el-button>
-          <el-button type="success" plain @click="goToPath(true)">立即生成专项路径</el-button>
+          <span class="side-label">下一步</span>
+          <el-button type="primary" @click="goToResources(true)">生成这部分的学习资源</el-button>
+          <el-button type="success" plain @click="goToPath(true)">查看对应学习阶段</el-button>
           <el-button @click="goToQuestions">去题库做同专题题目</el-button>
           <el-button @click="goToTutor">去 AI 辅导继续追问</el-button>
         </div>
@@ -238,59 +192,11 @@
           <el-empty v-else description="当前节点暂无更多知识片段" :image-size="70" />
         </div>
 
-        <div class="drawer-section">
-          <span class="section-label">联动沉淀</span>
-          <div class="insight-card feedback-card">
-            <div class="feedback-metrics">
-              <div>
-                <span>已有资源</span>
-                <strong>{{ activeNode.resource_count || 0 }}</strong>
-              </div>
-              <div>
-                <span>已学完</span>
-                <strong>{{ activeNode.completed_resource_count || 0 }}</strong>
-              </div>
-              <div>
-                <span>命中路径</span>
-                <strong>{{ activeNode.path_count || 0 }}</strong>
-              </div>
-              <div>
-                <span>命中阶段</span>
-                <strong>{{ activeNode.stage_count || 0 }}</strong>
-              </div>
-            </div>
-            <p>{{ activeNode.feedback_summary || '当前节点尚未沉淀专属资源，可直接生成第一份讲解或专项路径。' }}</p>
-            <div v-if="activeNode.latest_event" class="feedback-event-card">
-              <div class="feedback-event-head">
-                <el-tag :type="activeNode.latest_event.kind === 'resource' ? 'primary' : 'success'" size="small" effect="plain">
-                  {{ activeNode.latest_event.kind === 'resource' ? '最近生成资源' : '最近纳入路径' }}
-                </el-tag>
-                <span>{{ formatRelativeTime(activeNode.latest_event.timestamp) }}</span>
-              </div>
-              <strong>{{ activeNode.latest_event.title }}</strong>
-              <p>{{ activeNode.latest_event.description }}</p>
-            </div>
-            <div v-if="activeNode.stage_refs?.length" class="side-tags">
-              <el-tag
-                v-for="stage in activeNode.stage_refs.slice(0, 5)"
-                :key="`${stage.path_id}-${stage.stage_index}`"
-                size="small"
-                effect="plain"
-                type="success"
-                class="clickable-tag"
-                @click="goToPathStage(stage)"
-              >
-                {{ stage.label }}
-              </el-tag>
-            </div>
-          </div>
-        </div>
-
         <div class="drawer-actions">
           <el-button plain @click="goToResources(false)">查看已有资源</el-button>
-          <el-button plain type="success" @click="goToPath(false)">查看相关路径</el-button>
+          <el-button plain type="success" @click="goToPath(false)">查看相关阶段</el-button>
           <el-button type="primary" @click="goToResources(true)">生成讲解资源</el-button>
-          <el-button type="success" plain @click="goToPath(true)">生成专项路径</el-button>
+          <el-button type="success" plain @click="goToPath(true)">进入路线详情</el-button>
           <el-button @click="goToQuestions">去题库练习</el-button>
         </div>
       </template>
@@ -304,6 +210,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import KnowledgeSphere from '../components/KnowledgeSphere.vue'
+import { buildResourceRoute } from '../utils/learningContext'
 
 const router = useRouter()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
@@ -874,16 +781,14 @@ function attachNodeFeedback(node, subject) {
 }
 
 function goToResources(autoGenerate = false) {
-  router.push({
-    path: '/resources',
-    query: {
-      source: 'knowledge-graph',
-      subject: selectedCourse.value?.subject || '',
-      topic: activeTopicLabel(),
-      type: activeNode.value?.type === 'practice' ? 'practice_questions' : activeNode.value?.type === 'path' ? 'mind_map' : 'lecture_doc',
-      auto_generate: autoGenerate ? '1' : '0'
-    }
-  })
+  router.push(buildResourceRoute({
+    source: 'knowledge-graph',
+    subject: selectedCourse.value?.subject || '',
+    topic: activeTopicLabel(),
+    stageName: activeNode.value?.type === 'path' ? activeNode.value?.label || '' : '',
+    type: activeNode.value?.type === 'practice' ? 'practice_questions' : activeNode.value?.type === 'path' ? 'mind_map' : 'lecture_doc',
+    autoGenerate
+  }))
 }
 
 function goToPath(autoGenerate = false) {
@@ -893,7 +798,6 @@ function goToPath(autoGenerate = false) {
       source: 'knowledge-graph',
       subject: selectedCourse.value?.subject || '',
       topic: activeTopicLabel(),
-      view: 'path',
       auto_generate: autoGenerate ? '1' : '0'
     }
   })
@@ -907,7 +811,6 @@ function goToPathStage(stageRef) {
       source: 'knowledge-graph',
       subject: selectedCourse.value?.subject || '',
       topic: activeTopicLabel(),
-      view: 'path',
       path_id: stageRef.path_id || '',
       stage_index: String(stageRef.stage_index || 1),
       stage_name: stageRef.stage_name || '',

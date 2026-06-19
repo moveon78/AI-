@@ -6,12 +6,12 @@
           <div class="brand-mark">学</div>
           <div>
             <div class="brand-title">智能刷题学习平台</div>
-            <p>Course Workspace</p>
+            <p>学习驾驶舱</p>
           </div>
         </div>
         <div class="brand-note">
           <div>
-            <strong>课程轨道</strong>
+            <strong>当前主线</strong>
             <span>{{ companionText }}</span>
           </div>
         </div>
@@ -42,14 +42,17 @@
       <header class="app-topbar">
         <div class="topbar-copy">
           <span class="page-eyebrow">{{ activeGroupLabel }}</span>
-          <h1>{{ pageTitle }}</h1>
-          <p>{{ pageSubtitle }}</p>
+          <div class="topbar-title-row">
+            <h1>{{ pageTitle }}</h1>
+            <span class="topbar-path-chip">{{ pageContextLabel }}</span>
+          </div>
+          <p>{{ pageTaskHint }}</p>
         </div>
 
         <div class="topbar-actions">
           <div class="streak-chip">
-            <span class="chip-label">Current Track</span>
-            <strong>{{ activeGoalLabel }}</strong>
+            <span class="chip-label">{{ focusChipLabel }}</span>
+            <strong>{{ focusChipValue }}</strong>
           </div>
           <div class="user-chip">
             <el-icon><UserFilled /></el-icon>
@@ -107,13 +110,14 @@ const focusNavItems = [
   { path: '/home', label: '首页', icon: 'HomeFilled' },
   { path: '/practice-center', label: '练习', icon: 'Reading' },
   { path: '/learning-plan', label: '规划', icon: 'Guide' },
-  { path: '/tutor', label: 'AI 辅导', icon: 'ChatDotRound' }
+  { path: '/tutor', label: 'AI辅导', icon: 'ChatDotRound' }
 ]
 
 const utilityNavItems = [
+  { path: '/resources/manage', label: '工具', icon: 'UploadFilled' },
+  { path: '/knowledge-graph', label: '图谱', icon: 'Connection' },
   { path: '/profile', label: '档案', icon: 'UserFilled' },
-  { path: '/resources', label: '资源', icon: 'FolderOpened' },
-  { path: '/resources/manage', label: '管理', icon: 'UploadFilled' }
+  { path: '/resources', label: '资源', icon: 'FolderOpened' }
 ]
 
 const activeMenu = computed(() => {
@@ -122,12 +126,50 @@ const activeMenu = computed(() => {
 })
 
 const pageTitle = computed(() => route.meta.title || '智能刷题学习平台')
-const pageSubtitle = computed(() => route.meta.subtitle || '用更像课程产品的方式继续你的学习主线')
-const activeGoalLabel = computed(() => guidedIntake.value?.label || '系统进阶')
-const companionText = computed(() => guidedIntake.value?.homeTitle || '从当前主线继续推进，不必自己重新找入口。')
+const activeGoalLabel = computed(() => guidedIntake.value?.label || '继续当前学习')
+const companionText = computed(() => guidedIntake.value?.homeTitle || '回到当前任务，继续学习，不必重新找入口。')
 const activeGroupLabel = computed(() => {
   const inFocus = focusNavItems.some((item) => item.path === activeMenu.value)
-  return inFocus ? '学习主线' : '工具与记录'
+  return inFocus ? '学习主线' : '工具区'
+})
+const pageTaskHint = computed(() => {
+  const defaultHint = route.meta.subtitle || '用更像课程产品的方式继续你的学习主线'
+  const hints = {
+    LearningPlanView: '先看当前位置、当前阶段和下一步动作，不在这里展开无关解释。',
+    AITutor: '把当前卡点直接丢进对话区，左侧补充上下文，右侧只保留必要辅助。',
+    ResourceHub: '先确认当前要继续学什么，再筛选或生成真正能接着学下去的资源。'
+  }
+  return hints[route.name] || defaultHint
+})
+const pageContextLabel = computed(() => {
+  if (route.name === 'LearningPlanView') return '路线总览'
+  if (route.name === 'AITutor') return '即时辅导'
+  if (route.name === 'ResourceHub') return '继续学习'
+  return activeGroupLabel.value
+})
+const focusChipLabel = computed(() => {
+  if (route.name === 'LearningPlanView') return '当前阶段'
+  if (route.name === 'AITutor') return '当前模式'
+  if (route.name === 'ResourceHub') return '当前重点'
+  return '当前重点'
+})
+const focusChipValue = computed(() => {
+  if (route.name === 'AITutor') {
+    return typeof route.query.subject === 'string' && route.query.subject
+      ? `${route.query.subject} 辅导`
+      : '等待提问'
+  }
+  if (route.name === 'ResourceHub') {
+    return typeof route.query.topic === 'string' && route.query.topic
+      ? route.query.topic
+      : activeGoalLabel.value
+  }
+  if (route.name === 'LearningPlanView') {
+    return typeof route.query.subject === 'string' && route.query.subject
+      ? `${route.query.subject} 主线`
+      : activeGoalLabel.value
+  }
+  return activeGoalLabel.value
 })
 
 const logout = () => {
@@ -200,17 +242,41 @@ const logout = () => {
 }
 
 .topbar-copy {
+  display: grid;
+  gap: 6px;
   min-width: 0;
 }
 
 .page-eyebrow {
   display: inline-flex;
-  margin-bottom: 6px;
   color: var(--brand-700);
   font-size: 0.76rem;
   font-weight: 700;
   letter-spacing: 0.14em;
   text-transform: uppercase;
+}
+
+.topbar-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.topbar-path-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 12px;
+  color: var(--brand-700);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  background: rgba(255, 255, 255, 0.52);
+  border: 1px solid rgba(84, 88, 96, 0.08);
+  border-radius: var(--radius-pill);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.65);
 }
 
 .streak-chip {
@@ -251,6 +317,10 @@ const logout = () => {
 }
 
 @media (max-width: 760px) {
+  .topbar-title-row {
+    align-items: flex-start;
+  }
+
   .topbar-actions {
     justify-content: stretch;
   }
