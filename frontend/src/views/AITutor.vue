@@ -957,6 +957,46 @@ function formatPercent(value) {
 .dot:nth-child(2) { animation-delay: 0.16s; }
 .dot:nth-child(3) { animation-delay: 0.32s; }
 
+.tutor-hero,
+.tutor-layout {
+  animation: none;
+}
+
+.suggestion-chip,
+.follow-tag,
+.quick-actions button,
+.chat-head-actions button {
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease,
+    transform 0.16s ease;
+}
+
+.suggestion-chip:hover,
+.follow-tag:hover,
+.quick-actions button:hover {
+  transform: translateY(-0.5px);
+}
+
+.cursor-blink {
+  animation: none;
+  opacity: 0.6;
+}
+
+.dot {
+  animation: thinkingPulse 1.2s ease-in-out infinite;
+}
+
+.dot:nth-child(2) {
+  animation-delay: 0.12s;
+}
+
+.dot:nth-child(3) {
+  animation-delay: 0.24s;
+}
+
 @keyframes blink {
   50% { opacity: 0; }
 }
@@ -964,6 +1004,18 @@ function formatPercent(value) {
 @keyframes bounce {
   0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
   40% { transform: scale(1); opacity: 1; }
+}
+
+@keyframes thinkingPulse {
+  0%, 100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 @keyframes fadeUp {

@@ -2098,6 +2098,41 @@ function formatDateTime(dateStr) {
   box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.16);
 }
 
+.resource-shell-card,
+.resource-filter-shell,
+.resource-hero-card,
+.resource-strip,
+.resource-grid-section,
+.resource-card {
+  animation: none;
+}
+
+.type-chip,
+.resource-card,
+.hero-primary-btn,
+.primary-btn,
+.secondary-btn,
+.ghost-btn,
+.action-btn,
+.toolbar-tab {
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    color 0.16s ease,
+    transform 0.16s ease;
+}
+
+.resource-card:hover,
+.hero-primary-btn:hover,
+.primary-btn:hover,
+.action-btn:hover,
+.toolbar-tab:hover,
+.secondary-btn:hover,
+.ghost-btn:hover {
+  transform: translateY(-0.5px);
+}
+
 @keyframes fadeUp {
   from {
     opacity: 0;

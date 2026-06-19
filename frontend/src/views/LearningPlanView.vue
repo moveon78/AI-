@@ -395,11 +395,12 @@ function openPractice() {
 
 .plan-hero h2 {
   margin: 12px 0 0;
-  max-width: 12ch;
-  font-size: clamp(2.45rem, 2.1rem + 0.8vw, 3.35rem);
-  line-height: 1.12;
+  max-width: 8.8em;
+  font-size: clamp(2.2rem, 1.9rem + 0.72vw, 3.05rem);
+  line-height: 1.18;
   letter-spacing: -0.05em;
   text-wrap: balance;
+  word-break: keep-all;
 }
 
 .plan-hero p {
@@ -885,6 +886,25 @@ function openPractice() {
 .sidebar-resource-link:focus-visible,
 .quick-link:focus-visible {
   box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.16);
+}
+
+.plan-shell {
+  animation: none;
+}
+
+.stage-row,
+.quick-link {
+  transition:
+    background-color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease,
+    opacity 0.16s ease,
+    transform 0.16s ease;
+}
+
+.stage-row:hover,
+.quick-link:hover {
+  transform: translateY(-0.5px);
 }
 
 @keyframes fadeUp {
