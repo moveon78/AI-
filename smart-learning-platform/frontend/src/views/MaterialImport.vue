@@ -1,7 +1,7 @@
 <template>
-  <div class="page-stack">
+  <div class="page-stack import-page">
     <section class="import-header">
-      <el-card>
+      <el-card class="import-overview-card">
         <div class="header-row">
           <div>
             <h2>学习资料导入</h2>
@@ -32,7 +32,7 @@
     </section>
 
     <section class="import-tabs">
-      <el-radio-group v-model="activeTab" size="large">
+      <el-radio-group v-model="activeTab" size="large" class="import-tab-switcher">
         <el-radio-button value="material">课程知识库导入</el-radio-button>
         <el-radio-button value="file">文件上传导入</el-radio-button>
         <el-radio-button value="json">JSON文本导入</el-radio-button>
@@ -42,9 +42,9 @@
     </section>
 
     <section v-if="activeTab === 'material'" class="import-section">
-      <el-card>
+      <el-card class="import-main-card">
         <div class="knowledge-layout">
-          <div class="knowledge-form">
+          <div class="knowledge-form import-form-panel">
             <h3>导入课程资料</h3>
             <p class="muted">支持 Markdown、TXT、PDF。系统会自动识别章节、抽取知识点并切分为可检索片段，供资源生成和智能辅导引用。</p>
             <el-form label-position="top">
@@ -78,12 +78,12 @@
                 <el-button type="primary" @click="doMaterialImport" :loading="materialImporting" :disabled="!materialFile || !materialForm.subject">
                   导入知识库
                 </el-button>
-                <el-button @click="loadMaterials" :loading="loadingMaterials">刷新列表</el-button>
+                <el-button plain @click="loadMaterials" :loading="loadingMaterials">刷新列表</el-button>
               </div>
             </el-form>
           </div>
 
-          <div class="knowledge-list">
+          <div class="knowledge-list import-result-panel">
             <div class="section-head">
               <h3>已导入课程资料</h3>
               <el-tag type="primary" effect="plain">{{ materials.length }} 份</el-tag>
@@ -106,8 +106,8 @@
                   </el-tag>
                 </div>
                 <div class="material-actions">
-                  <el-button text type="primary" @click="showMaterialDetail(item)">查看片段</el-button>
-                  <el-button text type="success" @click="openTutorWithMaterial(item)">去 AI 辅导</el-button>
+                  <el-button plain type="primary" @click="showMaterialDetail(item)">查看片段</el-button>
+                  <el-button text type="primary" @click="openTutorWithMaterial(item)">去 AI 辅导</el-button>
                   <el-button text type="danger" @click="removeMaterial(item)">删除</el-button>
                 </div>
               </article>
@@ -116,7 +116,7 @@
         </div>
       </el-card>
 
-      <el-card>
+      <el-card class="import-main-card">
         <div class="section-head">
           <div>
             <h3>知识库检索演示</h3>
@@ -149,7 +149,7 @@
               </div>
               <div class="result-actions">
                 <el-button size="small" type="primary" plain @click="openTutorWithChunk(item)">去 AI 辅导</el-button>
-                <el-button size="small" @click="openResourceWithChunk(item)">生成配套资源</el-button>
+                <el-button size="small" text @click="openResourceWithChunk(item)">生成配套资源</el-button>
               </div>
             </div>
             <p class="chunk-text">{{ item.content }}</p>
@@ -163,7 +163,7 @@
     </section>
 
     <section v-if="activeTab === 'file'" class="import-section">
-      <el-card>
+      <el-card class="import-main-card">
         <el-upload
           ref="fileUpload"
           drag
@@ -201,12 +201,12 @@
     </section>
 
     <section v-if="activeTab === 'json'" class="import-section">
-      <el-card>
+      <el-card class="import-main-card">
         <div class="json-editor-area">
           <div class="editor-toolbar">
             <span>粘贴JSON格式的题目数据</span>
             <div>
-              <el-button size="small" @click="loadTemplateToEditor">加载模板</el-button>
+              <el-button size="small" plain @click="loadTemplateToEditor">加载模板</el-button>
               <el-button size="small" type="primary" @click="doJsonImport" :loading="importing">导入</el-button>
             </div>
           </div>
@@ -224,7 +224,7 @@
     </section>
 
     <section v-if="activeTab === 'manual'" class="import-section">
-      <el-card>
+      <el-card class="import-main-card">
         <el-form :model="manualForm" label-width="100px" label-position="top">
           <el-row :gutter="16">
             <el-col :span="12">
@@ -283,8 +283,8 @@
           <el-form-item>
             <el-button type="primary" @click="addManualQuestion" :disabled="!validateManual">添加到待导入列表</el-button>
             <el-tag v-if="pendingQuestions.length > 0" type="info" size="large">待导入：{{ pendingQuestions.length }} 题</el-tag>
-            <el-button v-if="pendingQuestions.length > 0" type="success" @click="doBatchImport" :loading="importing">批量导入全部</el-button>
-            <el-button v-if="pendingQuestions.length > 0" @click="pendingQuestions = []">清空列表</el-button>
+            <el-button v-if="pendingQuestions.length > 0" plain @click="doBatchImport" :loading="importing">批量导入全部</el-button>
+            <el-button v-if="pendingQuestions.length > 0" text @click="pendingQuestions = []">清空列表</el-button>
           </el-form-item>
         </el-form>
 
@@ -308,7 +308,7 @@
     </section>
 
     <section v-if="activeTab === 'template'" class="import-section">
-      <el-card>
+      <el-card class="import-main-card">
         <h3>导入格式说明</h3>
         <el-descriptions :column="1" border size="small" class="field-desc">
           <el-descriptions-item label="title"><code>题目标题</code> 必填，最长200字</el-descriptions-item>
@@ -330,13 +330,13 @@ Python基础,以下哪个方法可以在列表末尾添加元素？,single_choic
 
         <div style="margin-top:16px;">
           <el-button type="primary" @click="downloadTemplate('json')">下载JSON模板</el-button>
-          <el-button @click="downloadTemplate('csv')">下载CSV模板</el-button>
+          <el-button plain @click="downloadTemplate('csv')">下载CSV模板</el-button>
         </div>
       </el-card>
     </section>
 
     <section class="history-section">
-      <el-card>
+      <el-card class="import-main-card">
         <div class="section-head">
           <h3>导入历史</h3>
           <el-button text size="small" @click="loadHistory" :loading="loadingHistory">刷新</el-button>
@@ -753,20 +753,25 @@ function formatDateOnly(dateStr) {
 </script>
 
 <style scoped>
-.header-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.header-row h2 { margin: 0; font-size: 22px; }
-.header-row p { margin: 4px 0 0; color: var(--color-muted); line-height: 1.7; }
+.import-page {
+  gap: 16px;
+}
+
+.header-row { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+.header-row h2 { margin: 0; font-size: 20px; }
+.header-row p { margin: 4px 0 0; color: var(--color-muted); line-height: 1.65; max-width: 64ch; }
 .knowledge-stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 16px;
+  gap: 10px;
+  margin-top: 14px;
 }
 .stat-box {
+  min-height: 82px;
   padding: 14px;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  background: rgba(248, 250, 255, 0.82);
+  border: 1px solid rgba(214, 221, 234, 0.62);
+  border-radius: 18px;
 }
 .stat-box span {
   display: block;
@@ -776,13 +781,22 @@ function formatDateOnly(dateStr) {
 .stat-box strong {
   display: block;
   margin-top: 6px;
-  font-size: 24px;
+  font-size: 21px;
 }
-.import-tabs { margin-bottom: 16px; }
+.import-tabs { margin-bottom: 2px; }
+.import-tab-switcher {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.import-tab-switcher::-webkit-scrollbar {
+  display: none;
+}
 .upload-text p { margin: 6px 0 0; color: #666; font-size: 14px; }
 .upload-text em { color: #2563eb; font-style: normal; }
 .upload-hint { font-size: 12px !important; color: #999 !important; margin-top: 4px !important; }
-.preview-area { margin-top: 20px; border-top: 1px solid var(--color-border); padding-top: 16px; }
+.preview-area { margin-top: 16px; border-top: 1px solid var(--color-border); padding-top: 14px; }
 .preview-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
 .more-hint { text-align: center; color: var(--color-muted); font-size: 13px; margin-top: 8px; }
 .json-editor-area .editor-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
@@ -804,16 +818,20 @@ function formatDateOnly(dateStr) {
 .stat em.err { color: #f56c6c; font-style: normal; font-weight: bold; }
 .subjects { display: flex; gap: 4px; align-items: center; }
 .muted { color: var(--color-muted); line-height: 1.7; margin: 0 0 14px; }
-.knowledge-layout { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 20px; }
+.knowledge-layout { display: grid; grid-template-columns: minmax(320px, 0.78fr) minmax(0, 1fr); gap: 14px; align-items: start; }
 .knowledge-form h3, .knowledge-list h3 { margin: 0 0 8px; }
-.action-row { display: flex; gap: 10px; margin-top: 14px; }
+.import-form-panel,
+.import-result-panel {
+  min-width: 0;
+}
+.action-row { display: flex; gap: 10px; margin-top: 14px; align-items: center; flex-wrap: wrap; }
 .material-list { display: grid; gap: 12px; }
 .material-card,
 .knowledge-result-card {
   padding: 14px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  background: #f9fafb;
+  border: 1px solid rgba(214, 221, 234, 0.62);
+  border-radius: 18px;
+  background: rgba(248, 250, 255, 0.82);
 }
 .material-title, .material-meta, .material-actions {
   display: flex;
@@ -830,14 +848,15 @@ function formatDateOnly(dateStr) {
 .search-bar {
   display: flex;
   gap: 10px;
-  margin: 16px 0;
+  align-items: center;
+  margin: 14px 0;
   flex-wrap: wrap;
 }
 .search-bar .el-select {
-  width: 170px;
+  width: 160px;
 }
 .search-bar .el-input {
-  flex: 1 1 320px;
+  flex: 1 1 300px;
 }
 .knowledge-result-list {
   display: grid;
@@ -865,6 +884,9 @@ function formatDateOnly(dateStr) {
 @media (max-width: 980px) {
   .knowledge-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .knowledge-layout {
+    grid-template-columns: 1fr;
   }
 }
 @media (max-width: 760px) {

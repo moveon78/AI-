@@ -1,17 +1,13 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import Login from '../views/Login.vue'
 import Home from '../views/Home.vue'
-import QuestionBank from '../views/QuestionBank.vue'
 import Practice from '../views/Practice.vue'
-import History from '../views/History.vue'
-import Progress from '../views/Progress.vue'
-import Recommendations from '../views/Recommendations.vue'
 import ProfileChat from '../views/ProfileChat.vue'
 import AITutor from '../views/AITutor.vue'
-import LearningPath from '../views/LearningPath.vue'
-import KnowledgeGraph from '../views/KnowledgeGraph.vue'
 import ResourceHub from '../views/ResourceHub.vue'
-import MaterialImport from '../views/MaterialImport.vue'
+import PracticeCenter from '../views/PracticeCenter.vue'
+import LearningPlanView from '../views/LearningPlanView.vue'
+import ResourceManager from '../views/ResourceManager.vue'
 
 const routes = [
   { path: '/', redirect: '/login' },
@@ -20,51 +16,63 @@ const routes = [
   },
   {
     path: '/home', name: 'Home', component: Home,
-    meta: { requiresAuth: true, title: '学习概览', subtitle: '查看练习数据、科目表现和下一步学习入口' }
+    meta: { requiresAuth: true, title: '学习首页', subtitle: '只看现在最该推进的学习任务与下一步动作' }
   },
   {
-    path: '/questions', name: 'QuestionBank', component: QuestionBank,
-    meta: { requiresAuth: true, title: '题库浏览', subtitle: '按科目和难度筛选题目，快速进入练习' }
+    path: '/practice-center', name: 'PracticeCenter', component: PracticeCenter,
+    meta: { requiresAuth: true, title: '练习中心', subtitle: '在同一页面完成刷题、复盘历史与查看进度' }
   },
   {
     path: '/practice/:id', name: 'Practice', component: Practice,
     meta: { requiresAuth: true, title: '答题练习', subtitle: '专注作答，提交后查看解析和 AI 分析' }
   },
   {
-    path: '/history', name: 'History', component: History,
-    meta: { requiresAuth: true, title: '练习历史', subtitle: '回看答题记录和 AI 反馈，定位复盘重点' }
+    path: '/learning-plan', name: 'LearningPlanView', component: LearningPlanView,
+    meta: { requiresAuth: true, title: '学习规划', subtitle: '把学习路径与知识结构收束到一个规划视角里' }
   },
   {
-    path: '/progress', name: 'Progress', component: Progress,
-    meta: { requiresAuth: true, title: '学习进度', subtitle: '按科目追踪正确率、薄弱点和更新时间' }
-  },
-  {
-    path: '/recommendations', name: 'Recommendations', component: Recommendations,
-    meta: { requiresAuth: true, title: 'AI 学习推荐', subtitle: '基于练习数据生成个性化复习建议' }
+    path: '/resources/manage', name: 'ResourceManager', component: ResourceManager,
+    meta: { requiresAuth: true, title: '资源管理', subtitle: '导入资料、检索知识片段与维护资源管理工具' }
   },
   {
     path: '/profile', name: 'ProfileChat', component: ProfileChat,
-    meta: { requiresAuth: true, title: 'AI 学情诊断', subtitle: '对话式构建6维动态学习画像' }
+    meta: { requiresAuth: true, title: '学习档案', subtitle: '查看画像、诊断结论与后续学习偏好建议' }
   },
   {
     path: '/tutor', name: 'AITutor', component: AITutor,
     meta: { requiresAuth: true, title: 'AI 智能辅导', subtitle: '多模态即时答疑，流式输出' }
   },
   {
-    path: '/learning-path', name: 'LearningPath', component: LearningPath,
-    meta: { requiresAuth: true, title: '学习路径', subtitle: 'AI 规划的个性化学习路线图' }
-  },
-  {
-    path: '/knowledge-graph', name: 'KnowledgeGraph', component: KnowledgeGraph,
-    meta: { requiresAuth: true, title: '知识图谱', subtitle: '课程结构、知识点与练习专题的 3D 立体图谱' }
-  },
-  {
     path: '/resources', name: 'ResourceHub', component: ResourceHub,
-    meta: { requiresAuth: true, title: '资源中心', subtitle: '多智能体生成的多模态学习资源' }
+    meta: { requiresAuth: true, title: '学习资源', subtitle: '继续学习中的资源优先，管理工具下沉到次级入口' }
   },
   {
-    path: '/import', name: 'MaterialImport', component: MaterialImport,
-    meta: { requiresAuth: true, title: '资料导入', subtitle: '批量导入题目和学习资料（JSON/CSV/手动）' }
+    path: '/questions',
+    redirect: to => ({ path: '/practice-center', query: { ...to.query, tab: 'bank' } })
+  },
+  {
+    path: '/history',
+    redirect: to => ({ path: '/practice-center', query: { ...to.query, tab: 'history' } })
+  },
+  {
+    path: '/progress',
+    redirect: to => ({ path: '/practice-center', query: { ...to.query, tab: 'progress' } })
+  },
+  {
+    path: '/recommendations',
+    redirect: to => ({ path: '/home', query: { ...to.query } })
+  },
+  {
+    path: '/learning-path',
+    redirect: to => ({ path: '/learning-plan', query: { ...to.query, view: 'path' } })
+  },
+  {
+    path: '/knowledge-graph',
+    redirect: to => ({ path: '/learning-plan', query: { ...to.query, view: 'graph' } })
+  },
+  {
+    path: '/import',
+    redirect: to => ({ path: '/resources/manage', query: { ...to.query } })
   }
 ]
 

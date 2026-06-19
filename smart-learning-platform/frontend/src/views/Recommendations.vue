@@ -1,7 +1,7 @@
 <template>
-  <div class="page-stack">
-    <section class="hero-grid">
-      <el-card>
+  <div class="page-stack recommendation-page">
+    <section class="hero-grid recommendation-layout">
+      <el-card class="recommend-main-card">
         <div class="section-title">
           <div>
             <h2>AI 学习推荐</h2>
@@ -9,8 +9,8 @@
           </div>
         </div>
 
-        <div class="recommend-form">
-          <el-select v-model="selectedSubject" placeholder="请选择科目" size="large">
+        <div class="recommend-toolbar">
+          <el-select v-model="selectedSubject" placeholder="请选择科目" size="large" class="recommend-subject">
             <el-option
               v-for="subject in subjects"
               :key="subject"
@@ -22,6 +22,7 @@
           <el-button
             type="primary"
             size="large"
+            class="recommend-primary-action"
             @click="getRecommendations"
             :loading="loading"
             :disabled="!selectedSubject"
@@ -31,7 +32,7 @@
           </el-button>
         </div>
 
-        <div class="stats-strip">
+        <div class="stats-strip recommendation-stats">
           <div class="stat-box">
             <span>总练习</span>
             <strong>{{ stats.total_questions || 0 }}</strong>
@@ -116,10 +117,10 @@
             <el-button type="primary" size="large" @click="practiceWeakPoints">
               去做推荐题目
             </el-button>
-            <el-button size="large" @click="generateLearningPathFromRecommendation" :loading="pathGenerating">
+            <el-button plain size="large" @click="generateLearningPathFromRecommendation" :loading="pathGenerating">
               生成学习路径
             </el-button>
-            <el-button size="large" @click="generateResourceFromRecommendation" :loading="resourceGenerating">
+            <el-button text size="large" @click="generateResourceFromRecommendation" :loading="resourceGenerating">
               生成配套资源
             </el-button>
           </div>
@@ -128,21 +129,27 @@
         <el-empty v-else-if="!loading" description="选择科目后即可生成推荐；没有做题数据时也会给你起步路线" />
       </el-card>
 
-      <aside class="tips-column">
+      <aside class="tips-column recommendation-side-column">
         <article class="tip-card">
           <el-icon><TrendCharts /></el-icon>
-          <h3>进度优先</h3>
-          <p>做过题的科目会优先根据正确率和错题标题给出推荐。</p>
+          <div>
+            <h3>进度优先</h3>
+            <p>做过题的科目会优先根据正确率和错题标题给出推荐。</p>
+          </div>
         </article>
         <article class="tip-card">
           <el-icon><Guide /></el-icon>
-          <h3>无数据也能开始</h3>
-          <p>还没练习时，系统会自动给你一条适合入门的推荐路线。</p>
+          <div>
+            <h3>无数据也能开始</h3>
+            <p>还没练习时，系统会自动给你一条适合入门的推荐路线。</p>
+          </div>
         </article>
         <article class="tip-card">
           <el-icon><ChatDotRound /></el-icon>
-          <h3>建议联动使用</h3>
-          <p>推荐结果可以直接衔接学习路径、资源中心和 AI 辅导。</p>
+          <div>
+            <h3>建议联动使用</h3>
+            <p>推荐结果可以直接衔接学习路径、资源中心和 AI 辅导。</p>
+          </div>
         </article>
       </aside>
     </section>
@@ -275,10 +282,11 @@ const generateLearningPathFromRecommendation = async () => {
     })
     ElMessage.success('已根据当前推荐生成学习路径')
     router.push({
-      path: '/learning-path',
+      path: '/learning-plan',
       query: {
         subject: selectedSubject.value,
         source: 'recommendation',
+        view: 'path',
         topic: routeTopics.value[0] || '',
       }
     })
@@ -340,50 +348,60 @@ const formatPercent = (value) => `${Number(value || 0).toFixed(1)}%`
 <style scoped>
 .hero-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
-  gap: 18px;
+  grid-template-columns: minmax(0, 1.55fr) minmax(248px, 0.62fr);
+  gap: 14px;
 }
 
-.recommend-form {
+.recommend-main-card :deep(.el-card__body) {
+  display: grid;
+  gap: 14px;
+}
+
+.recommend-toolbar {
   display: flex;
-  gap: 12px;
-  margin-bottom: 18px;
+  align-items: center;
+  gap: 10px;
 }
 
-.recommend-form .el-select {
-  width: 280px;
+.recommend-subject {
+  width: 260px;
+  max-width: 100%;
+}
+
+.recommend-primary-action {
+  min-width: 122px;
 }
 
 .stats-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 .stat-box {
-  min-height: 92px;
-  padding: 16px;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  min-height: 84px;
+  padding: 14px 15px;
+  background: rgba(248, 250, 255, 0.82);
+  border: 1px solid rgba(214, 221, 234, 0.62);
+  border-radius: 18px;
 }
 
 .stat-box span {
   display: block;
   color: var(--color-muted);
-  font-size: 13px;
+  font-size: 12px;
 }
 
 .stat-box strong {
   display: block;
-  margin-top: 8px;
-  font-size: 26px;
+  margin-top: 6px;
+  font-size: 22px;
 }
 
 .recommend-result {
   display: grid;
-  gap: 16px;
-  margin-top: 18px;
+  gap: 14px;
+  margin-top: 4px;
 }
 
 .recommend-badge-row,
@@ -399,30 +417,30 @@ const formatPercent = (value) => `${Number(value || 0).toFixed(1)}%`
 .weak-card,
 .route-card,
 .tip-card {
-  padding: 18px;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  padding: 16px;
+  background: rgba(248, 250, 255, 0.82);
+  border: 1px solid rgba(214, 221, 234, 0.62);
+  border-radius: 20px;
 }
 
 .ai-panel-head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 8px;
+  margin-bottom: 10px;
   color: var(--color-primary);
-  font-size: 16px;
+  font-size: 15px;
 }
 
 .route-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
 }
 
 .route-card h3,
 .tip-card h3 {
-  margin: 0 0 10px;
+  margin: 0 0 8px;
 }
 
 .route-card ol,
@@ -435,19 +453,28 @@ const formatPercent = (value) => `${Number(value || 0).toFixed(1)}%`
 
 .tips-column {
   display: grid;
-  gap: 12px;
+  gap: 10px;
   align-content: start;
 }
 
 .tip-card .el-icon {
   color: var(--color-primary);
-  font-size: 28px;
+  font-size: 22px;
+  flex: 0 0 auto;
 }
 
 .tip-card p {
   margin: 0;
   color: var(--color-muted);
-  line-height: 1.7;
+  line-height: 1.65;
+}
+
+.tip-card {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  min-height: 0;
 }
 
 @media (max-width: 1100px) {
@@ -462,14 +489,14 @@ const formatPercent = (value) => `${Number(value || 0).toFixed(1)}%`
 }
 
 @media (max-width: 760px) {
-  .recommend-form,
+  .recommend-toolbar,
   .tips-column {
     flex-direction: column;
     grid-template-columns: 1fr;
   }
 
-  .recommend-form .el-select,
-  .recommend-form .el-button,
+  .recommend-subject,
+  .recommend-toolbar .el-button,
   .stats-strip {
     width: 100%;
     grid-template-columns: 1fr;

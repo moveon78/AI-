@@ -1,14 +1,19 @@
 <template>
-  <div class="page-stack">
-    <el-card>
+  <div class="page-stack resource-hub-page">
+    <el-card class="resource-shell-card">
       <div v-if="linkedHint" class="linked-banner">
         <el-tag type="primary" effect="plain">{{ linkedSourceLabel }}</el-tag>
         <span>{{ linkedHint }}</span>
       </div>
       <div class="resource-hero">
         <div>
-          <h2>AI 资源中心</h2>
-          <p>按科目、难度和资源类型沉淀讲解、练习、代码案例与拓展阅读。</p>
+          <h2>学习资源</h2>
+          <p>优先继续你正在学习的资源，把讲义、练习、代码案例与拓展内容收束成可持续推进的学习面板。</p>
+          <div class="hero-utility-actions">
+            <el-button plain @click="router.push('/resources/manage')">
+              进入资源管理
+            </el-button>
+          </div>
         </div>
 
         <div class="resource-stats">
@@ -93,7 +98,7 @@
       </div>
     </el-card>
 
-    <el-card>
+    <el-card class="resource-filter-shell">
       <div class="filter-row">
         <el-radio-group v-model="filterType" size="small" @change="loadResources">
           <el-radio-button value="">全部</el-radio-button>
@@ -153,8 +158,8 @@
 
     <section v-if="!filterStatus" class="group-stack" v-loading="loading">
       <div class="resource-group">
-        <div class="group-title">
-          <h3>正在学习</h3>
+      <div class="group-title">
+        <h3>继续学习中的资源</h3>
           <span>{{ ongoingResources.length }}</span>
         </div>
         <div class="resource-grid">
@@ -588,13 +593,14 @@
 
 <script setup>
 import { ref, computed, onMounted, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
 import WorkflowVisualizer from '../components/WorkflowVisualizer.vue'
 
 const route = useRoute()
+const router = useRouter()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const resources = ref([])
 const subjects = ref([])
@@ -1033,16 +1039,22 @@ function formatDateTime(dateStr) {
 </script>
 
 <style scoped>
+.resource-shell-card :deep(.el-card__body),
+.resource-filter-shell :deep(.el-card__body) {
+  display: grid;
+  gap: 20px;
+}
+
 .linked-banner {
   display: flex;
   align-items: center;
   gap: 10px;
   margin-bottom: 14px;
   padding: 12px 14px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
-  border-radius: var(--radius);
-  color: #1d4ed8;
+  background: rgba(233, 241, 255, 0.88);
+  border: 1px solid rgba(124, 156, 214, 0.28);
+  border-radius: 18px;
+  color: #31548f;
 }
 
 .resource-hero {
@@ -1055,13 +1067,22 @@ function formatDateTime(dateStr) {
 
 .resource-hero h2 {
   margin: 0;
-  font-size: 22px;
+  font-size: clamp(2rem, 1.72rem + 0.6vw, 2.7rem);
+  letter-spacing: -0.05em;
 }
 
 .resource-hero p {
   margin: 6px 0 0;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   line-height: 1.7;
+  max-width: 62ch;
+}
+
+.hero-utility-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+  flex-wrap: wrap;
 }
 
 .resource-stats {
@@ -1072,16 +1093,17 @@ function formatDateTime(dateStr) {
 
 .resource-stats div,
 .type-chip {
-  padding: 12px;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  padding: 15px 16px;
+  background: rgba(255, 255, 255, 0.74);
+  border: 1px solid rgba(84, 88, 96, 0.08);
+  border-radius: 24px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 .resource-stats span,
 .type-chip span {
   display: block;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   font-size: 12px;
 }
 
@@ -1090,7 +1112,7 @@ function formatDateTime(dateStr) {
   display: block;
   margin-top: 5px;
   color: var(--color-text);
-  font-size: 20px;
+  font-size: 1.25rem;
 }
 
 .gen-panel,
@@ -1118,16 +1140,16 @@ function formatDateTime(dateStr) {
 }
 
 .workbench-card {
-  padding: 14px;
-  background: #f8fafc;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  padding: 18px;
+  background: rgba(250, 246, 241, 0.84);
+  border: 1px solid rgba(84, 88, 96, 0.08);
+  border-radius: 26px;
 }
 
 .workbench-label {
   display: block;
   margin-bottom: 12px;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   font-size: 12px;
 }
 
@@ -1166,7 +1188,7 @@ function formatDateTime(dateStr) {
   justify-content: space-between;
   gap: 10px;
   font-size: 13px;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
 }
 
 .strategy-item strong {
@@ -1201,13 +1223,15 @@ function formatDateTime(dateStr) {
 .type-chip {
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.2s ease, background 0.2s ease;
+  transition: transform var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
 }
 
 .type-chip:hover,
 .type-chip.active {
-  border-color: var(--color-primary);
-  background: var(--color-primary-soft);
+  transform: translateY(-1px);
+  border-color: rgba(111, 133, 168, 0.22);
+  background: rgba(243, 238, 231, 0.96);
+  box-shadow: 0 16px 30px rgba(34, 37, 41, 0.08);
 }
 
 .resource-grid {
@@ -1222,17 +1246,20 @@ function formatDateTime(dateStr) {
   align-content: start;
   gap: 12px;
   min-height: 280px;
-  padding: 18px;
-  background: #ffffff;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-soft);
-  transition: transform 0.2s, box-shadow 0.2s;
+  padding: 20px;
+  background:
+    linear-gradient(180deg, rgba(255, 252, 248, 0.92), rgba(245, 239, 232, 0.88)),
+    rgba(255, 255, 255, 0.7);
+  border: 1px solid rgba(84, 88, 96, 0.08);
+  border-radius: 28px;
+  box-shadow: 0 20px 40px rgba(34, 37, 41, 0.08);
+  transition: transform var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard);
 }
 
 .resource-card:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.1);
+  transform: translateY(-3px);
+  border-color: rgba(111, 133, 168, 0.2);
+  box-shadow: 0 28px 52px rgba(34, 37, 41, 0.12);
 }
 
 .card-head {
@@ -1243,7 +1270,7 @@ function formatDateTime(dateStr) {
 
 .card-head span:last-child {
   margin-left: auto;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   font-size: 12px;
 }
 
@@ -1258,7 +1285,7 @@ function formatDateTime(dateStr) {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   font-size: 13px;
 }
 
@@ -1267,9 +1294,9 @@ function formatDateTime(dateStr) {
   max-height: 130px;
   padding: 12px;
   overflow: hidden;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  background: rgba(250, 246, 241, 0.88);
+  border: 1px solid rgba(84, 88, 96, 0.08);
+  border-radius: 18px;
 }
 
 .card-content-preview p,
@@ -1312,7 +1339,7 @@ function formatDateTime(dateStr) {
   display: flex;
   justify-content: space-between;
   gap: 10px;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   font-size: 12px;
 }
 
@@ -1362,8 +1389,10 @@ function formatDateTime(dateStr) {
   color: var(--color-muted);
 }
 .resource-card.completed {
-  background: #f0fdf4;
-  border-color: #bbf7d0;
+  background:
+    linear-gradient(180deg, rgba(248, 251, 247, 0.96), rgba(236, 242, 237, 0.86)),
+    rgba(255, 255, 255, 0.7);
+  border-color: rgba(96, 125, 103, 0.2);
 }
 
 .card-actions span,
@@ -1385,7 +1414,7 @@ function formatDateTime(dateStr) {
 }
 .production-item {
   padding: 14px;
-  background: #f8fafc;
+  background: rgba(248, 244, 239, 0.92);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
 }
@@ -1402,7 +1431,7 @@ function formatDateTime(dateStr) {
 .progress-editor {
   margin-bottom: 18px;
   padding: 14px;
-  background: #f8fafc;
+  background: rgba(248, 244, 239, 0.92);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
 }

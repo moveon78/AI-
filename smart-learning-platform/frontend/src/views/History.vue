@@ -6,7 +6,7 @@
           <h2>答题记录</h2>
           <p>按时间回看每次练习结果和 AI 分析</p>
         </div>
-        <el-button type="primary" @click="$router.push('/questions')">
+        <el-button type="primary" @click="$router.push('/practice-center')">
           <el-icon><Reading /></el-icon>
           继续练习
         </el-button>

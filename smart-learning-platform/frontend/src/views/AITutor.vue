@@ -1,7 +1,7 @@
 <template>
-  <div class="page-stack">
+  <div class="page-stack tutor-page">
     <section class="tutor-hero">
-      <el-card>
+      <el-card class="tutor-hero-card">
         <div v-if="linkedHint" class="linked-banner">
           <el-tag type="primary" effect="plain">联动入口</el-tag>
           <span>{{ linkedHint }}</span>
@@ -28,7 +28,7 @@
 
     <section class="tutor-layout">
       <aside class="tutor-side">
-        <el-card>
+        <el-card class="side-panel-card">
           <div class="side-section">
             <h3>辅导上下文</h3>
             <el-select v-model="selectedSubject" placeholder="当前科目" clearable>
@@ -43,7 +43,7 @@
           </div>
         </el-card>
 
-        <el-card>
+        <el-card class="side-panel-card">
           <div class="side-section">
             <h3>建议提问</h3>
             <button
@@ -58,7 +58,7 @@
           </div>
         </el-card>
 
-        <el-card>
+        <el-card class="side-panel-card">
           <div class="side-section">
             <h3>最近状态</h3>
             <div class="metric-row">
@@ -143,6 +143,16 @@
               {{ streaming ? '生成中...' : '发送' }}
             </el-button>
           </div>
+
+          <div v-if="retryPrompt" class="retry-banner">
+            <div>
+              <strong>AI 服务暂时繁忙，请稍后重试。</strong>
+              <p>你可以先填写学习情况，系统会在服务恢复后继续生成画像。</p>
+            </div>
+            <el-button type="primary" plain @click="retryLastPrompt">
+              重新尝试
+            </el-button>
+          </div>
         </el-card>
 
         <el-card class="workflow-card">
@@ -192,6 +202,7 @@ const subjects = ref([])
 const profile = ref(null)
 const currentWorkflowId = ref('')
 const currentWorkflowLogs = ref([])
+const retryPrompt = ref('')
 
 const latestAssistantMessage = computed(() => {
   return [...messages.value].reverse().find((msg) => msg.role === 'assistant' && msg.content)
@@ -347,6 +358,7 @@ async function sendMessage() {
   streaming.value = true
   currentWorkflowId.value = ''
   currentWorkflowLogs.value = []
+  retryPrompt.value = ''
 
   try {
     let profileData = null
@@ -398,12 +410,24 @@ async function sendMessage() {
     }
   } catch (e) {
     if (messages.value[aiMsgIndex]) {
-      messages.value[aiMsgIndex].content = '抱歉，辅导服务暂时不可用。你可以稍后重试，或者把问题拆短一些再发给我。'
+      if (String(e?.message || '').includes('AI 服务暂时繁忙')) {
+        messages.value[aiMsgIndex].content = 'AI 服务暂时繁忙，请稍后重试。\n\n你可以先填写学习情况，系统会在服务恢复后继续生成画像。'
+        retryPrompt.value = msg
+      } else {
+        messages.value[aiMsgIndex].content = '抱歉，辅导服务暂时不可用。你可以稍后重试，或者把问题拆短一些再发给我。'
+      }
       messages.value[aiMsgIndex].streaming = false
     }
   } finally {
     streaming.value = false
   }
+}
+
+function retryLastPrompt() {
+  if (!retryPrompt.value || streaming.value) return
+  inputMsg.value = retryPrompt.value
+  retryPrompt.value = ''
+  sendMessage()
 }
 
 function applyPrompt(prompt) {
@@ -466,6 +490,30 @@ function formatPercent(value) {
 </script>
 
 <style scoped>
+.tutor-page {
+  gap: 22px;
+}
+
+.tutor-hero-card,
+.side-panel-card,
+.chat-card,
+.workflow-card {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(246, 249, 255, 0.82)),
+    rgba(255, 255, 255, 0.7);
+}
+
+.tutor-hero-card :deep(.el-card__body) {
+  display: grid;
+  gap: 16px;
+}
+
+.linked-banner {
+  background: rgba(233, 241, 255, 0.88);
+  border-color: rgba(124, 156, 214, 0.28);
+  color: #31548f;
+}
+
 .tutor-info {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -476,23 +524,26 @@ function formatPercent(value) {
 .tutor-icon {
   width: 52px;
   height: 52px;
-  background: linear-gradient(135deg, #0f766e, #2563eb);
-  border-radius: 14px;
+  background: linear-gradient(145deg, #79a7ff, #92c5ff 55%, #d7ebff);
+  border-radius: 18px;
   display: grid;
   place-items: center;
-  color: #fff;
+  color: #16325c;
   font-size: 24px;
+  box-shadow: 0 8px 20px rgba(112, 149, 214, 0.12);
 }
 
 .hero-copy h2 {
   margin: 0;
-  font-size: 22px;
+  font-size: 28px;
+  letter-spacing: -0.03em;
 }
 
 .hero-copy p {
   margin: 6px 0 0;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   line-height: 1.7;
+  max-width: 62ch;
 }
 
 .hero-metrics {
@@ -502,15 +553,16 @@ function formatPercent(value) {
 }
 
 .hero-metrics div {
-  padding: 12px;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  padding: 14px 16px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(138, 160, 197, 0.2);
+  border-radius: 20px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.7);
 }
 
 .hero-metrics span {
   display: block;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   font-size: 12px;
 }
 
@@ -539,6 +591,8 @@ function formatPercent(value) {
 
 .side-section h3 {
   margin: 0;
+  font-size: 16px;
+  letter-spacing: -0.02em;
 }
 
 .metric-row {
@@ -553,18 +607,20 @@ function formatPercent(value) {
 
 .prompt-chip {
   width: 100%;
-  padding: 12px;
+  padding: 13px 14px;
   text-align: left;
-  background: #f9fafb;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.76);
+  border: 1px solid rgba(138, 160, 197, 0.18);
+  border-radius: 18px;
   cursor: pointer;
-  transition: border-color 0.2s ease, background 0.2s ease;
+  transition: transform var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard), box-shadow var(--motion-fast) var(--ease-standard);
 }
 
 .prompt-chip:hover {
-  border-color: #93c5fd;
-  background: #eff6ff;
+  transform: translateY(-1px);
+  border-color: rgba(105, 144, 215, 0.34);
+  background: rgba(241, 246, 255, 0.96);
+  box-shadow: 0 16px 30px rgba(136, 162, 210, 0.16);
 }
 
 .chat-section {
@@ -593,7 +649,7 @@ function formatPercent(value) {
 
 .workflow-card-head p {
   margin: 6px 0 0;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   line-height: 1.7;
 }
 
@@ -609,7 +665,7 @@ function formatPercent(value) {
   gap: 16px;
   align-items: center;
   padding: 0 16px 12px;
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 1px solid rgba(138, 160, 197, 0.16);
 }
 
 .chat-topbar strong {
@@ -618,7 +674,7 @@ function formatPercent(value) {
 
 .chat-topbar p {
   margin: 6px 0 0;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   font-size: 13px;
 }
 
@@ -651,32 +707,35 @@ function formatPercent(value) {
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  background: #f0f0f0;
+  background: rgba(232, 238, 248, 0.92);
   display: grid;
   place-items: center;
   font-size: 11px;
   font-weight: 700;
-  color: #666;
+  color: #5b6e8d;
   flex-shrink: 0;
 }
 
 .chat-msg.assistant .msg-avatar {
-  background: linear-gradient(135deg, #0f766e, #2563eb);
-  color: #fff;
+  background: linear-gradient(145deg, #79a7ff, #c9e2ff);
+  color: #18345d;
 }
 
 .msg-bubble {
-  padding: 12px 16px;
-  border-radius: 12px;
+  padding: 14px 16px;
+  border-radius: 20px;
   line-height: 1.8;
   font-size: 14px;
-  background: #f8f9fa;
+  background: rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(138, 160, 197, 0.14);
+  box-shadow: 0 4px 14px rgba(132, 154, 193, 0.05);
   word-break: break-word;
 }
 
 .chat-msg.user .msg-bubble {
-  background: #2563eb;
-  color: #fff;
+  background: linear-gradient(145deg, #6f9fff, #4f83e6);
+  color: #f7fbff;
+  border-color: transparent;
 }
 
 .msg-bubble :deep(pre) {
@@ -705,23 +764,23 @@ function formatPercent(value) {
 
 .citation-strip strong {
   width: 100%;
-  color: #0f766e;
+  color: #31548f;
   font-size: 12px;
 }
 
 .citation-chip {
   padding: 5px 8px;
-  border: 1px solid #99f6e4;
-  border-radius: 6px;
-  background: #f0fdfa;
-  color: #0f766e;
+  border: 1px solid rgba(123, 152, 203, 0.24);
+  border-radius: 999px;
+  background: rgba(242, 246, 255, 0.96);
+  color: #365889;
   font-size: 12px;
   text-align: left;
 }
 
 .cursor-blink {
   display: inline;
-  color: #2563eb;
+  color: #4f83e6;
   animation: blink 0.8s infinite;
   font-weight: bold;
 }
@@ -739,7 +798,7 @@ function formatPercent(value) {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #999;
+  background: #7a92b8;
   animation: bounce 1.4s infinite ease-in-out both;
 }
 
@@ -755,12 +814,33 @@ function formatPercent(value) {
   display: flex;
   gap: 10px;
   padding: 14px 16px;
-  border-top: 1px solid var(--color-border);
+  border-top: 1px solid rgba(138, 160, 197, 0.16);
   align-items: flex-end;
 }
 
 .chat-input-row .el-input {
   flex: 1;
+}
+
+.retry-banner {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 16px 16px;
+  border-top: 1px solid rgba(138, 160, 197, 0.16);
+}
+
+.retry-banner strong {
+  display: block;
+  color: var(--color-text);
+}
+
+.retry-banner p {
+  margin: 4px 0 0;
+  color: var(--color-text-soft);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 @media (max-width: 1100px) {
@@ -782,6 +862,7 @@ function formatPercent(value) {
 
   .chat-topbar,
   .chat-input-row,
+  .retry-banner,
   .topbar-actions,
   .workflow-card-head {
     flex-direction: column;

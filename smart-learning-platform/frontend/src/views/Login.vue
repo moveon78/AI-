@@ -1,117 +1,120 @@
 <template>
-  <main class="login-page">
-    <section class="login-hero">
-      <div class="brand-mark">学</div>
-      <h1>智能刷题学习平台</h1>
-      <p>用题库练习、进度追踪和 AI 分析构建更清晰的学习节奏。</p>
+  <section class="login-view">
+    <OnboardingPage
+      v-model="intake"
+      @login="openLoginDialog"
+      @continue="openRegisterFromGuide"
+    />
 
-      <div class="feature-list">
-        <div>
-          <el-icon><Reading /></el-icon>
-          <span>多科目题库练习</span>
-        </div>
-        <div>
-          <el-icon><TrendCharts /></el-icon>
-          <span>学习进度追踪</span>
-        </div>
-        <div>
-          <el-icon><MagicStick /></el-icon>
-          <span>AI 个性化建议</span>
-        </div>
-      </div>
-    </section>
+    <el-dialog
+      v-model="authDialogVisible"
+      class="guide-auth-dialog"
+      width="min(92vw, 920px)"
+      destroy-on-close
+    >
+      <div class="auth-shell">
+        <div class="auth-story">
+          <div class="auth-story-copy">
+            <span>{{ authMode === 'login' ? 'Welcome back' : 'Ready to begin' }}</span>
+            <h2>{{ authMode === 'login' ? '继续你的学习路径' : '让平台从这里开始认识你' }}</h2>
+            <p>{{ authDescription }}</p>
 
-    <el-card class="login-card">
-      <div class="login-card-head">
-        <h2>欢迎使用</h2>
-        <p>登录或注册后开始练习</p>
-      </div>
+            <div class="goal-summary">
+              <strong>当前已选择方向</strong>
+              <div class="goal-chip">
+                <span>{{ selectedGoalLabel }}</span>
+                <small>{{ selectedGoalDescription }}</small>
+              </div>
+            </div>
+          </div>
+        </div>
 
-      <el-tabs v-model="activeTab" class="login-tabs">
-        <el-tab-pane label="登录" name="login">
-          <el-form :model="loginForm" :rules="loginRules" ref="loginFormRef">
-            <el-form-item prop="username">
-              <el-input
-                v-model="loginForm.username"
-                placeholder="用户名"
-                prefix-icon="User"
-                size="large"
-              />
+        <div class="auth-panel">
+          <div class="auth-switch" role="tablist" aria-label="登录或注册">
+            <button type="button" :class="{ active: authMode === 'login' }" @click="authMode = 'login'">登录</button>
+            <button type="button" :class="{ active: authMode === 'register' }" @click="authMode = 'register'">注册</button>
+          </div>
+
+          <el-form
+            v-if="authMode === 'login'"
+            ref="loginFormRef"
+            :model="loginForm"
+            :rules="loginRules"
+            label-position="top"
+          >
+            <el-form-item label="用户名" prop="username">
+              <el-input v-model.trim="loginForm.username" placeholder="输入你的用户名" prefix-icon="User" size="large" />
             </el-form-item>
-            <el-form-item prop="password">
+            <el-form-item label="密码" prop="password">
               <el-input
                 v-model="loginForm.password"
                 type="password"
-                placeholder="密码"
+                placeholder="输入登录密码"
                 prefix-icon="Lock"
                 size="large"
+                show-password
                 @keyup.enter="handleLogin"
               />
             </el-form-item>
-            <el-button
-              type="primary"
-              size="large"
-              class="full-button"
-              @click="handleLogin"
-              :loading="loading"
-            >
-              登录
-            </el-button>
+            <el-button class="auth-submit" type="primary" :loading="loading" @click="handleLogin">登录</el-button>
           </el-form>
-        </el-tab-pane>
 
-        <el-tab-pane label="注册" name="register">
-          <el-form :model="registerForm" :rules="registerRules" ref="registerFormRef">
-            <el-form-item prop="username">
-              <el-input
-                v-model="registerForm.username"
-                placeholder="用户名"
-                prefix-icon="User"
-                size="large"
-              />
+          <el-form
+            v-else
+            ref="registerFormRef"
+            :model="registerForm"
+            :rules="registerRules"
+            label-position="top"
+          >
+            <el-form-item label="用户名" prop="username">
+              <el-input v-model.trim="registerForm.username" placeholder="创建一个用户名" prefix-icon="User" size="large" />
             </el-form-item>
-            <el-form-item prop="email">
-              <el-input
-                v-model="registerForm.email"
-                placeholder="邮箱"
-                prefix-icon="Message"
-                size="large"
-              />
+            <el-form-item label="邮箱" prop="email">
+              <el-input v-model.trim="registerForm.email" placeholder="用于找回与通知" prefix-icon="Message" size="large" />
             </el-form-item>
-            <el-form-item prop="password">
+            <el-form-item label="密码" prop="password">
               <el-input
                 v-model="registerForm.password"
                 type="password"
-                placeholder="密码"
+                placeholder="至少 6 位密码"
                 prefix-icon="Lock"
                 size="large"
+                show-password
               />
             </el-form-item>
-            <el-button
-              type="primary"
-              size="large"
-              class="full-button"
-              @click="handleRegister"
-              :loading="loading"
-            >
-              注册
-            </el-button>
+            <el-button class="auth-submit" type="primary" :loading="loading" @click="handleRegister">注册并开始</el-button>
           </el-form>
-        </el-tab-pane>
-      </el-tabs>
-    </el-card>
-  </main>
+        </div>
+      </div>
+    </el-dialog>
+  </section>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import OnboardingPage from '../components/onboarding/OnboardingPage.vue'
+import {
+  GUIDED_STORAGE_KEY,
+  buildGuidedIntakeSummary,
+  buildGuidedProfileMessage,
+  getGoalByValue
+} from '../config/onboarding'
 
 const router = useRouter()
-const activeTab = ref('login')
+
+const intake = ref({
+  goal: ''
+})
+
+const authDialogVisible = ref(false)
+const authMode = ref('register')
 const loading = ref(false)
+
+const loginFormRef = ref(null)
+const registerFormRef = ref(null)
 
 const loginForm = ref({
   username: '',
@@ -137,155 +140,247 @@ const registerRules = {
   ],
   password: [
     { required: true, message: '请输入密码', trigger: 'blur' },
-    { min: 6, message: '密码长度至少6位', trigger: 'blur' }
+    { min: 6, message: '密码长度至少 6 位', trigger: 'blur' }
   ]
 }
 
-const loginFormRef = ref(null)
-const registerFormRef = ref(null)
+const selectedGoal = computed(() => getGoalByValue(intake.value.goal))
+const selectedGoalLabel = computed(() => intake.value.goal ? selectedGoal.value.label : '还没选择，先体验平台也可以')
+const selectedGoalDescription = computed(() => (
+  intake.value.goal
+    ? selectedGoal.value.description
+    : '你可以先直接登录；如果稍后补选目标，首页入口和建议会更容易收束到一个明确方向。'
+))
+
+const authDescription = computed(() => (
+  authMode.value === 'login'
+    ? '登录后会直接读取你刚刚选择的学习方向，让首页和第一步行动更贴合你的当下目标。'
+    : '注册完成后，我会把这个方向写入你的学习起点，并优先安排相应的首页入口、推荐重点与学习主线。'
+))
+
+function persistIntake() {
+  if (!intake.value.goal) {
+    localStorage.removeItem(GUIDED_STORAGE_KEY)
+    return
+  }
+  localStorage.setItem(GUIDED_STORAGE_KEY, JSON.stringify(buildGuidedIntakeSummary(intake.value.goal)))
+}
+
+function openLoginDialog() {
+  authMode.value = 'login'
+  authDialogVisible.value = true
+  persistIntake()
+}
+
+function openRegisterFromGuide() {
+  authMode.value = 'register'
+  authDialogVisible.value = true
+  persistIntake()
+}
 
 const handleLogin = async () => {
-  await loginFormRef.value.validate(async (valid) => {
-    if (valid) {
-      loading.value = true
-      try {
-        const res = await api.login(loginForm.value)
-        localStorage.setItem('user', JSON.stringify(res.user))
-        ElMessage.success('登录成功！')
-        router.push('/home')
-      } catch (error) {
-        console.error(error)
-      } finally {
-        loading.value = false
-      }
-    }
-  })
+  try {
+    await loginFormRef.value?.validate()
+  } catch {
+    return
+  }
+
+  loading.value = true
+  try {
+    const res = await api.login(loginForm.value)
+    localStorage.setItem('user', JSON.stringify(res.user))
+    persistIntake()
+    ElMessage.success('登录成功')
+    authDialogVisible.value = false
+    router.push('/home')
+  } catch (error) {
+    console.error(error)
+  } finally {
+    loading.value = false
+  }
 }
 
 const handleRegister = async () => {
-  await registerFormRef.value.validate(async (valid) => {
-    if (valid) {
-      loading.value = true
-      try {
-        await api.register(registerForm.value)
-        ElMessage.success('注册成功！请登录')
-        activeTab.value = 'login'
-        loginForm.value.username = registerForm.value.username
-      } catch (error) {
-        console.error(error)
-      } finally {
-        loading.value = false
-      }
+  try {
+    await registerFormRef.value?.validate()
+  } catch {
+    return
+  }
+
+  loading.value = true
+  try {
+    const createdUser = await api.register(registerForm.value)
+    const user = {
+      id: createdUser.id,
+      username: createdUser.username,
+      email: createdUser.email
     }
-  })
+    localStorage.setItem('user', JSON.stringify(user))
+
+    try {
+      await api.initProfile(user.id)
+    } catch {}
+
+    try {
+      await api.profileChat(user.id, buildGuidedProfileMessage(intake.value.goal))
+    } catch {}
+
+    persistIntake()
+    ElMessage.success('注册成功，已为你准备学习起点')
+    authDialogVisible.value = false
+    router.push('/home')
+  } catch (error) {
+    console.error(error)
+  } finally {
+    loading.value = false
+  }
 }
 </script>
 
 <style scoped>
-.login-page {
-  display: grid;
-  grid-template-columns: minmax(320px, 520px) minmax(340px, 420px);
-  gap: 48px;
-  align-items: center;
-  justify-content: center;
+.login-view {
   min-height: 100vh;
-  padding: 36px;
+}
+
+:deep(.guide-auth-dialog) {
+  border-radius: 40px;
+  background: linear-gradient(180deg, rgba(255, 252, 248, 0.98), rgba(243, 238, 232, 0.96));
+  box-shadow: 0 36px 74px rgba(34, 37, 41, 0.16);
+}
+
+:deep(.guide-auth-dialog .el-dialog__header) {
+  padding: 0;
+  margin: 0;
+}
+
+:deep(.guide-auth-dialog .el-dialog__body) {
+  padding: 0;
+}
+
+.auth-shell {
+  display: grid;
+  grid-template-columns: minmax(300px, 0.95fr) minmax(0, 1.05fr);
+  gap: 20px;
+  padding: 34px;
+}
+
+.auth-story {
+  display: grid;
+  align-content: start;
+  gap: 20px;
+  padding: 30px;
+  border-radius: 34px;
   background:
-    linear-gradient(90deg, rgba(37, 99, 235, 0.06) 1px, transparent 1px),
-    linear-gradient(rgba(37, 99, 235, 0.06) 1px, transparent 1px),
-    #f6f8fb;
-  background-size: 34px 34px;
+    radial-gradient(circle at top left, rgba(216, 206, 193, 0.92), transparent 38%),
+    linear-gradient(180deg, rgba(248, 244, 239, 0.98), rgba(236, 230, 223, 0.92));
+  border: 1px solid rgba(33, 36, 42, 0.08);
 }
 
-.login-hero {
-  display: grid;
-  gap: 18px;
+.auth-story-copy span {
+  color: #6f85a8;
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
 }
 
-.login-hero .brand-mark {
-  display: grid;
-  width: 52px;
-  height: 52px;
-  place-items: center;
-  color: #ffffff;
-  font-size: 22px;
-  font-weight: 800;
-  background: var(--color-primary);
-  border-radius: var(--radius);
-}
-
-.login-hero h1 {
-  margin: 0;
-  font-size: 40px;
+.auth-story-copy h2 {
+  margin: 10px 0 0;
+  color: #20252d;
+  font-size: clamp(1.7rem, 1.48rem + 0.5vw, 2.1rem);
   line-height: 1.18;
+  letter-spacing: -0.05em;
 }
 
-.login-hero p {
-  max-width: 470px;
-  margin: 0;
-  color: var(--color-muted);
-  font-size: 16px;
-  line-height: 1.8;
+.auth-story-copy p {
+  margin: 12px 0 0;
+  color: #6d7481;
+  line-height: 1.76;
 }
 
-.feature-list {
+.goal-summary {
   display: grid;
   gap: 12px;
-  margin-top: 8px;
+  margin-top: 20px;
 }
 
-.feature-list div {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: #374151;
+.goal-summary strong {
+  color: #20252d;
+  font-size: 0.96rem;
 }
 
-.feature-list .el-icon {
-  color: var(--color-primary);
-  font-size: 20px;
+.goal-chip {
+  display: grid;
+  gap: 6px;
+  padding: 18px 20px;
+  background: rgba(255, 255, 255, 0.76);
+  border: 1px solid rgba(33, 36, 42, 0.08);
+  border-radius: 26px;
+  box-shadow: 0 12px 28px rgba(34, 37, 41, 0.06);
 }
 
-.login-card {
+.goal-chip span {
+  color: #20252d;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.goal-chip small {
+  color: #6d7481;
+  line-height: 1.7;
+}
+
+.auth-panel {
+  padding: 8px 8px 4px;
+}
+
+.auth-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 5px;
+  margin-bottom: 22px;
+  background: rgba(242, 237, 231, 0.92);
+  border: 1px solid rgba(33, 36, 42, 0.08);
+  border-radius: 999px;
+}
+
+.auth-switch button {
+  min-height: 44px;
+  color: #6d7481;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  font-weight: 700;
+  transition:
+    background 200ms ease,
+    color 160ms ease,
+    box-shadow 200ms ease;
+}
+
+.auth-switch button.active {
+  color: #586d8f;
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 10px 22px rgba(34, 37, 41, 0.06);
+}
+
+.auth-switch button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 4px rgba(111, 133, 168, 0.14);
+}
+
+.auth-submit {
   width: 100%;
-}
-
-.login-card :deep(.el-card__body) {
-  padding: 28px;
-}
-
-.login-card-head {
-  margin-bottom: 18px;
-}
-
-.login-card-head h2 {
-  margin: 0 0 6px;
-  font-size: 24px;
-}
-
-.login-card-head p {
-  margin: 0;
-  color: var(--color-muted);
-}
-
-.login-tabs {
+  min-height: 50px;
   margin-top: 6px;
 }
 
-.full-button {
-  width: 100%;
-}
-
 @media (max-width: 860px) {
-  .login-page {
+  .auth-shell {
     grid-template-columns: 1fr;
-    gap: 28px;
-    padding: 22px;
-  }
-
-  .login-hero h1 {
-    font-size: 32px;
+    padding: 18px;
   }
 }
 </style>
-

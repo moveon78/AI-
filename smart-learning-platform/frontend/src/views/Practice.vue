@@ -53,8 +53,8 @@
         >
           提交答案
         </el-button>
-        <el-button size="large" @click="$router.push('/questions')">
-          返回题库
+        <el-button size="large" @click="$router.push('/practice-center')">
+          返回练习中心
         </el-button>
       </div>
 
@@ -105,8 +105,8 @@
             <el-icon><DArrowRight /></el-icon>
             下一题
           </el-button>
-          <el-button size="large" @click="$router.push('/questions')">
-            返回题库
+          <el-button size="large" @click="$router.push('/practice-center')">
+            返回练习中心
           </el-button>
           <el-button size="large" @click="$router.push('/home')">
             返回首页

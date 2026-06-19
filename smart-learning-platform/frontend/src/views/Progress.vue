@@ -1,12 +1,12 @@
 <template>
-  <div class="page-stack">
-    <el-card v-loading="loading">
+  <div class="page-stack progress-page">
+    <el-card v-loading="loading" class="progress-shell">
       <div class="section-title">
         <div>
           <h2>各科目学习进度</h2>
           <p>正确率、练习量和薄弱知识点集中展示</p>
         </div>
-        <el-button type="primary" @click="$router.push('/questions')">
+        <el-button type="primary" @click="$router.push('/practice-center')">
           <el-icon><VideoPlay /></el-icon>
           开始练习
         </el-button>
@@ -16,12 +16,12 @@
         <article v-for="progress in progresses" :key="progress.id" class="progress-card">
           <div class="progress-head">
             <h3>{{ progress.subject }}</h3>
-            <strong>{{ (progress.accuracy_rate * 100).toFixed(1) }}%</strong>
+            <strong>{{ formatProgressPercent(progress.accuracy_rate) }}</strong>
           </div>
 
           <el-progress
-            :percentage="progress.accuracy_rate * 100"
-            :color="getProgressColor(progress.accuracy_rate * 100)"
+            :percentage="normalizePercent(progress.accuracy_rate)"
+            :color="getProgressColor(normalizePercent(progress.accuracy_rate))"
             :stroke-width="10"
           />
 
@@ -82,10 +82,14 @@ const loadProgress = async () => {
   }
 }
 
+const normalizePercent = (value) => Number((Number(value || 0) * 100).toFixed(1))
+
+const formatProgressPercent = (value) => `${normalizePercent(value).toFixed(1)}%`
+
 const getProgressColor = (percentage) => {
-  if (percentage >= 80) return '#16a34a'
-  if (percentage >= 60) return '#d97706'
-  return '#dc2626'
+  if (percentage >= 80) return '#4f83e6'
+  if (percentage >= 60) return '#6fa1ff'
+  return '#d69a43'
 }
 
 const parseWeakPoints = (points) => {
@@ -104,6 +108,15 @@ const formatDate = (dateStr) => {
 </script>
 
 <style scoped>
+.progress-shell :deep(.el-card__body) {
+  display: grid;
+  gap: 20px;
+}
+
+.section-title p {
+  color: var(--color-text-soft);
+}
+
 .progress-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -113,10 +126,13 @@ const formatDate = (dateStr) => {
 .progress-card {
   display: grid;
   gap: 16px;
-  padding: 18px;
-  background: #ffffff;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  padding: 22px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(246, 249, 255, 0.86)),
+    rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(138, 160, 197, 0.16);
+  border-radius: 26px;
+  box-shadow: 0 5px 16px rgba(128, 150, 187, 0.05);
 }
 
 .progress-head {
@@ -128,12 +144,13 @@ const formatDate = (dateStr) => {
 
 .progress-head h3 {
   margin: 0;
-  font-size: 18px;
+  font-size: 20px;
+  letter-spacing: -0.02em;
 }
 
 .progress-head strong {
-  color: var(--color-primary);
-  font-size: 24px;
+  color: #3460a8;
+  font-size: 28px;
 }
 
 .progress-stats {
@@ -143,16 +160,17 @@ const formatDate = (dateStr) => {
 }
 
 .progress-stats div {
-  padding: 12px;
-  background: #f9fafb;
-  border-radius: var(--radius);
+  padding: 14px 15px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(138, 160, 197, 0.14);
+  border-radius: 18px;
 }
 
 .progress-stats span,
 .weak-points > span {
   display: block;
   margin-bottom: 6px;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   font-size: 13px;
 }
 
@@ -168,7 +186,7 @@ const formatDate = (dateStr) => {
 
 .updated-at {
   margin: 0;
-  color: var(--color-muted);
+  color: var(--color-text-soft);
   font-size: 12px;
 }
 
@@ -178,4 +196,3 @@ const formatDate = (dateStr) => {
   }
 }
 </style>
-
