@@ -10,6 +10,8 @@ import LearningPlanView from '../views/LearningPlanView.vue'
 import KnowledgeGraph from '../views/KnowledgeGraph.vue'
 import ResourceManager from '../views/ResourceManager.vue'
 import LearningAnalytics from '../views/LearningAnalytics.vue'
+import KnowledgeExploration from '../views/KnowledgeExploration.vue'
+import ReviewSession from '../views/ReviewSession.vue'
 
 const routes = [
   { path: '/', redirect: '/login' },
@@ -35,6 +37,14 @@ const routes = [
   {
     path: '/knowledge-graph', name: 'KnowledgeGraph', component: KnowledgeGraph,
     meta: { requiresAuth: true, title: '知识图谱', subtitle: '查看知识点关联结构' }
+  },
+  {
+    path: '/knowledge-exploration/:questionId', name: 'KnowledgeExploration', component: KnowledgeExploration,
+    meta: { requiresAuth: true, fullScreen: true, title: '知识探索', subtitle: '沿着问题分支，把知识真正吃透' }
+  },
+  {
+    path: '/review/:taskId', name: 'ReviewSession', component: ReviewSession,
+    meta: { requiresAuth: true, fullScreen: true, title: '专注复盘', subtitle: '回忆、核对、安排下一次复习' }
   },
   {
     path: '/resources/manage', name: 'ResourceManager', component: ResourceManager,

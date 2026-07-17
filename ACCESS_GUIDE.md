@@ -62,7 +62,7 @@
 
 - 前端：Vue 3 + Element Plus
 - 后端：Python FastAPI
-- AI：月之暗面(Moonshot AI)
+- AI：科大讯飞 Spark X2（通用能力）与 ChatDoc（课程资料）
 - 数据库：SQLite
 
 ### 服务管理

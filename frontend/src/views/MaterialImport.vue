@@ -260,8 +260,9 @@
                 <el-select v-model="manualForm.question_type">
                   <el-option label="单选题" value="single_choice" />
                   <el-option label="多选题" value="multiple_choice" />
+                  <el-option label="判断题" value="true_false" />
                   <el-option label="填空题" value="fill_blank" />
-                  <el-option label="简答题" value="essay" />
+                  <el-option label="简答题" value="short_answer" />
                 </el-select>
               </el-form-item>
             </el-col>
@@ -274,6 +275,13 @@
 
           <el-form-item label="选项（选择题必填，每行一个）">
             <el-input v-model="manualForm.optionsRaw" type="textarea" :rows="2" placeholder="A. 选项一&#10;B. 选项二&#10;C. 选项三&#10;D. 选项四" />
+          </el-form-item>
+
+          <el-form-item v-if="['fill_blank', 'short_answer'].includes(manualForm.question_type)" label="答案配置（JSON）">
+            <el-input v-model="manualForm.answerConfigRaw" type="textarea" :rows="3" :placeholder="manualForm.question_type === 'fill_blank' ? '{&quot;blanks&quot;:[{&quot;answers&quot;:[&quot;CPU&quot;]}]}' : '{&quot;reference_answer&quot;:&quot;...&quot;,&quot;rubric&quot;:[{&quot;point&quot;:&quot;评分点&quot;,&quot;score&quot;:2}],&quot;total_score&quot;:2}'" />
+          </el-form-item>
+          <el-form-item v-if="manualForm.question_type === 'fill_blank'" label="题型配置（JSON，可选）">
+            <el-input v-model="manualForm.typeConfigRaw" placeholder='例如：{"ignore_spaces":true,"numeric_tolerance":0.01}' />
           </el-form-item>
 
           <el-form-item label="答案解析">
@@ -313,11 +321,12 @@
         <el-descriptions :column="1" border size="small" class="field-desc">
           <el-descriptions-item label="title"><code>题目标题</code> 必填，最长200字</el-descriptions-item>
           <el-descriptions-item label="content"><code>题目内容</code> 必填</el-descriptions-item>
-          <el-descriptions-item label="question_type"><code>题型</code> single_choice / multiple_choice / fill_blank / essay</el-descriptions-item>
+          <el-descriptions-item label="question_type"><code>题型</code> single_choice / multiple_choice / true_false / fill_blank / short_answer</el-descriptions-item>
           <el-descriptions-item label="difficulty"><code>难度</code> easy / medium / hard</el-descriptions-item>
           <el-descriptions-item label="subject"><code>科目</code> 必填，如 Python、数学、英语</el-descriptions-item>
           <el-descriptions-item label="options"><code>选项</code> 数组格式 ["A.xxx","B.xxx","C.xxx","D.xxx"]，填空题可不填</el-descriptions-item>
           <el-descriptions-item label="correct_answer"><code>正确答案</code> 必填</el-descriptions-item>
+          <el-descriptions-item label="answer_config"><code>答案配置</code> 填空题配置 blanks；简答题配置 reference_answer、rubric、total_score</el-descriptions-item>
           <el-descriptions-item label="explanation"><code>解析</code> 可选</el-descriptions-item>
         </el-descriptions>
 
@@ -435,7 +444,7 @@ const jsonQuestionCount = computed(() => {
 const manualForm = ref({
   title: '', content: '', question_type: 'single_choice',
   difficulty: 'medium', subject: '', correct_answer: '',
-  optionsRaw: '', explanation: ''
+  optionsRaw: '', typeConfigRaw: '', answerConfigRaw: '', explanation: ''
 })
 const pendingQuestions = ref([])
 const allSubjects = ref([])
@@ -682,6 +691,14 @@ async function doJsonImport() {
 }
 
 function addManualQuestion() {
+  let typeConfig = null
+  let answerConfig = null
+  if (manualForm.value.typeConfigRaw.trim()) {
+    try { typeConfig = JSON.parse(manualForm.value.typeConfigRaw) } catch { ElMessage.warning('题型配置必须是有效 JSON'); return }
+  }
+  if (manualForm.value.answerConfigRaw.trim()) {
+    try { answerConfig = JSON.parse(manualForm.value.answerConfigRaw) } catch { ElMessage.warning('答案配置必须是有效 JSON'); return }
+  }
   let opts = null
   if (manualForm.value.optionsRaw) {
     opts = manualForm.value.optionsRaw.split('\n').map(function(s) { return s.trim() }).filter(Boolean)
@@ -693,6 +710,8 @@ function addManualQuestion() {
     difficulty: manualForm.value.difficulty,
     subject: manualForm.value.subject,
     options: opts,
+    type_config: typeConfig,
+    answer_config: answerConfig,
     correct_answer: manualForm.value.correct_answer,
     explanation: manualForm.value.explanation || ''
   })
@@ -701,7 +720,7 @@ function addManualQuestion() {
   manualForm.value = {
     title: '', content: '', question_type: keepType,
     difficulty: 'medium', subject: keepSubject, correct_answer: '',
-    optionsRaw: '', explanation: ''
+    optionsRaw: '', typeConfigRaw: '', answerConfigRaw: '', explanation: ''
   }
   ElMessage.success('已添加第 ' + pendingQuestions.value.length + ' 道题')
 }

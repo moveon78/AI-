@@ -1,5 +1,5 @@
 <template>
-  <AppLayout v-if="route.meta.requiresAuth">
+  <AppLayout v-if="route.meta.requiresAuth && !route.meta.fullScreen">
     <router-view v-slot="{ Component, route: currentRoute }">
       <transition name="page-shell" mode="out-in">
         <component :is="Component" :key="currentRoute.path" />

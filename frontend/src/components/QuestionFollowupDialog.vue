@@ -1,6 +1,12 @@
 <template>
   <el-dialog v-model="visible" :title="title" width="760px" top="5vh" destroy-on-close @open="handleOpen">
     <div class="followup-shell">
+      <section v-if="questionTitle || questionContent" class="question-context" aria-label="当前题目">
+        <span>题目</span>
+        <strong>{{ questionTitle }}</strong>
+        <p>{{ questionContent }}</p>
+      </section>
+
       <div v-if="segmentOptions.length" class="segment-panel">
         <span class="panel-label">勾选还没看懂的部分</span>
         <el-checkbox-group v-model="selectedSegments" class="segment-list">
@@ -18,7 +24,7 @@
       <div class="messages" ref="messageContainer">
         <div v-for="(msg, index) in messages" :key="index" class="message-row" :class="msg.role">
           <div class="avatar">{{ msg.role === 'assistant' ? 'AI' : '我' }}</div>
-          <div class="bubble">
+          <div class="bubble" @mouseup="captureSelectedText(msg.content, index)">
             <div v-html="renderMarkdown(msg.content)"></div>
             <div v-if="msg.citations?.length" class="citation-strip">
               <strong>引用资料</strong>
@@ -33,6 +39,14 @@
           </div>
         </div>
       </div>
+      <button
+        v-if="selectionBranch"
+        class="selection-branch-button"
+        type="button"
+        :style="{ left: `${selectionBranch.x}px`, top: `${selectionBranch.y}px` }"
+        @mousedown.prevent
+        @click="createSelectedBranch"
+      >继续追问</button>
 
       <div class="composer">
         <el-input
@@ -56,6 +70,7 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
@@ -65,15 +80,21 @@ const props = defineProps({
   userId: { type: Number, required: true },
   scenario: { type: String, required: true },
   conversationKey: { type: String, required: true },
+  recordId: { type: [String, Number], default: '' },
   title: { type: String, default: '题目追问' },
   subject: { type: String, default: '' },
+  questionId: { type: [Number, String], default: null },
+  questionTitle: { type: String, default: '' },
+  questionContent: { type: String, default: '' },
   context: { type: String, default: '' },
+  rootContent: { type: String, default: '' },
   introMessage: { type: String, default: '' },
   segmentOptions: { type: Array, default: () => [] },
   placeholder: { type: String, default: '输入你想继续问的问题' }
 })
 
 const emit = defineEmits(['update:modelValue'])
+const router = useRouter()
 
 const visible = computed({
   get: () => props.modelValue,
@@ -86,6 +107,8 @@ const selectedSegments = ref([])
 const streaming = ref(false)
 const initialized = ref(false)
 const messageContainer = ref(null)
+const selectedAssistantText = ref('')
+const selectionBranch = ref(null)
 
 const canSend = computed(() => {
   return !!questionInput.value.trim() || selectedSegments.value.length > 0
@@ -215,6 +238,64 @@ async function resetConversation() {
   scrollToBottom()
 }
 
+function captureSelectedText(messageContent, index) {
+  const selection = window.getSelection?.().toString().trim()
+  selectedAssistantText.value = selection && selection.length >= 2 ? selection : messageContent
+  if (!selection || selection.length < 2 || !props.questionId) {
+    selectionBranch.value = null
+    return
+  }
+  const currentSelection = window.getSelection?.()
+  const range = currentSelection?.rangeCount ? currentSelection.getRangeAt(0) : null
+  const rect = range?.getBoundingClientRect()
+  if (!rect) return
+  selectionBranch.value = {
+    text: selection,
+    index,
+    x: Math.min(window.innerWidth - 104, Math.max(12, rect.right - 88)),
+    y: Math.max(12, rect.bottom + 8)
+  }
+}
+
+async function createBranch(message, index, sourceOverride = '') {
+  if (!props.questionId || streaming.value) return
+  const selected = window.getSelection?.().toString().trim()
+  const sourceContent = (sourceOverride || (selected && selected.length >= 2 ? selected : selectedAssistantText.value || message.content || '')).trim()
+  if (!sourceContent) {
+    ElMessage.warning('请先选择需要深入理解的内容')
+    return
+  }
+  try {
+    const result = await api.createKnowledgeCard({
+      user_id: props.userId,
+      question_id: Number(props.questionId),
+      source_content: sourceContent,
+      source_message_id: index + 1,
+      root_content: props.rootContent || props.context
+    })
+    ElMessage.success('已创建新的知识探索分支')
+    visible.value = false
+    router.push({
+      path: `/knowledge-exploration/${props.questionId}`,
+      query: {
+        card: result.card.id,
+        record_id: props.recordId ? String(props.recordId) : undefined,
+        return_to: props.recordId ? 'practice' : undefined
+      }
+    })
+  } catch (error) {
+    const detail = error?.response?.data?.detail || '创建分支失败，请稍后再试'
+    ElMessage.warning(detail)
+  }
+}
+
+function createSelectedBranch() {
+  const payload = selectionBranch.value
+  selectionBranch.value = null
+  if (!payload) return
+  createBranch(messages.value[payload.index], payload.index, payload.text)
+}
+
 function renderMarkdown(content) {
   return marked.parse(content || '')
 }
@@ -232,6 +313,40 @@ function scrollToBottom() {
 .followup-shell {
   display: grid;
   gap: 14px;
+}
+
+.question-context {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 9px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: #fafafa;
+  line-height: 1.55;
+}
+
+.question-context span {
+  grid-row: 1 / span 2;
+  color: var(--color-muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.question-context strong {
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.question-context p {
+  grid-column: 2;
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 13px;
+  white-space: pre-wrap;
 }
 
 .segment-panel {
@@ -342,6 +457,29 @@ function scrollToBottom() {
   color: #0f766e;
   font-size: 12px;
 }
+
+.branch-action {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.35);
+}
+
+.selection-branch-button {
+  position: fixed;
+  z-index: 3000;
+  border: 0;
+  border-radius: 999px;
+  padding: 8px 13px;
+  color: #fff;
+  background: #4d78bd;
+  box-shadow: 0 8px 20px rgba(55, 87, 139, 0.25);
+  font: 600 12px/1 inherit;
+  cursor: pointer;
+}
+
+.selection-branch-button:hover { background: #3d67a9; }
 
 .composer {
   display: grid;

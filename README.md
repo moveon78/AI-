@@ -1,6 +1,6 @@
 # 智能刷题学习平台
 
-一个基于Vue 3和Python FastAPI的智能学习平台，集成月之暗面(Moonshot AI)大模型，提供AI驱动的答案解析和个性化学习推荐。
+一个基于Vue 3和Python FastAPI的智能学习平台，统一接入科大讯飞 Spark X2 与 ChatDoc，提供AI驱动的答案解析和个性化学习推荐。
 
 详细功能说明见：`项目功能详解.md`
 
@@ -20,7 +20,7 @@
 ### 技术特点
 - 前端：Vue 3 + Element Plus + Vue Router
 - 后端：Python FastAPI + SQLAlchemy + SQLite
-- AI集成：月之暗面(Moonshot AI) API
+- AI集成：科大讯飞 Spark X2 API 与 ChatDoc 文档知识库
 - 响应式设计，支持多设备访问
 
 ## 快速开始
@@ -131,7 +131,7 @@ smart-learning-platform/
 
 ## AI集成
 
-本项目集成了月之暗面(Moonshot AI)的API，提供：
+本项目统一集成科大讯飞 Spark X2 与 ChatDoc，提供：
 - 答题后的智能分析和讲解
 - 基于学习数据的个性化推荐
 - 题目的详细解析

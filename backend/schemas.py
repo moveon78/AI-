@@ -1,5 +1,5 @@
 from pydantic import BaseModel, EmailStr
-from typing import Optional, List
+from typing import Any, Dict, Optional, List
 from datetime import datetime
 
 class UserCreate(BaseModel):
@@ -28,6 +28,8 @@ class QuestionCreate(BaseModel):
     subject: str
     category: Optional[str] = None
     options: Optional[str] = None
+    type_config: Optional[str] = None
+    answer_config: Optional[str] = None
     correct_answer: str
     explanation: str
 
@@ -42,6 +44,8 @@ class QuestionResponse(BaseModel):
     ai_generated: bool = False
     source_topic: Optional[str] = None
     options: Optional[str] = None
+    type_config: Optional[str] = None
+    answer_config: Optional[str] = None
     created_at: datetime
 
     class Config:
@@ -53,19 +57,41 @@ class QuestionWithAnswer(QuestionResponse):
 
 class PracticeSubmit(BaseModel):
     question_id: int
-    user_answer: str
-    time_spent: int
+    user_answer: str = ""  # legacy single-choice clients
+    answer_data: Optional[Dict[str, Any]] = None
+    time_spent: int = 0
 
 class PracticeResponse(BaseModel):
     id: int
     question_id: int
     user_answer: str
-    is_correct: bool
+    is_correct: Optional[bool] = None
+    answer_data: Optional[Dict[str, Any]] = None
+    score: Optional[float] = None
+    grading_detail: Optional[Dict[str, Any]] = None
+    ai_feedback: Optional[str] = None
     ai_analysis: Optional[str] = None
     created_at: datetime
 
     class Config:
         orm_mode = True
+
+
+class ReviewTaskCreate(BaseModel):
+    user_id: int
+    source_type: str
+    source_id: str
+
+
+class ReviewAnswerCheck(BaseModel):
+    user_id: int
+    user_answer: str = ""
+    answer_data: Optional[Dict[str, Any]] = None
+
+
+class ReviewSubmit(ReviewAnswerCheck):
+    rating: str
+    time_spent: int = 0
 
 class LearningProgressResponse(BaseModel):
     id: int

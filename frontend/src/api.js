@@ -158,13 +158,20 @@ export default {
   getQuestions: (params) => api.get('/questions', { params }),
   getQuestion: (id) => api.get(`/questions/${id}`),
   getQuestionFull: (id) => api.get(`/questions/${id}/full`),
-  generateAIQuestions: (data) => api.post('/questions/generate', data, withSilentError()),
+  // 批量生成需要等待模型完整输出；覆盖默认 60 秒，和后端的专项超时保持一致。
+  generateAIQuestions: (data) => api.post('/questions/generate', data, withSilentError({ timeout: 180000 })),
   getSubjects: () => api.get('/subjects'),
   getQuestionCategories: () => api.get('/question-categories'),
 
   submitPractice: (data, userId) => api.post('/practice/submit', data, { params: { user_id: userId } }),
+  getPracticeRecord: (recordId, userId) => api.get(`/practice/records/${recordId}`, { params: { user_id: userId } }),
   getPracticeHistory: (userId, params) => api.get(`/practice/history/${userId}`, { params }),
   getPracticeStatistics: (userId) => api.get(`/practice/statistics/${userId}`),
+  getReviewTasks: (userId, scope = 'today') => api.get(`/reviews/${userId}`, { params: { scope } }),
+  createReviewTask: (data) => api.post('/reviews', data),
+  getReviewTask: (taskId, userId) => api.get(`/reviews/task/${taskId}`, { params: { user_id: userId } }),
+  checkReviewAnswer: (taskId, data) => api.post(`/reviews/${taskId}/check`, data),
+  submitReview: (taskId, data) => api.post(`/reviews/${taskId}/submit`, data),
 
   getLearningProgress: (userId) => api.get(`/progress/${userId}`),
   getRecommendations: (userId, subject) => api.post(`/recommendations/${userId}`, null, { params: { subject } }),
@@ -222,6 +229,45 @@ export default {
           if (data === '[DONE]') return
           try { yield JSON.parse(data) } catch {}
         }
+      }
+    }
+  },
+
+  getKnowledgeTree: (questionId, userId) => api.get(`/knowledge-trees/questions/${questionId}`, { params: { user_id: userId } }),
+  createKnowledgeCard: (data) => api.post('/knowledge-trees/cards', data, withSilentError()),
+  getKnowledgeCard: (cardId, userId) => api.get(`/knowledge-cards/${cardId}`, { params: { user_id: userId } }),
+  getKnowledgeCardMessages: (cardId, userId) => api.get(`/knowledge-cards/${cardId}/messages`, { params: { user_id: userId } }),
+  updateKnowledgeCard: (cardId, data, userId) => api.patch(`/knowledge-cards/${cardId}`, data, { params: { user_id: userId } }),
+  refreshKnowledgeCardSummary: (cardId, userId) => api.post(`/knowledge-cards/${cardId}/summary`, null, { params: { user_id: userId } }),
+  updateKnowledgeTreeLastViewed: (questionId, cardId, userId) => api.post(
+    `/knowledge-trees/questions/${questionId}/last-viewed`, { card_id: cardId }, { params: { user_id: userId } }
+  ),
+  deleteKnowledgeCard: (cardId, userId) => api.delete(`/knowledge-cards/${cardId}`, withSilentError({ params: { user_id: userId } })),
+  knowledgeCardStream: async function* (cardId, data, userId) {
+    const response = await fetch(`/api/knowledge-cards/${cardId}/messages?user_id=${encodeURIComponent(userId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    })
+    if (!response.ok || !response.body) {
+      let detail = '追问失败，请稍后重试'
+      try { detail = (await response.json())?.detail || detail } catch {}
+      throw new Error(detail)
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue
+        const payload = line.slice(6)
+        if (payload === '[DONE]') return
+        try { yield JSON.parse(payload) } catch {}
       }
     }
   },

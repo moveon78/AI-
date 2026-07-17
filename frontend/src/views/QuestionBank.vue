@@ -94,6 +94,15 @@
           <el-option label="困难" value="hard" />
         </el-select>
 
+        <el-select v-model="filters.question_type" placeholder="选择题型" clearable @change="onFilterChange">
+          <el-option label="全部" value="" />
+          <el-option label="单选题" value="single_choice" />
+          <el-option label="多选题" value="multiple_choice" />
+          <el-option label="判断题" value="true_false" />
+          <el-option label="填空题" value="fill_blank" />
+          <el-option label="简答题" value="short_answer" />
+        </el-select>
+
         <el-select v-model="filters.category" placeholder="选择专业方向" clearable @change="onFilterChange">
           <el-option
             v-for="item in specializationOptions"
@@ -107,7 +116,7 @@
           <el-icon><Search /></el-icon>
           搜索
         </el-button>
-        <el-button type="success" @click="generatorVisible = true">
+        <el-button type="success" class="generator-trigger" @click="generatorVisible = true">
           <el-icon><MagicStick /></el-icon>
           AI 生成
         </el-button>
@@ -197,7 +206,7 @@
 
         <div class="answer-panel">
           <div>
-            <span>正确答案</span>
+            <span>{{ isCurrentQuestionSubjective ? '参考要点' : '正确答案' }}</span>
             <strong>{{ currentQuestion.correct_answer }}</strong>
           </div>
           <div>
@@ -205,6 +214,8 @@
             <p>{{ currentQuestion.explanation || '暂无解析' }}</p>
           </div>
         </div>
+
+        <el-button plain class="full-button" @click="addToReview('knowledge_detail')">加入复盘</el-button>
 
         <el-button type="primary" class="full-button" @click="getAIExplanation" :loading="aiLoading">
           <el-icon><MagicStick /></el-icon>
@@ -218,6 +229,7 @@
           <el-button type="warning" plain class="full-button" @click="followupVisible = true">
             还有没看懂的地方？继续追问
           </el-button>
+          <el-button plain class="full-button" @click="openKnowledgeExploration">查看知识探索树</el-button>
         </div>
       </div>
     </el-dialog>
@@ -244,15 +256,16 @@
             <el-select v-model="generatorForm.question_type">
               <el-option label="单选题" value="single_choice" />
               <el-option label="多选题" value="multiple_choice" />
+              <el-option label="判断题" value="true_false" />
               <el-option label="填空题" value="fill_blank" />
-              <el-option label="问答题" value="essay" />
+              <el-option label="简答题" value="short_answer" />
             </el-select>
           </el-form-item>
           <el-form-item label="生成数量">
             <el-input-number v-model="generatorForm.count" :min="1" :max="10" />
           </el-form-item>
         </div>
-        <el-button type="primary" class="full-button" :loading="generatorLoading" @click="generateAIQuestions">
+        <el-button type="primary" class="full-button generator-submit" :loading="generatorLoading" @click="generateAIQuestions">
           开始生成并保存到题库
         </el-button>
       </el-form>
@@ -265,7 +278,11 @@
       :conversation-key="String(currentQuestion?.id || '')"
       :title="`${currentQuestion?.title || '题目'} · 详细讲解追问`"
       :subject="currentQuestion?.subject || ''"
+      :question-id="currentQuestion?.id"
+      :question-title="currentQuestion?.title || ''"
+      :question-content="currentQuestion?.content || ''"
       :context="followupContext"
+      :root-content="aiExplanation || currentQuestion?.explanation || ''"
       :intro-message="followupIntro"
       :segment-options="explanationSegments"
       placeholder="你也可以直接补充自己的问题，比如：能否换一种更简单的讲法？"
@@ -298,7 +315,8 @@ const pageSize = ref(20)
 const filters = ref({
   subject: '',
   difficulty: '',
-  category: ''
+  category: '',
+  question_type: ''
 })
 const totalQuestions = computed(() => categories.value.reduce((sum, item) => sum + (item.total || 0), 0))
 const selectedCategoryMeta = computed(() => {
@@ -334,6 +352,10 @@ const generatorForm = ref({
 })
 
 const explanationSegments = computed(() => splitExplanationSegments(aiExplanation.value))
+const isCurrentQuestionSubjective = computed(() => {
+  const type = currentQuestion.value?.question_type
+  return type === 'short_answer' || type === 'essay'
+})
 const followupIntro = computed(() => {
   if (!currentQuestion.value) return ''
   return `你可以继续围绕这道题追问我。\n\n- 勾选你在详细讲解里没看懂的部分\n- 或者直接输入你还想问的问题\n- 这道题的追问记录会单独保存，之后还能继续回来追问`
@@ -343,7 +365,7 @@ const followupContext = computed(() => {
   return [
     `题目：${currentQuestion.value.title}`,
     `题干：${currentQuestion.value.content}`,
-    `正确答案：${currentQuestion.value.correct_answer || ''}`,
+    `${isCurrentQuestionSubjective.value ? '参考要点' : '正确答案'}：${currentQuestion.value.correct_answer || ''}`,
     `标准解析：${currentQuestion.value.explanation || ''}`,
     `AI详细讲解：${aiExplanation.value || ''}`
   ].filter(Boolean).join('\n')
@@ -414,6 +436,7 @@ const loadQuestions = async () => {
     if (filters.value.subject) params.subject = filters.value.subject
     if (filters.value.difficulty) params.difficulty = filters.value.difficulty
     if (filters.value.category) params.category = filters.value.category
+    if (filters.value.question_type) params.question_type = filters.value.question_type
 
     const data = await api.getQuestions(params)
     questions.value = Array.isArray(data) ? data : (data.questions || data.items || [])
@@ -465,8 +488,10 @@ const getQuestionTypeText = (type) => {
   const texts = {
     single_choice: '单选题',
     multiple_choice: '多选题',
+    true_false: '判断题',
     fill_blank: '填空题',
-    essay: '问答题'
+    short_answer: '简答题',
+    essay: '简答题'
   }
   return texts[type] || type
 }
@@ -505,6 +530,18 @@ const getAIExplanation = async () => {
   } finally {
     aiLoading.value = false
   }
+}
+
+const openKnowledgeExploration = () => {
+  if (currentQuestion.value?.id) router.push(`/knowledge-exploration/${currentQuestion.value.id}`)
+}
+
+const addToReview = async (sourceType = 'question') => {
+  if (!currentQuestion.value?.id || !user.value.id) return
+  try {
+    await api.createReviewTask({ user_id: user.value.id, source_type, source_id: String(currentQuestion.value.id) })
+    ElMessage.success('已加入复盘')
+  } catch {}
 }
 
 async function generateAIQuestions() {
@@ -743,6 +780,21 @@ function splitExplanationSegments(text) {
 
 .full-button {
   width: 100%;
+}
+
+.generator-trigger,
+.generator-submit {
+  color: #fff;
+  border-color: #526f9c;
+  background: linear-gradient(145deg, #7896c1, #526f9c);
+  box-shadow: 0 10px 20px rgba(82, 111, 156, 0.22);
+}
+
+.generator-trigger:hover,
+.generator-submit:hover {
+  color: #fff;
+  border-color: #415f8b;
+  background: linear-gradient(145deg, #6e8db9, #415f8b);
 }
 
 .followup-entry {

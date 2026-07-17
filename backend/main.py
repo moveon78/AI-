@@ -1,7 +1,8 @@
-from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, Form
+from fastapi import FastAPI, Depends, HTTPException, Request, status, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
+from sqlalchemy import case, text
 from passlib.context import CryptContext
 from datetime import datetime, timedelta
 from typing import List, Optional
@@ -13,20 +14,23 @@ import re
 import uuid
 
 from database import (
-    get_db, init_db, SessionLocal, User, Question, PracticeRecord, LearningProgress,
+    get_db, init_db, SessionLocal, User, Question, PracticeRecord, LearningProgress, ReviewTask, ReviewHistory,
     StudentProfile, LearningPath, GeneratedResource, ImportRecord,
-    CourseMaterial, KnowledgeChunk, AgentWorkflowLog, LearningEvaluation, ChatConversation
+    CourseMaterial, KnowledgeChunk, AgentWorkflowLog, LearningEvaluation, ChatConversation,
+    KnowledgeTree, KnowledgeCard, KnowledgeCardMessage
 )
 from question_bank_seed import ensure_extended_question_bank, backfill_question_categories, infer_question_category
 from schemas import (
     UserCreate, UserLogin, UserResponse,
     QuestionCreate, QuestionResponse, QuestionWithAnswer,
-    PracticeSubmit, PracticeResponse,
+    PracticeSubmit, PracticeResponse, ReviewTaskCreate, ReviewAnswerCheck, ReviewSubmit,
     LearningProgressResponse
 )
 from agents.orchestrator import orchestrator
 from agents.safety_agent import SafetyAgent
-from agents.base import ai_client
+from agents.base import XFYunServiceError, ai_client
+from review_scheduler import ReviewScheduler
+from question_grading import answer_display, canonical_answer_data, grade_question, normalize_question_type as normalize_question_type_value
 
 app = FastAPI(title="智能刷题学习平台 - 多智能体版")
 
@@ -40,6 +44,18 @@ app.add_middleware(
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 safety_checker = SafetyAgent()
+review_scheduler = ReviewScheduler()
+
+
+@app.exception_handler(XFYunServiceError)
+async def handle_xfyun_service_error(_: Request, exc: XFYunServiceError):
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+
+@app.get("/api/integrations/xfyun/status")
+def get_xfyun_integration_status():
+    """Report configuration state only; credentials are never exposed."""
+    return ai_client.status()
 
 FALLBACK_RECOMMENDATION_LIBRARY = {
     "Python": {
@@ -260,6 +276,35 @@ def build_rag_context(chunks: list) -> str:
     return "\n\n".join(parts)
 
 
+async def get_chatdoc_ready_file_ids(db: Session, user_id: int | None,
+                                     subject: str | None = None) -> list[str]:
+    """Return only ChatDoc documents that have finished vectorization."""
+    if not user_id or not ai_client.chatdoc_configured:
+        return []
+    query = db.query(CourseMaterial).filter(
+        CourseMaterial.user_id == user_id,
+        CourseMaterial.chatdoc_file_id.isnot(None)
+    )
+    if subject:
+        query = query.filter(CourseMaterial.subject == subject)
+    materials = query.order_by(CourseMaterial.updated_at.desc()).limit(12).all()
+    ready_ids = []
+    changed = False
+    for material in materials:
+        try:
+            remote_status = await ai_client.get_document_status(material.chatdoc_file_id)
+        except XFYunServiceError:
+            continue
+        if material.chatdoc_status != remote_status:
+            material.chatdoc_status = remote_status
+            changed = True
+        if remote_status.lower() == "vectored":
+            ready_ids.append(material.chatdoc_file_id)
+    if changed:
+        db.commit()
+    return ready_ids
+
+
 def add_workflow_log(db: Session, workflow_id: str, user_id: int | None,
                      scenario: str, step_name: str, agent_name: str,
                      input_summary: str = "", output_summary: str = "",
@@ -474,24 +519,7 @@ def normalize_learning_path_payload(path: dict | None) -> dict:
 
 
 def normalize_question_type(value: str | None, fallback: str = "single_choice") -> str:
-    text = str(value or fallback or "single_choice").strip().lower()
-    aliases = {
-        "单选题": "single_choice",
-        "单选": "single_choice",
-        "single": "single_choice",
-        "choice": "single_choice",
-        "multiple": "multiple_choice",
-        "多选题": "multiple_choice",
-        "多选": "multiple_choice",
-        "fill": "fill_blank",
-        "填空": "fill_blank",
-        "填空题": "fill_blank",
-        "essay": "essay",
-        "问答": "essay",
-        "问答题": "essay",
-        "简答题": "essay",
-    }
-    return aliases.get(text, text if text in {"single_choice", "multiple_choice", "fill_blank", "essay"} else fallback)
+    return normalize_question_type_value(value, fallback)
 
 
 def normalize_difficulty(value: str | None, fallback: str = "medium") -> str:
@@ -537,8 +565,9 @@ def build_fallback_question_item(subject: str, topic: str, difficulty: str, ques
     title_prefix = {
         "single_choice": "概念理解",
         "multiple_choice": "综合判断",
+        "true_false": "正误判断",
         "fill_blank": "关键填空",
-        "essay": "思路表达",
+        "short_answer": "思路表达",
     }.get(normalized_type, "专项练习")
     focus_map = {
         "Python": "语法规则、运行机制与典型代码场景",
@@ -594,17 +623,39 @@ def build_fallback_question_item(subject: str, topic: str, difficulty: str, ques
             "category": category,
             "options": None,
             "correct_answer": "定义",
+            "answer_config": {"blanks": [{"answers": ["定义"]}]},
             "explanation": f"无论是 {core_topic} 还是其它知识点，先抓住定义，再看条件和例题，学习路径会更清晰。"
+        }
+    if normalized_type == "true_false":
+        return {
+            "title": f"{subject}·{core_topic}·{title_prefix}{index + 1}",
+            "content": f"判断：学习“{core_topic}”时，只记结论而不理解适用条件也能稳定解决变式题。",
+            "question_type": "true_false",
+            "difficulty": normalized_difficulty,
+            "subject": subject,
+            "category": category,
+            "options": None,
+            "correct_answer": "false",
+            "explanation": f"错误。学习 {core_topic} 时必须同时理解概念、适用条件和典型例题，才能处理变式题。"
         }
     return {
         "title": f"{subject}·{core_topic}·{title_prefix}{index + 1}",
         "content": f"请围绕 {subject} 中“{core_topic}”说明：它的核心概念是什么？应如何判断适用场景？学习时最容易犯的错误有哪些？",
-        "question_type": "essay",
+        "question_type": "short_answer",
         "difficulty": normalized_difficulty,
         "subject": subject,
         "category": category,
         "options": None,
         "correct_answer": f"示例要点：先说明 {core_topic} 的核心定义，再概括其适用条件，最后结合一个典型易错点说明如何避免误用。",
+        "answer_config": {
+            "reference_answer": f"说明 {core_topic} 的核心定义、适用条件和一个典型易错点。",
+            "rubric": [
+                {"point": "核心定义", "score": 2},
+                {"point": "适用条件", "score": 2},
+                {"point": "易错点", "score": 1},
+            ],
+            "total_score": 5,
+        },
         "explanation": f"这类问答题重点不在唯一措辞，而在是否能把 {core_topic} 的定义、条件、例题和易错点讲清楚。"
     }
 
@@ -627,6 +678,8 @@ def merge_generated_question_item(item, subject: str, topic: str, difficulty: st
         or fallback["category"]
     )[:120]
     merged["explanation"] = str(item.get("explanation") or fallback["explanation"]).strip()
+    merged["type_config"] = item.get("type_config") if isinstance(item.get("type_config"), dict) else fallback.get("type_config")
+    merged["answer_config"] = item.get("answer_config") if isinstance(item.get("answer_config"), dict) else fallback.get("answer_config")
 
     if merged_type in {"single_choice", "multiple_choice"}:
         normalized_options = normalize_choice_options(item.get("options"))
@@ -635,6 +688,8 @@ def merge_generated_question_item(item, subject: str, topic: str, difficulty: st
     else:
         merged["options"] = None
         merged["correct_answer"] = str(item.get("correct_answer") or fallback["correct_answer"]).strip()
+        if merged_type == "fill_blank" and not merged.get("answer_config"):
+            merged["answer_config"] = {"blanks": [{"answers": [merged["correct_answer"]]}]}
 
     if not merged["content"]:
         merged["content"] = fallback["content"]
@@ -686,6 +741,130 @@ def get_or_create_conversation(db: Session, user_id: int, scenario: str,
     db.add(conversation)
     db.flush()
     return conversation
+
+
+# --- 题目知识探索树 ---
+
+MAX_KNOWLEDGE_CARD_CHILDREN = 5
+
+
+def _knowledge_metadata(text_value: str, title_hint: str = "") -> dict:
+    clean = re.sub(r"\s+", " ", str(text_value or "")).strip()
+    keywords = extract_keywords(clean, 3)
+    title = (title_hint or "").strip()
+    if not title:
+        first_sentence = re.split(r"[。！？.!?]\s*", clean)[0].strip()
+        title = first_sentence[:22] if first_sentence else "知识探索"
+    return {
+        "title": title[:48] or "知识探索",
+        "keywords": keywords[:3],
+        "summary": clean[:180] or "围绕当前知识点继续深入探索。"
+    }
+
+
+def _serialize_knowledge_card(card: KnowledgeCard, latest_message: KnowledgeCardMessage | None = None) -> dict:
+    return {
+        "id": card.id,
+        "tree_id": card.tree_id,
+        "question_id": card.question_id,
+        "parent_id": card.parent_id,
+        "title": card.title or "知识探索",
+        "summary": card.summary or "",
+        "keywords": card.keywords or [],
+        "source_content": card.source_content or "",
+        "source_message_id": card.source_message_id,
+        "depth": card.depth or 0,
+        "child_count": card.child_count or 0,
+        "sort_order": card.sort_order or 0,
+        "status": card.status or "active",
+        "created_at": str(card.created_at),
+        "updated_at": str(card.updated_at),
+        "has_unanswered_question": bool(latest_message and latest_message.role == "user"),
+    }
+
+
+def _get_user_tree(db: Session, user_id: int, question_id: int) -> KnowledgeTree | None:
+    return db.query(KnowledgeTree).filter(
+        KnowledgeTree.user_id == user_id,
+        KnowledgeTree.question_id == question_id
+    ).first()
+
+
+def _get_user_card(db: Session, card_id: int, user_id: int) -> KnowledgeCard:
+    card = db.query(KnowledgeCard).filter(
+        KnowledgeCard.id == card_id,
+        KnowledgeCard.user_id == user_id,
+        KnowledgeCard.deleted_at.is_(None)
+    ).first()
+    if not card:
+        raise HTTPException(status_code=404, detail="知识卡片不存在或无权访问")
+    return card
+
+
+def _next_card_sequence(db: Session, card_id: int) -> int:
+    last = db.query(KnowledgeCardMessage).filter(
+        KnowledgeCardMessage.card_id == card_id
+    ).order_by(KnowledgeCardMessage.sequence.desc()).first()
+    return (last.sequence if last else 0) + 1
+
+
+def _card_descendants(db: Session, root_id: int, user_id: int) -> list[KnowledgeCard]:
+    pending = [root_id]
+    result = []
+    while pending:
+        current_id = pending.pop()
+        children = db.query(KnowledgeCard).filter(
+            KnowledgeCard.parent_id == current_id,
+            KnowledgeCard.user_id == user_id,
+            KnowledgeCard.deleted_at.is_(None)
+        ).all()
+        result.extend(children)
+        pending.extend(child.id for child in children)
+    return result
+
+
+def _build_card_context(db: Session, card: KnowledgeCard) -> str:
+    question = db.query(Question).filter(Question.id == card.question_id).first()
+    root = db.query(KnowledgeCard).filter(KnowledgeCard.id == card.tree.root_node_id).first()
+    parent_summary = card.parent.summary if card.parent else ""
+    recent = db.query(KnowledgeCardMessage).filter(
+        KnowledgeCardMessage.card_id == card.id
+    ).order_by(KnowledgeCardMessage.sequence.desc()).limit(6).all()
+    recent.reverse()
+    history = "\n".join(
+        f"{'学习者' if item.role == 'user' else 'AI'}：{(item.content or '')[:800]}"
+        for item in recent
+    )
+    return "\n\n".join(part for part in [
+        f"原题：{question.title if question else ''}\n题干：{question.content if question else ''}\n标准答案：{question.correct_answer if question else ''}\n标准解析：{question.explanation if question else ''}",
+        f"原始 AI 详解：{(root.source_content if root else '')[:1400]}",
+        f"父卡片摘要：{parent_summary[:500]}",
+        f"当前卡片来源：{(card.source_content or '')[:1200]}",
+        f"当前卡片摘要：{(card.summary or '')[:500]}\n关键词：{'、'.join(card.keywords or [])}",
+        f"当前分支最近对话：\n{history}"
+    ] if part)
+
+
+def _tree_payload(db: Session, tree: KnowledgeTree) -> dict:
+    cards = db.query(KnowledgeCard).filter(
+        KnowledgeCard.tree_id == tree.id,
+        KnowledgeCard.deleted_at.is_(None)
+    ).order_by(KnowledgeCard.depth, KnowledgeCard.sort_order, KnowledgeCard.id).all()
+    latest_by_card = {}
+    if cards:
+        for message in db.query(KnowledgeCardMessage).filter(
+            KnowledgeCardMessage.card_id.in_([card.id for card in cards])
+        ).order_by(KnowledgeCardMessage.card_id, KnowledgeCardMessage.sequence.desc()).all():
+            latest_by_card.setdefault(message.card_id, message)
+    return {
+        "id": tree.id,
+        "question_id": tree.question_id,
+        "root_node_id": tree.root_node_id,
+        "last_viewed_card_id": tree.last_viewed_card_id,
+        "created_at": str(tree.created_at),
+        "updated_at": str(tree.updated_at),
+        "cards": [_serialize_knowledge_card(card, latest_by_card.get(card.id)) for card in cards]
+    }
 
 @app.on_event("startup")
 async def startup_event():
@@ -1183,6 +1362,8 @@ def get_user(user_id: int, db: Session = Depends(get_db)):
 @app.get("/api/questions", response_model=List[QuestionResponse])
 def get_questions(subject: Optional[str] = None, difficulty: Optional[str] = None,
                   category: Optional[str] = None,
+                  question_type: Optional[str] = None,
+                  user_id: Optional[int] = None,
                   skip: int = 0, limit: int = 20, db: Session = Depends(get_db)):
     query = db.query(Question)
     if subject:
@@ -1191,6 +1372,19 @@ def get_questions(subject: Optional[str] = None, difficulty: Optional[str] = Non
         query = query.filter(Question.difficulty == difficulty)
     if category:
         query = query.filter(Question.category == category)
+    if question_type:
+        query = query.filter(Question.question_type == normalize_question_type(question_type))
+    if user_id:
+        practiced_question_ids = db.query(PracticeRecord.question_id).filter(
+            PracticeRecord.user_id == user_id
+        )
+        # 未练习题排在前面；每个分组内优先展示较新的题目，避免固定从同几道开始。
+        query = query.order_by(
+            case((Question.id.in_(practiced_question_ids), 1), else_=0),
+            Question.id.desc()
+        )
+    else:
+        query = query.order_by(Question.id.desc())
     return query.offset(skip).limit(limit).all()
 
 @app.get("/api/questions/{question_id}", response_model=QuestionResponse)
@@ -1227,13 +1421,14 @@ def get_question_categories(db: Session = Depends(get_db)):
             "single_choice": 0,
             "fill_blank": 0,
             "multiple_choice": 0,
-            "essay": 0,
+            "true_false": 0,
+            "short_answer": 0,
             "specializations": {},
         })
         subject_stats["total"] += 1
         if question.difficulty in ("easy", "medium", "hard"):
             subject_stats[question.difficulty] += 1
-        if question.question_type in ("single_choice", "fill_blank", "multiple_choice", "essay"):
+        if question.question_type in ("single_choice", "fill_blank", "multiple_choice", "true_false", "short_answer"):
             subject_stats[question.question_type] += 1
         specialization_name = question.category or infer_question_category(question.subject, question.title, question.content)
         specialization_stats = subject_stats["specializations"].setdefault(specialization_name, {
@@ -1273,28 +1468,42 @@ async def generate_ai_questions(body: dict, db: Session = Depends(get_db)):
 请严格输出 JSON 数组，每个元素都包含以下字段：
 - title
 - content
-- question_type（single_choice / multiple_choice / fill_blank / essay）
+- question_type（single_choice / multiple_choice / true_false / fill_blank / short_answer）
 - difficulty（easy / medium / hard）
 - subject
 - category
 - options（选择题必须提供字符串数组，非选择题可为 null）
 - correct_answer
+- type_config（可选 JSON 对象）
+- answer_config（填空题提供 blanks；简答题提供 reference_answer、rubric、total_score）
 - explanation
 
 要求：
 1. 题目要清晰、可直接用于练习
-2. 解析要能帮助学生理解
+2. 输出保持紧凑：题干不超过 100 字、每题解析不超过 120 字、简答题最多 3 个评分点
 3. 如果是 single_choice，options 必须为 4 个选项，答案用 A/B/C/D
 4. 如果是 multiple_choice，答案用如 AC / BD
-5. category 尽量贴近主题
-6. 不要输出 JSON 以外的说明文字"""
+5. 如果是 true_false，correct_answer 用 true 或 false
+6. fill_blank 的 answer_config 必须包含 blanks 数组；每一项包含 answers 字符串数组
+7. short_answer 的 answer_config 必须包含评分点 rubric（每项含 point 和 score）以及 total_score
+8. category 尽量贴近主题
+9. 不要输出 JSON 以外的说明文字"""
 
-    result = await ai_client.chat(
-        system_prompt="你是一位专业的出题老师，擅长为大学课程和相关知识点生成高质量练习题。",
-        user_message=prompt,
-        temperature=0.5
-    )
-    parsed = extract_json_payload(result)
+    generated_with_fallback = False
+    try:
+        result = await ai_client.chat(
+            system_prompt="你是一位专业的出题老师，擅长为大学课程和相关知识点生成高质量练习题。",
+            user_message=prompt,
+            temperature=0.5,
+            # 批量题目需要比普通问答更长的响应时间，避免前端先超时而误报失败。
+            timeout=180.0,
+        )
+        parsed = extract_json_payload(result)
+    except XFYunServiceError:
+        # 模型服务偶发超时或临时繁忙时，仍保留本次学习任务，避免用户白等后只能看到“生成失败”。
+        # 下次点击会继续优先调用讯飞；这里仅使用现有的题型模板补足题目。
+        parsed = []
+        generated_with_fallback = True
     parsed_items = parsed if isinstance(parsed, list) else []
     merged_items = []
     for index in range(count):
@@ -1315,6 +1524,8 @@ async def generate_ai_questions(body: dict, db: Session = Depends(get_db)):
             ai_generated=True,
             source_topic=topic[:120],
             options=json.dumps(options, ensure_ascii=False) if isinstance(options, list) else None,
+            type_config=json.dumps(item.get("type_config"), ensure_ascii=False) if isinstance(item.get("type_config"), dict) else None,
+            answer_config=json.dumps(item.get("answer_config"), ensure_ascii=False) if isinstance(item.get("answer_config"), dict) else None,
             correct_answer=str(item.get("correct_answer") or "").strip(),
             explanation=str(item.get("explanation") or "").strip()
         )
@@ -1330,8 +1541,12 @@ async def generate_ai_questions(body: dict, db: Session = Depends(get_db)):
     for question in created_questions:
         db.refresh(question)
 
+    message = f"已生成 {len(created_questions)} 道 AI 习题"
+    if generated_with_fallback:
+        message += "（讯飞响应超时，已用练习模板补齐）"
+
     return {
-        "message": f"已生成 {len(created_questions)} 道 AI 习题",
+        "message": message,
         "questions": [{
             "id": question.id,
             "title": question.title,
@@ -1347,18 +1562,224 @@ async def generate_ai_questions(body: dict, db: Session = Depends(get_db)):
 
 # ========== 练习相关API ==========
 
+def _review_source_payload(db: Session, user_id: int, source_type: str, source_id: str) -> dict:
+    source_type = (source_type or "").strip().lower()
+    try:
+        numeric_id = int(source_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="复盘内容标识无效")
+
+    if source_type in {"question", "knowledge_detail"}:
+        question = db.query(Question).filter(Question.id == numeric_id).first()
+        if not question:
+            raise HTTPException(status_code=404, detail="题目不存在")
+        return {
+            "question_id": question.id,
+            "title": question.title if source_type == "question" else f"知识详解：{question.title}",
+            "subject": question.subject,
+            "source_content": question.content if source_type == "question" else (question.explanation or question.content),
+            "correct_answer": question.correct_answer,
+            "explanation": question.explanation or "",
+            "options": question.options,
+            "question_type": normalize_question_type(question.question_type),
+            "type_config": question.type_config,
+            "answer_config": question.answer_config,
+        }
+
+    if source_type == "knowledge_card":
+        card = db.query(KnowledgeCard).filter(
+            KnowledgeCard.id == numeric_id,
+            KnowledgeCard.user_id == user_id,
+            KnowledgeCard.deleted_at.is_(None)
+        ).first()
+        if not card:
+            raise HTTPException(status_code=404, detail="知识卡片不存在或无权访问")
+        return {
+            "question_id": card.question_id,
+            "title": card.title or "知识探索卡片",
+            "subject": card.question.subject if card.question else "",
+            "source_content": card.source_content or card.summary or "请回忆这个知识点的核心内容。",
+            "correct_answer": None,
+            "explanation": card.summary or "",
+            "options": None,
+            "question_type": "short_answer",
+            "type_config": None,
+            "answer_config": None,
+        }
+
+    raise HTTPException(status_code=400, detail="暂不支持该复盘内容类型")
+
+
+def _serialize_review_task(task: ReviewTask, include_solution: bool = False) -> dict:
+    now = datetime.utcnow()
+    payload = {
+        "id": task.id,
+        "user_id": task.user_id,
+        "question_id": task.question_id,
+        "source_type": task.source_type,
+        "source_id": task.source_id,
+        "title": task.title,
+        "subject": task.subject,
+        "source_content": task.source_content,
+        "options": task.options,
+        "question_type": normalize_question_type(task.question_type),
+        "type_config": task.type_config,
+        "answer_config": task.answer_config,
+        "review_stage": task.review_stage,
+        "current_interval": task.current_interval,
+        "last_review_at": task.last_review_at.isoformat() if task.last_review_at else None,
+        "next_review_at": task.next_review_at.isoformat() if task.next_review_at else None,
+        "lapse_count": task.lapse_count,
+        "status": task.status,
+        "is_overdue": bool(task.status == "active" and task.next_review_at and task.next_review_at < now),
+        "history_count": len(task.histories),
+    }
+    if include_solution:
+        payload.update({"correct_answer": task.correct_answer, "explanation": task.explanation})
+    return payload
+
+
+def _ensure_review_task(db: Session, user_id: int, source_type: str, source_id: str, force_due: bool = False) -> ReviewTask:
+    source_type = (source_type or "").strip().lower()
+    source_id = str(source_id)
+    task = db.query(ReviewTask).filter(
+        ReviewTask.user_id == user_id,
+        ReviewTask.source_type == source_type,
+        ReviewTask.source_id == source_id,
+    ).first()
+    now = datetime.utcnow()
+    source = _review_source_payload(db, user_id, source_type, source_id)
+    if task:
+        task.title = source["title"]
+        task.subject = source["subject"]
+        task.source_content = source["source_content"]
+        task.correct_answer = source["correct_answer"]
+        task.explanation = source["explanation"]
+        task.options = source["options"]
+        task.question_type = source["question_type"]
+        task.type_config = source["type_config"]
+        task.answer_config = source["answer_config"]
+        if task.status == "completed" or force_due:
+            task.status = "active"
+            task.review_stage = 0
+            task.current_interval = ReviewScheduler.INTERVALS_MINUTES[0]
+            task.next_review_at = now + timedelta(minutes=ReviewScheduler.INTERVALS_MINUTES[0])
+        return task
+
+    task = ReviewTask(
+        user_id=user_id,
+        source_type=source_type,
+        source_id=source_id,
+        next_review_at=now + timedelta(minutes=ReviewScheduler.INTERVALS_MINUTES[0]),
+        review_stage=0,
+        current_interval=ReviewScheduler.INTERVALS_MINUTES[0],
+        status="active",
+        **source,
+    )
+    db.add(task)
+    return task
+
+
+@app.post("/api/reviews")
+def create_review_task(payload: ReviewTaskCreate, db: Session = Depends(get_db)):
+    task = _ensure_review_task(db, payload.user_id, payload.source_type, payload.source_id)
+    db.commit()
+    db.refresh(task)
+    return {"task": _serialize_review_task(task), "created": len(task.histories) == 0}
+
+
+@app.get("/api/reviews/{user_id}")
+def get_review_tasks(user_id: int, scope: str = "today", db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+    today_end = now.replace(hour=23, minute=59, second=59, microsecond=999999)
+    query = db.query(ReviewTask).filter(ReviewTask.user_id == user_id)
+    if scope == "completed":
+        query = query.filter(ReviewTask.status == "completed")
+    elif scope == "overdue":
+        query = query.filter(ReviewTask.status == "active", ReviewTask.next_review_at < now)
+    elif scope == "upcoming":
+        query = query.filter(ReviewTask.status == "active", ReviewTask.next_review_at > today_end)
+    else:
+        query = query.filter(ReviewTask.status == "active", ReviewTask.next_review_at <= today_end)
+    tasks = query.order_by(ReviewTask.next_review_at.asc()).all()
+    due_today = db.query(ReviewTask).filter(ReviewTask.user_id == user_id, ReviewTask.status == "active", ReviewTask.next_review_at <= today_end).count()
+    overdue = db.query(ReviewTask).filter(ReviewTask.user_id == user_id, ReviewTask.status == "active", ReviewTask.next_review_at < now).count()
+    return {"tasks": [_serialize_review_task(task) for task in tasks], "summary": {"due_today": due_today, "overdue": overdue, "estimated_minutes": due_today * 3}}
+
+
+@app.get("/api/reviews/task/{task_id}")
+def get_review_task(task_id: int, user_id: int, db: Session = Depends(get_db)):
+    task = db.query(ReviewTask).filter(ReviewTask.id == task_id, ReviewTask.user_id == user_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="复盘任务不存在或无权访问")
+    return {"task": _serialize_review_task(task)}
+
+
+@app.post("/api/reviews/{task_id}/check")
+def check_review_answer(task_id: int, payload: ReviewAnswerCheck, db: Session = Depends(get_db)):
+    task = db.query(ReviewTask).filter(ReviewTask.id == task_id, ReviewTask.user_id == payload.user_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="复盘任务不存在或无权访问")
+    grading = grade_question(task, payload.answer_data, payload.user_answer)
+    return {
+        "is_correct": grading["is_correct"],
+        "score": grading["score"],
+        "answer_data": grading["answer_data"],
+        "grading_detail": grading["grading_detail"],
+        "correct_answer": task.correct_answer,
+        "explanation": task.explanation,
+    }
+
+
+@app.post("/api/reviews/{task_id}/submit")
+def submit_review_task(task_id: int, payload: ReviewSubmit, db: Session = Depends(get_db)):
+    task = db.query(ReviewTask).filter(ReviewTask.id == task_id, ReviewTask.user_id == payload.user_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="复盘任务不存在或无权访问")
+    grading = grade_question(task, payload.answer_data, payload.user_answer)
+    is_correct = grading["is_correct"]
+    rating = (payload.rating or "mastered").lower()
+    schedule = review_scheduler.schedule(task.review_stage, rating, is_correct, datetime.utcnow())
+    task.review_stage = schedule.stage
+    task.current_interval = schedule.interval_minutes
+    task.last_review_at = datetime.utcnow()
+    task.next_review_at = schedule.next_review_at
+    task.lapse_count += schedule.lapse_increment
+    task.status = "completed" if schedule.completed else "active"
+    history = ReviewHistory(
+        task_id=task.id, user_id=payload.user_id,
+        user_answer=answer_display(grading["answer_data"], task.question_type),
+        answer_data=json.dumps(grading["answer_data"], ensure_ascii=False),
+        is_correct=is_correct, score=grading["score"],
+        grading_detail=json.dumps(grading["grading_detail"], ensure_ascii=False),
+        rating="forgot" if is_correct is False else rating,
+        time_spent=max(0, int(payload.time_spent or 0)),
+    )
+    db.add(history)
+    db.commit()
+    db.refresh(task)
+    db.refresh(history)
+    return {"task": _serialize_review_task(task, include_solution=True), "history": {"id": history.id, "user_answer": history.user_answer, "answer_data": grading["answer_data"], "is_correct": history.is_correct, "score": history.score, "grading_detail": grading["grading_detail"], "rating": history.rating, "time_spent": history.time_spent, "reviewed_at": history.reviewed_at.isoformat()}}
+
 @app.post("/api/practice/submit", response_model=PracticeResponse)
 async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = Depends(get_db)):
     question = db.query(Question).filter(Question.id == practice.question_id).first()
     if not question:
         raise HTTPException(status_code=404, detail="题目不存在")
-    is_correct = practice.user_answer.strip().upper() == question.correct_answer.strip().upper()
+    grading = grade_question(question, practice.answer_data, practice.user_answer)
+    is_correct = grading["is_correct"]
+    serialized_answer_data = json.dumps(grading["answer_data"], ensure_ascii=False)
+    serialized_grading_detail = json.dumps(grading["grading_detail"], ensure_ascii=False)
+    stored_answer = answer_display(grading["answer_data"], question.question_type)
+    initial_ai_feedback = "AI 辅助评价将在基础评分后生成。" if normalize_question_type(question.question_type) == "short_answer" else None
 
     # 先保存记录（不含AI分析），立即返回
     practice_record = PracticeRecord(
         user_id=user_id, question_id=practice.question_id,
-        user_answer=practice.user_answer, is_correct=is_correct,
-        time_spent=practice.time_spent, ai_analysis=None
+        user_answer=stored_answer, answer_data=serialized_answer_data,
+        is_correct=is_correct, score=grading["score"],
+        grading_detail=serialized_grading_detail, ai_feedback=initial_ai_feedback,
+        time_spent=max(0, int(practice.time_spent or 0)), ai_analysis=None
     )
     db.add(practice_record)
     progress = db.query(LearningProgress).filter(
@@ -1377,24 +1798,44 @@ async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = 
     db.commit()
     db.refresh(practice_record)
 
+    if is_correct is False:
+        _ensure_review_task(db, user_id, "question", str(question.id), force_due=True)
+        db.commit()
+
     record_id = practice_record.id
 
     # 后台异步执行AI分析，不阻塞响应
     async def run_ai_analysis():
-        from ai_service import MoonshotAI
-        ai_svc = MoonshotAI(api_key="sk-22Zg7Cuwc2h7pYAOzPK95fxtdt8t9bcNnDoznofLKnbrPTuy")
         try:
-            analysis = await ai_svc.analyze_answer(
-                question=f"{question.title}\n{question.content}",
-                correct_answer=question.correct_answer,
-                user_answer=practice.user_answer,
-                is_correct=is_correct
+            analysis_prompt = f"""作为专业教育导师，请分析学生答题：
+题目：{question.title}\n{question.content}
+正确答案：{question.correct_answer}
+学生答案：{stored_answer}
+答题结果：{'正确' if is_correct else '错误'}
+基础判分结果：{serialized_grading_detail}
+
+请简洁说明答案分析、相关知识点、解题思路和易错点。"""
+            if normalize_question_type(question.question_type) == "short_answer":
+                analysis_prompt = f"""你是简答题的 AI 辅助评价员。只能依据已给出的评分点基础判分结果提供文字反馈，绝不能修改或重新决定分数。
+题目：{question.title}\n{question.content}
+参考答案：{question.correct_answer}
+学生答案：{stored_answer}
+评分点基础判分结果：{serialized_grading_detail}
+
+请严格输出 JSON 对象，字段为 coverage（评分点覆盖情况）、missing（遗漏内容）、suggestion（改进建议）、comment（参考评价）、confidence（0到1）。"""
+            analysis = await ai_client.chat(
+                "你是一位经验丰富的教育专家，擅长分析学生学习情况并提供个性化指导。",
+                analysis_prompt,
+                temperature=0.7,
+                user_id=user_id,
             )
             local_db = SessionLocal()
             try:
                 rec = local_db.query(PracticeRecord).filter(PracticeRecord.id == record_id).first()
                 if rec:
                     rec.ai_analysis = analysis
+                    if normalize_question_type(question.question_type) == "short_answer":
+                        rec.ai_feedback = analysis
                     local_db.commit()
             finally:
                 local_db.close()
@@ -1403,7 +1844,11 @@ async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = 
             try:
                 rec = local_db.query(PracticeRecord).filter(PracticeRecord.id == record_id).first()
                 if rec:
-                    rec.ai_analysis = f"AI分析暂时不可用（{'正确' if is_correct else '错误'}）"
+                    if normalize_question_type(question.question_type) == "short_answer":
+                        rec.ai_analysis = "AI 辅助评价暂不可用，已保留评分点基础判分结果。"
+                        rec.ai_feedback = "AI 辅助评价暂不可用，已保留评分点基础判分结果。"
+                    else:
+                        rec.ai_analysis = f"AI分析暂时不可用（{'正确' if is_correct else '错误'}）"
                     local_db.commit()
             finally:
                 local_db.close()
@@ -1411,15 +1856,52 @@ async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = 
     import asyncio
     asyncio.create_task(run_ai_analysis())
 
-    return practice_record
+    return {
+        "id": practice_record.id,
+        "question_id": practice_record.question_id,
+        "user_answer": practice_record.user_answer,
+        "answer_data": grading["answer_data"],
+        "is_correct": practice_record.is_correct,
+        "score": practice_record.score,
+        "grading_detail": grading["grading_detail"],
+        "ai_analysis": practice_record.ai_analysis,
+        "ai_feedback": practice_record.ai_feedback,
+        "created_at": practice_record.created_at,
+    }
+
+
+@app.get("/api/practice/records/{record_id}")
+def get_practice_record(record_id: int, user_id: int, db: Session = Depends(get_db)):
+    """Restore one submitted attempt for its owner when returning from review pages."""
+    record = db.query(PracticeRecord).filter(
+        PracticeRecord.id == record_id,
+        PracticeRecord.user_id == user_id
+    ).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="答题记录不存在或无权访问")
+    return {
+        "id": record.id,
+        "question_id": record.question_id,
+        "user_answer": record.user_answer,
+        "answer_data": json.loads(record.answer_data) if record.answer_data else None,
+        "is_correct": record.is_correct,
+        "score": record.score,
+        "grading_detail": json.loads(record.grading_detail) if record.grading_detail else None,
+        "ai_feedback": record.ai_feedback,
+        "time_spent": record.time_spent,
+        "ai_analysis": record.ai_analysis,
+        "created_at": str(record.created_at),
+    }
 
 @app.get("/api/practice/history/{user_id}")
 def get_practice_history(user_id: int, skip: int = 0, limit: int = 50, db: Session = Depends(get_db)):
     records = db.query(PracticeRecord).filter(PracticeRecord.user_id == user_id)\
         .order_by(PracticeRecord.created_at.desc()).offset(skip).limit(limit).all()
     return {"records": [{"id": r.id, "question_id": r.question_id, "user_answer": r.user_answer,
-                         "is_correct": r.is_correct, "time_spent": r.time_spent,
-                         "ai_analysis": r.ai_analysis, "created_at": str(r.created_at),
+                         "answer_data": json.loads(r.answer_data) if r.answer_data else None,
+                         "is_correct": r.is_correct, "score": r.score,
+                         "grading_detail": json.loads(r.grading_detail) if r.grading_detail else None,
+                         "ai_analysis": r.ai_analysis, "ai_feedback": r.ai_feedback, "created_at": str(r.created_at),
                          "question": {
                              "id": r.question.id,
                              "title": r.question.title,
@@ -1428,6 +1910,8 @@ def get_practice_history(user_id: int, skip: int = 0, limit: int = 50, db: Sessi
                              "category": r.question.category,
                              "difficulty": r.question.difficulty,
                              "question_type": r.question.question_type,
+                             "type_config": r.question.type_config,
+                             "answer_config": r.question.answer_config,
                              "correct_answer": r.question.correct_answer,
                              "explanation": r.question.explanation,
                              "ai_generated": bool(r.question.ai_generated),
@@ -1479,12 +1963,18 @@ async def get_recommendations(user_id: int, subject: str, db: Session = Depends(
 
 @app.get("/api/explain/{question_id}")
 async def explain_question(question_id: int, db: Session = Depends(get_db)):
-    from ai_service import MoonshotAI
-    ai_svc = MoonshotAI(api_key="sk-22Zg7Cuwc2h7pYAOzPK95fxtdt8t9bcNnDoznofLKnbrPTuy")
     question = db.query(Question).filter(Question.id == question_id).first()
     if not question:
         raise HTTPException(status_code=404, detail="题目不存在")
-    explanation = await ai_svc.explain_question(question=f"{question.title}\n{question.content}", answer=question.correct_answer)
+    explanation = await ai_client.chat(
+        "你是一位耐心的老师，擅长用简单的语言讲解复杂的问题。",
+        f"""请详细讲解这道题：
+题目：{question.title}\n{question.content}
+答案：{question.correct_answer}
+
+请说明考查知识点、解题步骤、关键思路和常见易错点。""",
+        temperature=0.7,
+    )
     return {"explanation": explanation}
 
 
@@ -1691,6 +2181,7 @@ async def tutor_stream(body: dict, db: Session = Depends(get_db)):
     citations = serialize_citations(chunks)
     rag_context = build_rag_context(chunks)
     merged_context = "\n\n".join(part for part in [context, rag_context] if part)
+    chatdoc_file_ids = await get_chatdoc_ready_file_ids(db, user_id, subject)
     profile_fields = 0
     if isinstance(profile, dict):
         profile_fields = sum(1 for value in profile.values() if value not in (None, "", [], {}))
@@ -1701,7 +2192,9 @@ async def tutor_stream(body: dict, db: Session = Depends(get_db)):
         output_summary=f"识别当前科目 {subject or '综合'}，读取 {profile_fields} 项画像信息，补充上下文 {len(context or '')} 字"
     )
     add_workflow_log(db, workflow_id, user_id, "tutor", "资料检索", "KnowledgeRetriever",
-                     input_summary=question, output_summary=f"命中 {len(citations)} 条课程资料", citations=citations)
+                     input_summary=question,
+                     output_summary=(f"命中 {len(citations)} 条本地资料，ChatDoc 可问答文档 {len(chatdoc_file_ids)} 份"),
+                     citations=citations)
     add_workflow_log(db, workflow_id, user_id, "tutor", "智能辅导", "TutoringAgent",
                      input_summary=question, output_summary="流式生成个性化答疑")
     db.commit()
@@ -1709,9 +2202,32 @@ async def tutor_stream(body: dict, db: Session = Depends(get_db)):
     async def generate():
         response_text = ""
         yield f"data: {json.dumps({'workflow_id': workflow_id, 'citations': citations}, ensure_ascii=False)}\n\n"
-        async for chunk in orchestrator.tutoring_agent.tutor_stream(question, merged_context, profile):
-            response_text += chunk or ""
-            yield f"data: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+        if chatdoc_file_ids:
+            try:
+                document_messages = [
+                    {"role": item["role"], "content": item["content"]}
+                    for item in history[-6:]
+                    if item.get("role") in {"user", "assistant"} and item.get("content")
+                ]
+                if not document_messages or document_messages[-1].get("content") != question:
+                    document_messages.append({"role": "user", "content": question})
+                async for event in ai_client.stream_document_chat(
+                    document_messages, file_ids=chatdoc_file_ids, temperature=0.2
+                ):
+                    content = str(event.get("content") or "")
+                    if content:
+                        response_text += content
+                        yield f"data: {json.dumps({'content': content}, ensure_ascii=False)}\n\n"
+            except XFYunServiceError:
+                response_text = ""
+        if not response_text:
+            try:
+                async for chunk in orchestrator.tutoring_agent.tutor_stream(question, merged_context, profile):
+                    response_text += chunk or ""
+                    yield f"data: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+            except XFYunServiceError as exc:
+                response_text = str(exc)
+                yield f"data: {json.dumps({'error': response_text}, ensure_ascii=False)}\n\n"
         sanitized_response = safety_checker.sanitize_output(response_text)
         safety_result = await safety_checker.check_content_safety(sanitized_response)
         safety_summary = "安全检测通过，回答可直接展示"
@@ -1764,6 +2280,266 @@ async def tutor_stream(body: dict, db: Session = Depends(get_db)):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+# --- 知识探索树与分支卡片 ---
+
+@app.get("/api/knowledge-trees/questions/{question_id}")
+def get_knowledge_tree(question_id: int, user_id: int, db: Session = Depends(get_db)):
+    tree = _get_user_tree(db, user_id, question_id)
+    if not tree:
+        return {"exists": False, "tree": None}
+    return {"exists": True, "tree": _tree_payload(db, tree)}
+
+
+@app.post("/api/knowledge-trees/cards")
+def create_knowledge_card(body: dict, db: Session = Depends(get_db)):
+    user_id = int(body.get("user_id") or 0)
+    question_id = int(body.get("question_id") or 0)
+    parent_id = body.get("parent_id")
+    source_content = str(body.get("source_content") or "").strip()
+    if not user_id or not question_id or not source_content:
+        raise HTTPException(status_code=400, detail="请提供用户、题目和需要深入的知识内容")
+    question = db.query(Question).filter(Question.id == question_id).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="题目不存在")
+
+    tree = _get_user_tree(db, user_id, question_id)
+    if not tree:
+        tree = KnowledgeTree(user_id=user_id, question_id=question_id)
+        db.add(tree)
+        db.flush()
+        root_content = str(body.get("root_content") or source_content).strip()
+        root_meta = _knowledge_metadata(root_content, f"{question.title} · 知识详解")
+        root = KnowledgeCard(
+            tree_id=tree.id, question_id=question_id, user_id=user_id,
+            title=root_meta["title"], summary=root_meta["summary"], keywords=root_meta["keywords"],
+            source_content=root_content, depth=0, child_count=0, sort_order=0
+        )
+        db.add(root)
+        db.flush()
+        tree.root_node_id = root.id
+        db.add(KnowledgeCardMessage(
+            card_id=root.id, user_id=user_id, role="assistant", content=root_content,
+            sequence=1, context_snapshot="题目原始 AI 详解", status="completed"
+        ))
+        db.flush()
+        parent_id = parent_id or root.id
+
+    # 从原题复盘弹窗创建分支时没有显式父卡片；已有知识树则默认挂到根节点。
+    if not parent_id:
+        parent_id = tree.root_node_id
+
+    parent = _get_user_card(db, int(parent_id or 0), user_id)
+    if parent.tree_id != tree.id:
+        raise HTTPException(status_code=400, detail="父卡片不属于当前题目知识树")
+
+    child_count = db.query(KnowledgeCard).filter(
+        KnowledgeCard.parent_id == parent.id,
+        KnowledgeCard.deleted_at.is_(None)
+    ).count()
+    if child_count >= MAX_KNOWLEDGE_CARD_CHILDREN:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="当前节点最多支持 5 个深入方向")
+    metadata = _knowledge_metadata(source_content)
+    card = KnowledgeCard(
+        tree_id=tree.id, question_id=question_id, user_id=user_id, parent_id=parent.id,
+        title=metadata["title"], summary=metadata["summary"], keywords=metadata["keywords"],
+        source_content=source_content, source_message_id=body.get("source_message_id"),
+        depth=(parent.depth or 0) + 1, child_count=0, sort_order=child_count + 1
+    )
+    db.add(card)
+    db.flush()
+    parent.child_count = child_count + 1
+    tree.last_viewed_card_id = card.id
+    tree.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(card)
+    return {"card": _serialize_knowledge_card(card), "tree_id": tree.id, "root_node_id": tree.root_node_id}
+
+
+@app.get("/api/knowledge-cards/{card_id}")
+def get_knowledge_card(card_id: int, user_id: int, db: Session = Depends(get_db)):
+    card = _get_user_card(db, card_id, user_id)
+    tree = card.tree
+    tree.last_viewed_card_id = card.id
+    tree.updated_at = datetime.utcnow()
+    db.commit()
+    parent = _get_user_card(db, card.parent_id, user_id) if card.parent_id else None
+    return {
+        "card": _serialize_knowledge_card(card),
+        "parent": _serialize_knowledge_card(parent) if parent else None,
+        "is_root": card.id == tree.root_node_id,
+        "max_children": MAX_KNOWLEDGE_CARD_CHILDREN
+    }
+
+
+@app.get("/api/knowledge-cards/{card_id}/messages")
+def get_knowledge_card_messages(card_id: int, user_id: int, db: Session = Depends(get_db)):
+    _get_user_card(db, card_id, user_id)
+    messages = db.query(KnowledgeCardMessage).filter(
+        KnowledgeCardMessage.card_id == card_id,
+        KnowledgeCardMessage.user_id == user_id
+    ).order_by(KnowledgeCardMessage.sequence).all()
+    return {"messages": [{
+        "id": item.id, "role": item.role, "content": item.content, "sequence": item.sequence,
+        "context_snapshot": item.context_snapshot or "", "citations": item.citations or [],
+        "status": item.status, "created_at": str(item.created_at)
+    } for item in messages]}
+
+
+@app.patch("/api/knowledge-cards/{card_id}")
+def update_knowledge_card(card_id: int, body: dict, user_id: int, db: Session = Depends(get_db)):
+    card = _get_user_card(db, card_id, user_id)
+    title = str(body.get("title") or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="卡片标题不能为空")
+    card.title = title[:48]
+    card.updated_at = datetime.utcnow()
+    db.commit()
+    return {"card": _serialize_knowledge_card(card)}
+
+
+@app.post("/api/knowledge-cards/{card_id}/summary")
+async def refresh_knowledge_card_summary(card_id: int, user_id: int, db: Session = Depends(get_db)):
+    card = _get_user_card(db, card_id, user_id)
+    recent = db.query(KnowledgeCardMessage).filter(
+        KnowledgeCardMessage.card_id == card.id
+    ).order_by(KnowledgeCardMessage.sequence.desc()).limit(8).all()
+    material = "\n".join(item.content or "" for item in reversed(recent)) or card.source_content
+    fallback = _knowledge_metadata(material, card.title)
+    try:
+        prompt = (
+            "请为学习知识卡片输出 JSON：title（不超过18字）、keywords（1-3个字符串）、summary（不超过80字）。"
+            "只输出 JSON。内容：\n" + material[:4000]
+        )
+        result = await ai_client.chat("你是学习内容整理助手。", prompt, temperature=0.2)
+        parsed = extract_json_payload(result) or {}
+        if isinstance(parsed, dict):
+            fallback["title"] = str(parsed.get("title") or fallback["title"])[:48]
+            raw_keywords = parsed.get("keywords")
+            if isinstance(raw_keywords, list):
+                fallback["keywords"] = [str(item)[:20] for item in raw_keywords if str(item).strip()][:3] or fallback["keywords"]
+            fallback["summary"] = str(parsed.get("summary") or fallback["summary"])[:180]
+    except Exception:
+        pass
+    card.title, card.keywords, card.summary = fallback["title"], fallback["keywords"], fallback["summary"]
+    card.updated_at = datetime.utcnow()
+    db.commit()
+    return {"card": _serialize_knowledge_card(card)}
+
+
+@app.post("/api/knowledge-cards/{card_id}/messages")
+async def ask_knowledge_card(card_id: int, body: dict, user_id: int, db: Session = Depends(get_db)):
+    card = _get_user_card(db, card_id, user_id)
+    question_text = str(body.get("question") or "").strip()
+    if not question_text:
+        raise HTTPException(status_code=400, detail="请输入要继续追问的问题")
+    context = _build_card_context(db, card)
+    user_message = KnowledgeCardMessage(
+        card_id=card.id, user_id=user_id, role="user", content=question_text,
+        sequence=_next_card_sequence(db, card.id), context_snapshot=context[:6000], status="completed"
+    )
+    db.add(user_message)
+    card.updated_at = datetime.utcnow()
+    card.tree.last_viewed_card_id = card.id
+    db.commit()
+
+    chunks = search_knowledge_chunks(db, user_id, f"{question_text}\n{context}", None, limit=3)
+    citations = serialize_citations(chunks)
+    rag_context = build_rag_context(chunks)
+    merged_context = "\n\n".join(item for item in [context, rag_context] if item)
+    question_subject = db.query(Question.subject).filter(Question.id == card.question_id).scalar()
+    chatdoc_file_ids = await get_chatdoc_ready_file_ids(db, user_id, question_subject)
+
+    async def generate():
+        response_text = ""
+        yield f"data: {json.dumps({'citations': citations}, ensure_ascii=False)}\n\n"
+        try:
+            if chatdoc_file_ids:
+                try:
+                    async for event in ai_client.stream_document_chat(
+                        [{"role": "user", "content": question_text}],
+                        file_ids=chatdoc_file_ids,
+                        temperature=0.2,
+                    ):
+                        content = str(event.get("content") or "")
+                        if content:
+                            response_text += content
+                            yield f"data: {json.dumps({'content': content}, ensure_ascii=False)}\n\n"
+                except XFYunServiceError:
+                    response_text = ""
+            if not response_text:
+                async for chunk in orchestrator.tutoring_agent.tutor_stream(question_text, merged_context, None):
+                    response_text += chunk or ""
+                    yield f"data: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+            sanitized = safety_checker.sanitize_output(response_text)
+            local_db = SessionLocal()
+            try:
+                local_card = _get_user_card(local_db, card_id, user_id)
+                local_db.add(KnowledgeCardMessage(
+                    card_id=card_id, user_id=user_id, role="assistant", content=sanitized,
+                    sequence=_next_card_sequence(local_db, card_id), context_snapshot=merged_context[:6000],
+                    citations=citations, status="completed"
+                ))
+                metadata = _knowledge_metadata(f"{local_card.source_content}\n{sanitized}", local_card.title)
+                local_card.summary = metadata["summary"]
+                local_card.keywords = metadata["keywords"] or local_card.keywords
+                local_card.updated_at = datetime.utcnow()
+                local_db.commit()
+            finally:
+                local_db.close()
+        except Exception as exc:
+            local_db = SessionLocal()
+            try:
+                local_db.add(KnowledgeCardMessage(
+                    card_id=card_id, user_id=user_id, role="assistant",
+                    content="这轮回答暂时没有生成成功，请点击重新生成后再试。",
+                    sequence=_next_card_sequence(local_db, card_id), context_snapshot=context[:6000], status="failed"
+                ))
+                local_db.commit()
+            finally:
+                local_db.close()
+            yield f"data: {json.dumps({'error': 'AI 回复失败，可重新生成'}, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(generate(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/knowledge-trees/questions/{question_id}/last-viewed")
+def update_knowledge_tree_last_viewed(question_id: int, body: dict, user_id: int, db: Session = Depends(get_db)):
+    tree = _get_user_tree(db, user_id, question_id)
+    if not tree:
+        raise HTTPException(status_code=404, detail="知识探索树不存在")
+    card = _get_user_card(db, int(body.get("card_id") or 0), user_id)
+    if card.tree_id != tree.id:
+        raise HTTPException(status_code=400, detail="卡片不属于当前知识树")
+    tree.last_viewed_card_id = card.id
+    tree.updated_at = datetime.utcnow()
+    db.commit()
+    return {"last_viewed_card_id": card.id}
+
+
+@app.delete("/api/knowledge-cards/{card_id}")
+def delete_knowledge_card(card_id: int, user_id: int, db: Session = Depends(get_db)):
+    card = _get_user_card(db, card_id, user_id)
+    tree = card.tree
+    if card.id == tree.root_node_id:
+        raise HTTPException(status_code=400, detail="根节点不能删除")
+    descendants = _card_descendants(db, card.id, user_id)
+    deleting_ids = [card.id] + [item.id for item in descendants]
+    parent = _get_user_card(db, card.parent_id, user_id) if card.parent_id else None
+    db.query(KnowledgeCardMessage).filter(KnowledgeCardMessage.card_id.in_(deleting_ids)).delete(synchronize_session=False)
+    db.query(KnowledgeCard).filter(KnowledgeCard.id.in_(deleting_ids)).delete(synchronize_session=False)
+    if parent:
+        parent.child_count = max(0, (parent.child_count or 1) - 1)
+        parent.updated_at = datetime.utcnow()
+    if tree.last_viewed_card_id in deleting_ids:
+        tree.last_viewed_card_id = parent.id if parent else tree.root_node_id
+    tree.updated_at = datetime.utcnow()
+    db.commit()
+    return {"deleted_count": len(deleting_ids), "return_card_id": parent.id if parent else tree.root_node_id}
+
+
 # --- 资源生成 ---
 
 @app.post("/api/resources/generate")
@@ -1779,12 +2555,29 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
     chunks = search_knowledge_chunks(db, user_id, f"{topic}\n{context}", subject, limit=5)
     citations = serialize_citations(chunks)
     rag_context = build_rag_context(chunks)
-    merged_context = "\n\n".join(part for part in [context, rag_context] if part)
+    chatdoc_file_ids = await get_chatdoc_ready_file_ids(db, user_id, subject)
+    chatdoc_context = ""
+    if chatdoc_file_ids:
+        try:
+            reference_parts = []
+            async for event in ai_client.stream_document_chat(
+                [{"role": "user", "content": f"请概括与“{topic}”相关的课程资料要点，用于生成学习资源。"}],
+                file_ids=chatdoc_file_ids,
+                temperature=0.1,
+            ):
+                if event.get("content"):
+                    reference_parts.append(str(event["content"]))
+            chatdoc_context = "".join(reference_parts).strip()
+        except XFYunServiceError:
+            chatdoc_context = ""
+    merged_context = "\n\n".join(part for part in [context, rag_context, chatdoc_context] if part)
 
     add_workflow_log(db, workflow_id, user_id, "resource", "画像分析", "ProfileAgent",
                      input_summary=topic, output_summary=f"画像维度：{', '.join(profile.keys()) if isinstance(profile, dict) else '未提供'}")
     add_workflow_log(db, workflow_id, user_id, "resource", "资料检索", "KnowledgeRetriever",
-                     input_summary=topic, output_summary=f"命中 {len(citations)} 条课程资料", citations=citations)
+                     input_summary=topic,
+                     output_summary=f"命中 {len(citations)} 条本地资料，ChatDoc 可问答文档 {len(chatdoc_file_ids)} 份",
+                     citations=citations)
     add_workflow_log(db, workflow_id, user_id, "resource", "资源生成", f"ResourceAgent-{resource_type}",
                      input_summary=topic, output_summary="生成个性化学习资源")
     resource = await orchestrator.generate_resources(resource_type, topic, profile, merged_context, difficulty)
@@ -2159,6 +2952,16 @@ async def import_course_material(
     chapters = extract_chapters(text_content)
     knowledge_points = extract_keywords(text_content, 30)
     chunks = chunk_material_text(text_content, chapters)
+    chatdoc_file_id = None
+    chatdoc_status = "not_configured"
+    if ai_client.chatdoc_configured:
+        try:
+            uploaded = await ai_client.upload_document(file.filename, raw)
+            chatdoc_file_id = str(uploaded.get("fileId") or "") or None
+            chatdoc_status = "uploaded" if chatdoc_file_id else "upload_failed"
+        except XFYunServiceError:
+            # Keep the existing local knowledge base available when ChatDoc is temporarily unavailable.
+            chatdoc_status = "upload_failed"
     material = CourseMaterial(
         user_id=user_id,
         title=material_title,
@@ -2169,7 +2972,9 @@ async def import_course_material(
         chapters=chapters,
         knowledge_points=knowledge_points,
         content=text_content,
-        chunk_count=len(chunks)
+        chunk_count=len(chunks),
+        chatdoc_file_id=chatdoc_file_id,
+        chatdoc_status=chatdoc_status,
     )
     db.add(material)
     db.flush()
@@ -2205,6 +3010,7 @@ async def import_course_material(
         "chapters": material.chapters,
         "knowledge_points": material.knowledge_points,
         "chunk_count": material.chunk_count,
+        "chatdoc_status": material.chatdoc_status,
         "message": f"课程资料已导入，生成 {material.chunk_count} 个知识片段"
     }
 
@@ -2229,6 +3035,7 @@ def get_materials(user_id: int, subject: Optional[str] = None, keyword: Optional
         "chapters": row.chapters,
         "knowledge_points": row.knowledge_points,
         "chunk_count": row.chunk_count,
+        "chatdoc_status": row.chatdoc_status,
         "created_at": str(row.created_at),
         "updated_at": str(row.updated_at)
     } for row in rows]}
@@ -2253,6 +3060,7 @@ def get_material_detail(material_id: int, user_id: int, db: Session = Depends(ge
         "knowledge_points": material.knowledge_points,
         "content_preview": (material.content or "")[:3000],
         "chunk_count": material.chunk_count,
+        "chatdoc_status": material.chatdoc_status,
         "chunks": [{
             "id": chunk.id,
             "chapter_title": chunk.chapter_title,
@@ -2336,11 +3144,13 @@ def import_questions_json(body: dict, user_id: int, db: Session = Depends(get_db
             question = Question(
                 title=q["title"][:200],
                 content=q["content"],
-                question_type=q.get("question_type", "single_choice"),
+                question_type=normalize_question_type(q.get("question_type", "single_choice")),
                 difficulty=q.get("difficulty", "medium"),
                 subject=q.get("subject", "通用"),
                 category=q.get("category") or infer_question_category(q.get("subject", "通用"), q["title"], q["content"]),
                 options=options_str,
+                type_config=json.dumps(q["type_config"], ensure_ascii=False) if isinstance(q.get("type_config"), dict) else q.get("type_config"),
+                answer_config=json.dumps(q["answer_config"], ensure_ascii=False) if isinstance(q.get("answer_config"), dict) else q.get("answer_config"),
                 correct_answer=str(q["correct_answer"]),
                 explanation=q.get("explanation", "")
             )
@@ -2415,6 +3225,8 @@ async def import_questions_file(file: UploadFile = File(...), user_id: int = 0,
                     "difficulty": row.get("difficulty", row.get("难度", difficulty or "medium")),
                     "subject": row.get("subject", row.get("科目", subject or "通用")),
                     "options": _parse_csv_options(row.get("options", row.get("选项", ""))),
+                    "type_config": row.get("type_config", row.get("题型配置", "")),
+                    "answer_config": row.get("answer_config", row.get("答案配置", "")),
                     "correct_answer": row.get("correct_answer", row.get("正确答案", "")),
                     "explanation": row.get("explanation", row.get("解析", ""))
                 }
@@ -2439,11 +3251,13 @@ async def import_questions_file(file: UploadFile = File(...), user_id: int = 0,
             question = Question(
                 title=q["title"][:200],
                 content=q["content"],
-                question_type=q.get("question_type", "single_choice"),
+                question_type=normalize_question_type(q.get("question_type", "single_choice")),
                 difficulty=q.get("difficulty", "medium"),
                 subject=q.get("subject", "通用"),
                 category=q.get("category") or infer_question_category(q.get("subject", "通用"), q["title"], q["content"]),
                 options=options_str,
+                type_config=json.dumps(q["type_config"], ensure_ascii=False) if isinstance(q.get("type_config"), dict) else q.get("type_config"),
+                answer_config=json.dumps(q["answer_config"], ensure_ascii=False) if isinstance(q.get("answer_config"), dict) else q.get("answer_config"),
                 correct_answer=str(q["correct_answer"]),
                 explanation=q.get("explanation", "")
             )
@@ -2532,11 +3346,13 @@ def get_import_template():
         "fields": {
             "title": "题目标题（必填）",
             "content": "题目内容（必填）",
-            "question_type": "题型：single_choice / multiple_choice / fill_blank / essay（默认single_choice）",
+            "question_type": "题型：single_choice / multiple_choice / true_false / fill_blank / short_answer（默认single_choice）",
             "difficulty": "难度：easy / medium / hard（默认medium）",
             "subject": "科目名称（必填）",
             "category": "专业方向/专题分类，如 Python基础、概率统计、树与图（可选，不填会自动推断）",
             "options": "选项列表，如 ['A. xxx', 'B. xxx', 'C. xxx', 'D. xxx']，填空题可不填",
+            "type_config": "可选 JSON：填空题可配置 ignore_spaces、numeric_tolerance",
+            "answer_config": "可选 JSON：填空题 blanks；简答题 reference_answer、rubric、total_score",
             "correct_answer": "正确答案（必填），多选题用逗号分隔如'A,C'",
             "explanation": "答案解析"
         },
