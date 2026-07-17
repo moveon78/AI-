@@ -4,7 +4,7 @@
 
 **Goal:** Turn knowledge import into a content-driven, batch-capable workflow that automatically classifies clear documents, pauses ambiguous documents for subject confirmation, and resumes every downstream learning feature without repeated user input.
 
-**Architecture:** Upload files to ChatDoc without a repository, parse and split them, then classify the real content through a focused `SubjectClassifier`. Persist classification evidence and pause low-confidence jobs at a durable checkpoint; a subject-assignment service owns confirmation, remote repository membership, local subject migration, and downstream synchronization. The Vue tool page submits batches immediately and surfaces pending confirmations as a first-class state.
+**Architecture:** Upload files to ChatDoc without a repository, parse and split them, then classify the real content through a focused `SubjectClassifier`. Resolve every accepted subject through a canonical category registry that reuses aliases or creates a deterministic `category_code`; persist classification evidence and pause low-confidence jobs at a durable checkpoint. A subject-assignment service owns confirmation, remote repository membership, local subject migration, and downstream synchronization, while the Vue tool page submits batches immediately and surfaces pending confirmations as a first-class state.
 
 **Tech Stack:** FastAPI, SQLAlchemy/SQLite, httpx, Xfyun ChatDoc, Xfyun Spark X2 structured calls, Vue 3, Element Plus, Node test runner, pytest.
 
@@ -13,13 +13,15 @@
 ## File map
 
 - Create `backend/knowledge/classifier.py`: normalize Spark classification output and make the automatic-versus-confirm decision.
+- Create `backend/knowledge/subject_categories.py`: normalize names, resolve aliases, seed common categories, and create deterministic codes for new subjects.
 - Create `backend/knowledge/subject_assignment.py`: confirm pending subjects and migrate completed subjects while keeping ChatDoc repository membership and local outputs consistent.
 - Create `backend/tests/test_knowledge_classifier.py`: threshold, normalization, and failure-fallback tests.
+- Create `backend/tests/test_subject_categories.py`: stable-code, alias reuse, and duplicate-creation tests.
 - Create `backend/tests/test_subject_assignment.py`: remote add/remove ordering and downstream synchronization tests.
 - Create `frontend/src/components/knowledge/SubjectConfirmation.vue`: low-confidence confirmation and completed-document correction UI.
 - Create `frontend/src/utils/knowledgeImports.mjs`: batch validation and upload-state helpers that can be tested without Vue.
 - Create `frontend/tests/knowledge-imports.test.mjs`: batch limit and validation tests.
-- Modify `backend/database.py`: classification fields and additive SQLite migration.
+- Modify `backend/database.py`: subject category registry, foreign keys, classification fields, and additive SQLite migration.
 - Modify `backend/knowledge/errors.py`: internal pause signal for a job that needs user input.
 - Modify `backend/knowledge/clients/chatdoc.py`: upload without a repository and remove files from a repository.
 - Modify `backend/knowledge/repository.py`: provisional documents, cross-subject deduplication, classification persistence, pause/resume, and atomic local subject synchronization.
@@ -35,7 +37,85 @@
 - Modify `frontend/src/views/KnowledgeWorkspace.vue`: batch upload orchestration, pending metric, confirmation, migration, and polling behavior.
 - Modify `README.md`: document the automatic classification workflow and API endpoints.
 
-### Task 1: Persist provisional documents and classification state
+### Task 1: Create the canonical subject category registry
+
+**Files:**
+- Modify: `backend/database.py`
+- Create: `backend/knowledge/subject_categories.py`
+- Create: `backend/tests/test_subject_categories.py`
+
+- [ ] **Step 1: Write failing category registry tests**
+
+```python
+def test_new_subject_gets_stable_category_code(registry):
+    first = registry.resolve("经济学", source="ai", created_by_user_id=1)
+    second = registry.resolve(" 经济学 ", source="user", created_by_user_id=2)
+    assert first.id == second.id
+    assert first.category_code == second.category_code
+    assert first.category_code.startswith("subject_")
+
+
+def test_alias_reuses_canonical_category(registry):
+    canonical = registry.resolve("高等数学", source="system")
+    alias = registry.resolve("高数", source="user", created_by_user_id=1)
+    assert alias.id == canonical.id
+    assert alias.category_code == canonical.category_code
+```
+
+- [ ] **Step 2: Run the tests and verify failure**
+
+Run: `cd backend; python -m pytest tests/test_subject_categories.py -q`
+
+Expected: FAIL because `SubjectCategory` and `SubjectCategoryRegistry` do not exist.
+
+- [ ] **Step 3: Add category models and additive migrations**
+
+Create `SubjectCategory` with `category_code`, `name`, `normalized_name`, `aliases`, `source`, `created_by_user_id`, `is_active`, and timestamps. Add nullable `subject_category_id` to `KnowledgeRepository`, `KnowledgeDocument`, `GeneratedResource`, and `Question`, plus `detected_subject_category_id` to `KnowledgeDocument`. Extend `_run_lightweight_migrations` for every new column without dropping existing data.
+
+- [ ] **Step 4: Implement deterministic category resolution**
+
+```python
+import hashlib
+import re
+import unicodedata
+from sqlalchemy.exc import IntegrityError
+from database import SubjectCategory
+
+DEFAULT_SUBJECTS = {
+    "Python": ["python编程", "python语言"],
+    "数据结构": ["数据结构与算法"],
+    "高等数学": ["高数", "大学高数"],
+    "线性代数": ["线代"],
+    "大学英语": ["英语", "大学英文"],
+    "物理": ["大学物理"],
+    "人工智能": ["AI", "机器智能"],
+}
+
+def normalize_subject_name(value: str) -> str:
+    value = unicodedata.normalize("NFKC", value or "").strip().casefold()
+    return re.sub(r"[\s\-_·]+", "", value)
+
+def category_code_for(name: str) -> str:
+    digest = hashlib.sha256(normalize_subject_name(name).encode("utf-8")).hexdigest()
+    return f"subject_{digest[:12]}"
+```
+
+`SubjectCategoryRegistry.resolve` must seed `DEFAULT_SUBJECTS`, query `normalized_name`, then scan the small alias sets. If absent, insert a new category with `category_code_for(name)`. On `IntegrityError`, rollback and fetch the winning row so concurrent requests reuse it.
+
+- [ ] **Step 5: Run category tests**
+
+Run: `cd backend; python -m pytest tests/test_subject_categories.py -q`
+
+Expected: all category registry tests PASS.
+
+- [ ] **Step 6: Commit the registry**
+
+```powershell
+git add backend/database.py backend/knowledge/subject_categories.py backend/tests/test_subject_categories.py
+git commit -m "feat: register stable subject categories"
+```
+
+### Task 2: Persist provisional documents and classification state
 
 **Files:**
 - Modify: `backend/database.py:275-336`
@@ -242,7 +322,9 @@ git add backend/database.py backend/knowledge/repository.py backend/tests/test_k
 git commit -m "feat: persist knowledge classification state"
 ```
 
-### Task 2: Add structured subject classification
+When confirming locally, resolve the name through `SubjectCategoryRegistry` and write `subject_category_id` on the document and repository. `sync_output_subjects` must write the same category id to generated resources and questions as well as the display name.
+
+### Task 3: Add structured subject classification
 
 **Files:**
 - Create: `backend/knowledge/classifier.py`
@@ -349,7 +431,7 @@ git add backend/knowledge/classifier.py backend/tests/test_knowledge_classifier.
 git commit -m "feat: classify document subjects from parsed content"
 ```
 
-### Task 3: Pause and resume the processing pipeline automatically
+### Task 4: Pause and resume the processing pipeline automatically
 
 **Files:**
 - Modify: `backend/knowledge/errors.py`
@@ -455,7 +537,7 @@ git add backend/knowledge/errors.py backend/knowledge/pipeline.py backend/knowle
 git commit -m "feat: pause ambiguous knowledge imports"
 ```
 
-### Task 4: Confirm and migrate subjects consistently
+### Task 5: Confirm and migrate subjects consistently
 
 **Files:**
 - Create: `backend/knowledge/subject_assignment.py`
@@ -611,7 +693,7 @@ git add backend/knowledge/subject_assignment.py backend/knowledge/clients/chatdo
 git commit -m "feat: synchronize knowledge subject assignments"
 ```
 
-### Task 5: Expose confirmation and correction APIs
+### Task 6: Expose confirmation and correction APIs
 
 **Files:**
 - Modify: `backend/knowledge/router.py`
@@ -677,6 +759,7 @@ Return this shape from list and detail serialization:
     "source": document.subject_source,
 },
 "requires_subject_confirmation": job.stage == "awaiting_subject_confirmation",
+"subject_category": services.categories.serialize(document.subject_category_id),
 ```
 
 Add `awaiting_subject_confirmation: 48` and `classifying: 45` to `STAGE_PROGRESS`.
@@ -710,6 +793,8 @@ async def confirm_document_subject(document_id: int, request: SubjectAssignmentR
 
 Add a `PATCH /documents/{document_id}/subject` endpoint using the same request model and `assignment.migrate_ready`. Change upload `subject` to `Form(None)`.
 
+Add `GET /api/subject-categories` and extend `/api/subjects` with a `categories` array while preserving the existing `subjects` array. Confirmation responses must include `subject_category: {id, category_code, name}`.
+
 - [ ] **Step 5: Run API tests**
 
 Run: `cd backend; python -m pytest tests/test_knowledge_api.py -q`
@@ -723,7 +808,7 @@ git add backend/knowledge/router.py backend/knowledge/services.py backend/tests/
 git commit -m "feat: expose knowledge subject confirmation APIs"
 ```
 
-### Task 6: Replace the manual uploader with immediate batch import
+### Task 7: Replace the manual uploader with immediate batch import
 
 **Files:**
 - Create: `frontend/src/utils/knowledgeImports.mjs`
@@ -842,7 +927,7 @@ git add frontend/src/utils/knowledgeImports.mjs frontend/tests/knowledge-imports
 git commit -m "feat: import knowledge files in batches"
 ```
 
-### Task 7: Add pending-confirmation and correction UI
+### Task 8: Add pending-confirmation and correction UI
 
 **Files:**
 - Create: `frontend/src/components/knowledge/SubjectConfirmation.vue`
@@ -931,7 +1016,7 @@ git add frontend/src/components/knowledge/SubjectConfirmation.vue frontend/src/u
 git commit -m "feat: confirm ambiguous knowledge subjects"
 ```
 
-### Task 8: Verify the full intelligent knowledge workflow
+### Task 9: Verify the full intelligent knowledge workflow
 
 **Files:**
 - Modify: `backend/tests/test_xfyun_live.py`
@@ -947,6 +1032,7 @@ Document:
 
 - immediate batch import up to 10 files;
 - high-confidence automatic classification thresholds;
+- stable category codes, alias reuse, and automatic creation for list-external subjects;
 - low-confidence confirmation and resume;
 - confirmation and subject-patch endpoints;
 - three automatic transient retries;

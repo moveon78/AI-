@@ -10,6 +10,7 @@
 
 - 用户一次可拖入最多 10 份受支持资料，选择后自动上传，无需逐份填写科目或再次点击开始。
 - 科目判断必须基于 ChatDoc 解析后的摘要和内容分段，不以文件名作为唯一依据。
+- 每个确认科目必须解析为稳定的科目类别记录；列表外的新科目自动创建唯一 `category_code`，名称别名不得产生重复类别。
 - 高置信度分类自动采用；低置信度分类暂停处理，用户确认或修改后自动续跑。
 - 文件只上传一次。确认科目后再加入对应讯飞知识库。
 - 相同用户的相同文件按内容哈希去重，不因暂定科目或不同科目产生重复副本。
@@ -78,6 +79,21 @@
 
 ### 数据模型
 
+新增 `subject_categories` 作为平台统一科目注册表：
+
+- `id`：数据库主键；
+- `category_code`：稳定唯一编码。内置科目使用固定编码，新科目使用规范化名称的 SHA-256 前 12 位生成 `subject_<hash>`；
+- `name`：规范科目名称；
+- `normalized_name`：经过 Unicode NFKC、大小写、空白和常见分隔符归一化后的唯一名称；
+- `aliases`：可匹配的别名数组，例如“高数”“大学高数”归入“高等数学”；
+- `source`：`system`、`ai` 或 `user`；
+- `created_by_user_id`：用户创建的新类别来源，仅用于审计，不限制其他用户复用；
+- `is_active`、`created_at`、`updated_at`。
+
+`KnowledgeRepository`、`KnowledgeDocument`、`GeneratedResource` 和 `Question` 增加 `subject_category_id`。原有 `subject` 字符串继续保留为展示快照和兼容字段，但类别身份、去重和接口传递以类别记录为准。
+
+新增 `SubjectCategoryRegistry`：先匹配规范名称和 aliases，再决定是否创建类别。新类别编码必须确定性生成，并依赖数据库唯一约束处理并发创建；不得直接把模型输出当作编码。
+
 `knowledge_documents` 增加：
 
 - `detected_subject`；
@@ -86,6 +102,7 @@
 - `classification_candidates` JSON；
 - `classification_evidence`；
 - `classification_language`；
+- `detected_subject_category_id`；
 - `subject_source`，取值为 `ai` 或 `user`；
 - `subject_confirmed_at`。
 
@@ -105,6 +122,8 @@
 
 分类提示要求依据资料内容，不得根据文件名猜测；若资料跨学科，选择最主要课程并把次要方向放入候选项。
 
+分类结果在自动采用或人工确认前交给 `SubjectCategoryRegistry` 解析。已有名称或别名复用原类别；列表外的规范新科目创建新类别并返回稳定 `category_code`。例如“经济学”首次出现时可能创建 `subject_8f2c...`，以后同名或已登记别名均复用同一类别。
+
 ### 知识库归档
 
 上传 ChatDoc 时不传 `repoIds`。分类确认后才创建或复用本地 `knowledge_repositories` 记录及讯飞知识库，并调用 `repo/file/add` 将文件加入目标知识库。
@@ -116,7 +135,9 @@
 - `POST /api/knowledge/documents`：`subject` 改为可选并支持无科目上传；前端对每份文件独立调用。
 - `POST /api/knowledge/documents/{document_id}/subject/confirm`：确认或修改待确认科目并恢复任务。
 - `PATCH /api/knowledge/documents/{document_id}/subject`：迁移已确认或已完成资料的科目。
-- 文档列表和详情返回 `classification` 对象及 `requires_subject_confirmation`。
+- `GET /api/subject-categories`：返回可用类别的 `id`、`category_code`、名称和别名。
+- `/api/subjects` 保持现有 `subjects` 字符串数组，并增加 `categories` 对象数组，避免破坏现有页面。
+- 文档列表和详情返回 `subject_category`、`classification` 对象及 `requires_subject_confirmation`。
 
 所有科目操作必须校验 `user_id` 和资料所有权。
 
@@ -181,6 +202,8 @@
 - 用户确认后从正确检查点继续；
 - 分类失败降级为人工确认；
 - 内容哈希跨科目去重；
+- 已有类别与别名能够复用同一 `category_code`，列表外科目只创建一次稳定类别；
+- 并发确认同一新科目不会创建重复类别；
 - 知识库添加和已完成资料迁移保持远端与本地一致；
 - 自动重试仅覆盖瞬时错误且最多三次；
 - 用户不能确认或修改他人的资料；
