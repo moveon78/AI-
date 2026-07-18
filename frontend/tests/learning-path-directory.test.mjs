@@ -24,7 +24,7 @@ test('学习路径 API 支持目录范围与任务编辑', () => {
 })
 
 test('学习路径路由渲染目录驱动的新页面', () => {
-  const source = readFileSync('src/router/index.js', 'utf8')
+  const source = readSource('src/router/index.js')
   assert.match(source, /import LearningPath from '..\/views\/LearningPath\.vue'/)
   assert.match(source, /path: '\/learning-plan',[\s\S]*component: LearningPath/)
 })
