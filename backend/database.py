@@ -331,6 +331,23 @@ class ChatConversation(Base):
     user = relationship("User", backref="chat_conversations")
 
 
+class TutorKnowledgeCard(Base):
+    __tablename__ = "tutor_knowledge_cards"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    conversation_key = Column(String, index=True, nullable=True)
+    subject = Column(String, nullable=True)
+    title = Column(String, default="本轮知识概括", nullable=False)
+    summary = Column(Text, default="", nullable=False)
+    keywords = Column(JSON, default=list)
+    source_messages = Column(JSON, default=list)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="tutor_knowledge_cards")
+
+
 class KnowledgeTree(Base):
     __tablename__ = "knowledge_trees"
     __table_args__ = (UniqueConstraint("user_id", "question_id", name="uq_knowledge_tree_user_question"),)

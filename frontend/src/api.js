@@ -268,6 +268,9 @@ export default {
 
   getKnowledgeTree: (questionId, userId) => api.get(`/knowledge-trees/questions/${questionId}`, { params: { user_id: userId } }),
   createKnowledgeCard: (data) => api.post('/knowledge-trees/cards', data, withSilentError()),
+  createTutorKnowledgeCard: (data) => api.post('/tutor/knowledge-cards', data, withSilentError({ timeout: 120000 })),
+  getTutorKnowledgeCards: (userId, params) => api.get('/tutor/knowledge-cards', { params: { user_id: userId, ...params } }),
+  deleteTutorKnowledgeCard: (cardId, userId) => api.delete(`/tutor/knowledge-cards/${cardId}`, withSilentError({ params: { user_id: userId } })),
   getKnowledgeCard: (cardId, userId) => api.get(`/knowledge-cards/${cardId}`, { params: { user_id: userId } }),
   getKnowledgeCardMessages: (cardId, userId) => api.get(`/knowledge-cards/${cardId}/messages`, { params: { user_id: userId } }),
   updateKnowledgeCard: (cardId, data, userId) => api.patch(`/knowledge-cards/${cardId}`, data, { params: { user_id: userId } }),

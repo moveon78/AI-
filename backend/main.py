@@ -17,7 +17,7 @@ from database import (
     get_db, init_db, SessionLocal, User, Question, QuestionBank, PracticeRecord, LearningProgress, LearningDiagnosis, ReviewTask, ReviewHistory,
     StudentProfile, LearningPath, GeneratedResource, ImportRecord,
     CourseMaterial, KnowledgeChunk, AgentWorkflowLog, LearningEvaluation, ChatConversation,
-    KnowledgeTree, KnowledgeCard, KnowledgeCardMessage
+    KnowledgeTree, KnowledgeCard, KnowledgeCardMessage, TutorKnowledgeCard
 )
 from question_bank_seed import ensure_extended_question_bank, backfill_question_categories, infer_question_category
 from schemas import (
@@ -756,6 +756,143 @@ def get_or_create_conversation(db: Session, user_id: int, scenario: str,
 # --- 题目知识探索树 ---
 
 MAX_KNOWLEDGE_CARD_CHILDREN = 5
+TUTOR_KNOWLEDGE_CARD_SUMMARY_LIMIT = 120
+TUTOR_KNOWLEDGE_CARD_MATERIAL_LIMIT = 16000
+
+
+def _normalize_tutor_card_messages(raw_messages) -> list[dict]:
+    messages = []
+    for item in raw_messages if isinstance(raw_messages, list) else []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip()
+        content = str(item.get("content") or "").strip()
+        if role not in {"user", "assistant"} or not content:
+            continue
+        messages.append({"role": role, "content": content})
+    return messages
+
+
+def _tutor_card_material(messages: list[dict]) -> str:
+    if not messages:
+        return ""
+    prepared_messages = []
+    for index, item in enumerate(messages, start=1):
+        role_label = "学生" if item["role"] == "user" else "AI 导师"
+        label = f"第 {index} 轮 {role_label}："
+        prepared_messages.append((label, re.sub(r"\s+", " ", item["content"]).strip()))
+    reserved_length = sum(len(label) for label, _ in prepared_messages) + max(0, len(prepared_messages) - 1)
+    max_per_message = max(1, (TUTOR_KNOWLEDGE_CARD_MATERIAL_LIMIT - reserved_length) // len(prepared_messages))
+    parts = []
+    for label, content in prepared_messages:
+        if len(content) > max_per_message:
+            content = f"{content[:max_per_message - 1]}…"
+        parts.append(f"{label}{content}")
+    return "\n".join(parts)
+
+
+def _serialize_tutor_knowledge_card(card: TutorKnowledgeCard, include_source: bool = False) -> dict:
+    payload = {
+        "id": card.id,
+        "conversation_key": card.conversation_key,
+        "subject": card.subject or "",
+        "title": card.title or "本轮知识概括",
+        "summary": card.summary or "",
+        "keywords": card.keywords or [],
+        "created_at": str(card.created_at),
+        "updated_at": str(card.updated_at),
+    }
+    if include_source:
+        payload["source_messages"] = card.source_messages or []
+    return payload
+
+
+async def _build_tutor_knowledge_card_metadata(messages: list[dict], subject: str) -> dict:
+    material = _tutor_card_material(messages)
+    title_hint = f"{subject} · 本轮知识概括" if subject else "本轮知识概括"
+    metadata = _knowledge_metadata(material, title_hint)
+    try:
+        prompt = (
+            "请根据下面完整的 AI 辅导问答，生成一张简短学习知识卡片。"
+            "必须综合所有轮次，不要只复述最后一句。只输出 JSON："
+            "title（不超过18字）、keywords（1-3个字符串）、summary（不超过120字）。\n\n"
+            f"会话记录：\n{material}"
+        )
+        result = await ai_client.chat("你是学习内容整理助手。", prompt, temperature=0.2)
+        parsed = extract_json_payload(result) or {}
+        if isinstance(parsed, dict):
+            title = str(parsed.get("title") or "").strip()
+            summary = str(parsed.get("summary") or "").strip()
+            raw_keywords = parsed.get("keywords")
+            if title:
+                metadata["title"] = title[:48]
+            if summary:
+                metadata["summary"] = summary
+            if isinstance(raw_keywords, list):
+                keywords = [str(item).strip() for item in raw_keywords if str(item).strip()]
+                if keywords:
+                    metadata["keywords"] = keywords[:3]
+    except Exception:
+        pass
+    metadata["summary"] = re.sub(r"\s+", " ", metadata["summary"]).strip()[:TUTOR_KNOWLEDGE_CARD_SUMMARY_LIMIT]
+    metadata["title"] = str(metadata["title"] or "本轮知识概括").strip()[:48] or "本轮知识概括"
+    metadata["keywords"] = list(metadata.get("keywords") or [])[:3]
+    return metadata
+
+
+def _tutor_card_query(db: Session, user_id: int, conversation_key: str | None):
+    query = db.query(TutorKnowledgeCard).filter(TutorKnowledgeCard.user_id == user_id)
+    if conversation_key is None:
+        return query.filter(TutorKnowledgeCard.conversation_key.is_(None))
+    return query.filter(TutorKnowledgeCard.conversation_key == conversation_key)
+
+
+@app.post("/api/tutor/knowledge-cards")
+async def create_tutor_knowledge_card(body: dict, db: Session = Depends(get_db)):
+    user_id = int(body.get("user_id") or 0)
+    if not user_id or not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+    messages = _normalize_tutor_card_messages(body.get("messages"))
+    if not any(item["role"] == "user" for item in messages) or not any(item["role"] == "assistant" for item in messages):
+        raise HTTPException(status_code=400, detail="请先完成至少一轮问答后再生成知识卡片")
+
+    conversation_key = str(body.get("conversation_key") or "").strip() or None
+    subject = str(body.get("subject") or "").strip()[:80] or None
+    metadata = await _build_tutor_knowledge_card_metadata(messages, subject or "")
+    card = TutorKnowledgeCard(
+        user_id=user_id,
+        conversation_key=conversation_key,
+        subject=subject,
+        title=metadata["title"],
+        summary=metadata["summary"],
+        keywords=metadata["keywords"],
+        source_messages=messages,
+    )
+    db.add(card)
+    db.commit()
+    db.refresh(card)
+    return {"card": _serialize_tutor_knowledge_card(card, include_source=True)}
+
+
+@app.get("/api/tutor/knowledge-cards")
+def list_tutor_knowledge_cards(user_id: int, conversation_key: Optional[str] = None, db: Session = Depends(get_db)):
+    cards = _tutor_card_query(db, user_id, conversation_key).order_by(
+        TutorKnowledgeCard.updated_at.desc(), TutorKnowledgeCard.id.desc()
+    ).all()
+    return {"cards": [_serialize_tutor_knowledge_card(card) for card in cards]}
+
+
+@app.delete("/api/tutor/knowledge-cards/{card_id}")
+def delete_tutor_knowledge_card(card_id: int, user_id: int, db: Session = Depends(get_db)):
+    card = db.query(TutorKnowledgeCard).filter(
+        TutorKnowledgeCard.id == card_id,
+        TutorKnowledgeCard.user_id == user_id,
+    ).first()
+    if not card:
+        raise HTTPException(status_code=404, detail="知识卡片不存在或无权访问")
+    db.delete(card)
+    db.commit()
+    return {"deleted_id": card_id}
 
 
 def _knowledge_metadata(text_value: str, title_hint: str = "") -> dict:

@@ -27,6 +27,44 @@
       </div>
     </el-drawer>
 
+    <el-drawer v-model="knowledgeCardsOpen" direction="rtl" size="min(92vw, 420px)" class="knowledge-card-drawer">
+      <template #header>
+        <div class="knowledge-card-drawer-head">
+          <div>
+            <p class="eyebrow">当前会话</p>
+            <h3>知识卡片总览</h3>
+          </div>
+          <span>{{ knowledgeCards.length }} 张</span>
+        </div>
+      </template>
+      <div class="knowledge-card-drawer-body">
+        <div class="knowledge-card-drawer-actions">
+          <p>卡片会依据本轮全部问答和 AI 回复生成简短概括。</p>
+          <button type="button" :disabled="!knowledgeCards.length || knowledgeCardsLoading" @click="exportKnowledgeCards">导出 Markdown</button>
+        </div>
+        <el-skeleton v-if="knowledgeCardsLoading" :rows="5" animated />
+        <el-empty v-else-if="!knowledgeCards.length" description="暂无知识卡片，完成问答后可在回答下方生成" />
+        <div v-else class="knowledge-card-list">
+          <article v-for="card in knowledgeCards" :key="card.id" class="knowledge-card-item">
+            <div class="knowledge-card-item-head">
+              <div>
+                <span>{{ card.subject || selectedSubject || 'AI 辅导' }}</span>
+                <h4>{{ card.title }}</h4>
+              </div>
+              <button type="button" :disabled="deletingKnowledgeCardId === card.id" @click="deleteTutorKnowledgeCard(card)">删除</button>
+            </div>
+            <p>{{ card.summary }}</p>
+            <div class="knowledge-card-item-foot">
+              <div class="tag-cloud compact">
+                <span v-for="keyword in card.keywords" :key="keyword" class="topic-tag">{{ keyword }}</span>
+              </div>
+              <time>{{ formatKnowledgeCardTime(card.created_at) }}</time>
+            </div>
+          </article>
+        </div>
+      </div>
+    </el-drawer>
+
     <section class="tutor-workspace" :class="{ 'without-collaboration': !collaborationPanelVisible }">
       <section class="section-card tutor-chat-card">
         <div class="chat-head">
@@ -81,7 +119,7 @@
                   <button type="button" @click="regenerateMessage(index)">重新生成</button>
                   <button type="button" @click="focusMessageForFollowup(msg)">深入追问</button>
                   <button type="button" @click="addMessageToReview(msg)">加入复盘</button>
-                  <button type="button" @click="createKnowledgeCardFromMessage(msg)">生成知识卡片</button>
+                  <button type="button" :disabled="streaming || creatingKnowledgeCard" @click="createKnowledgeCardFromMessage(msg)">{{ creatingKnowledgeCard ? '归纳中...' : '生成知识卡片' }}</button>
                 </div>
                 <div class="followup-list" aria-label="快捷追问">
                   <button
@@ -149,6 +187,14 @@
         />
         <p class="helper-copy">上下文越明确，AI 讲解越贴近你的问题。</p>
 
+        <section class="knowledge-card-overview" aria-label="知识卡片一览">
+          <div>
+            <span>知识卡片一览</span>
+            <strong>{{ knowledgeCards.length }} 张</strong>
+          </div>
+          <button type="button" :disabled="streaming" @click="openKnowledgeCards">查看总览</button>
+        </section>
+
         <div v-if="collaborationActions.length" class="collaboration-actions">
           <button v-for="action in collaborationActions" :key="action.key" type="button" :disabled="streaming" @click="action.run">
             {{ action.label }}
@@ -190,6 +236,13 @@
             :disabled="streaming"
           />
           <p class="helper-copy">上下文越明确，AI 讲解越贴近你的问题。</p>
+          <section class="knowledge-card-overview" aria-label="知识卡片一览">
+            <div>
+              <span>知识卡片一览</span>
+              <strong>{{ knowledgeCards.length }} 张</strong>
+            </div>
+            <button type="button" :disabled="streaming" @click="openKnowledgeCards">查看总览</button>
+          </section>
           <div v-if="collaborationActions.length" class="collaboration-actions">
             <button v-for="action in collaborationActions" :key="action.key" type="button" :disabled="streaming" @click="action.run">
               {{ action.label }}
@@ -220,7 +273,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
 
@@ -242,6 +295,12 @@ const manualCollaborationOpen = ref(false)
 const historyOpen = ref(false)
 const activeConversationKey = ref(localStorage.getItem('activeTutorConversationKey') || '')
 const conversationList = ref([])
+const knowledgeCards = ref([])
+const knowledgeCardsOpen = ref(false)
+const knowledgeCardsLoading = ref(false)
+const creatingKnowledgeCard = ref(false)
+const deletingKnowledgeCardId = ref(null)
+const knowledgeCardsRequestId = ref(0)
 const subjects = ref([])
 const retryPrompt = ref('')
 const followLatest = ref(true)
@@ -279,6 +338,7 @@ const collaborationActions = computed(() => [
 ].filter((action) => action.show).slice(0, 3))
 const hasCollaborationContent = computed(() => Boolean(
   contextNote.value.trim()
+  || hasUserMessages.value
   || collaborationActions.value.length
   || relatedTopics.value.length
   || activeLearningStage.value
@@ -299,7 +359,7 @@ onMounted(async () => {
   if (typeof route.query.subject === 'string' && route.query.subject) selectedSubject.value = route.query.subject
   if (typeof route.query.context === 'string' && route.query.context) contextNote.value = route.query.context
   if (typeof route.query.prompt === 'string' && route.query.prompt) inputMsg.value = route.query.prompt
-  await Promise.all([loadSubjects(), loadConversation(), loadConversationList()])
+  await Promise.all([loadSubjects(), loadConversation(), loadConversationList(), loadTutorKnowledgeCards()])
   snapshotSubjectReady.value = true
   await loadLearningSnapshot()
 })
@@ -640,6 +700,9 @@ async function newConversation() {
   }
   activeConversationKey.value = `tutor_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
   localStorage.setItem('activeTutorConversationKey', activeConversationKey.value)
+  knowledgeCardsRequestId.value++
+  knowledgeCards.value = []
+  knowledgeCardsOpen.value = false
   messages.value = [{ role: 'assistant', content: '你好，我是你的 AI 学习导师。你可以直接问概念、贴题目或告诉我卡住的步骤。' }]
   inputMsg.value = ''
   retryPrompt.value = ''
@@ -671,6 +734,7 @@ async function openConversation(conversationKey) {
   else localStorage.removeItem('activeTutorConversationKey')
   historyOpen.value = false
   await loadConversation()
+  await loadTutorKnowledgeCards()
 }
 
 function formatConversationTime(value) {
@@ -726,28 +790,131 @@ async function addMessageToReview(message) {
   }
 }
 
-async function createKnowledgeCardFromMessage(message) {
-  const questionId = Number(route.query.question_id)
-  if (!Number.isInteger(questionId) || questionId <= 0) {
-    ElMessage.warning('请从具体题目进入后再生成知识卡片')
+async function loadTutorKnowledgeCards(conversationKey = activeConversationKey.value) {
+  const requestId = ++knowledgeCardsRequestId.value
+  const conversationKeySnapshot = conversationKey || ''
+  if (!user.value.id) {
+    if (requestId === knowledgeCardsRequestId.value && conversationKeySnapshot === activeConversationKey.value) knowledgeCards.value = []
     return
   }
-  if (!message?.content) return
+
+  knowledgeCardsLoading.value = true
+  try {
+    const result = await api.getTutorKnowledgeCards(user.value.id, {
+      conversation_key: conversationKeySnapshot || undefined
+    })
+    if (requestId !== knowledgeCardsRequestId.value || conversationKeySnapshot !== activeConversationKey.value) return
+    knowledgeCards.value = result.cards || []
+  } catch {
+    if (requestId !== knowledgeCardsRequestId.value || conversationKeySnapshot !== activeConversationKey.value) return
+    knowledgeCards.value = []
+  } finally {
+    if (requestId === knowledgeCardsRequestId.value && conversationKeySnapshot === activeConversationKey.value) {
+      knowledgeCardsLoading.value = false
+    }
+  }
+}
+
+async function openKnowledgeCards() {
+  knowledgeCardsOpen.value = true
+  await loadTutorKnowledgeCards()
+}
+
+async function createKnowledgeCardFromMessage(message) {
+  if (!message?.content || streaming.value || creatingKnowledgeCard.value) return
+  if (!user.value.id) {
+    ElMessage.warning('请先登录后再生成知识卡片')
+    return
+  }
+
+  const sourceMessages = messages.value
+    .filter(item => !item.streaming)
+    .map(item => ({
+      role: item.role,
+      content: item.content || ''
+    }))
+  if (!sourceMessages.some(item => item.role === 'user') || !sourceMessages.some(item => item.role === 'assistant')) {
+    ElMessage.warning('请先完成至少一轮问答后再生成知识卡片')
+    return
+  }
+
+  const conversationKeySnapshot = activeConversationKey.value
+  creatingKnowledgeCard.value = true
 
   try {
-    const result = await api.createKnowledgeCard({
+    const result = await api.createTutorKnowledgeCard({
       user_id: user.value.id,
-      question_id: questionId,
-      source_content: message.content
+      conversation_key: conversationKeySnapshot || null,
+      subject: selectedSubject.value || null,
+      messages: sourceMessages
     })
-    ElMessage.success('已创建知识卡片')
-    router.push({
-      path: `/knowledge-exploration/${questionId}`,
-      query: { card: result.card.id }
-    })
+    if (conversationKeySnapshot === activeConversationKey.value) {
+      knowledgeCards.value = [result.card, ...knowledgeCards.value.filter(card => card.id !== result.card.id)]
+    }
+    ElMessage.success('已根据本轮完整问答生成知识卡片')
   } catch (error) {
     ElMessage.warning(error?.response?.data?.detail || '创建知识卡片失败，请稍后再试')
+  } finally {
+    creatingKnowledgeCard.value = false
   }
+}
+
+async function deleteTutorKnowledgeCard(card) {
+  if (!card?.id || !user.value.id || deletingKnowledgeCardId.value) return
+  try {
+    await ElMessageBox.confirm('删除后将无法恢复这张知识卡片，确定继续吗？', '删除知识卡片', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消'
+    })
+    deletingKnowledgeCardId.value = card.id
+    await api.deleteTutorKnowledgeCard(card.id, user.value.id)
+    knowledgeCards.value = knowledgeCards.value.filter(item => item.id !== card.id)
+    ElMessage.success('知识卡片已删除')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.warning(error?.response?.data?.detail || '删除知识卡片失败，请稍后再试')
+  } finally {
+    deletingKnowledgeCardId.value = null
+  }
+}
+
+function exportKnowledgeCards() {
+  if (!knowledgeCards.value.length) {
+    ElMessage.warning('请先生成知识卡片后再导出')
+    return
+  }
+  const subjectLabel = selectedSubject.value || knowledgeCards.value[0]?.subject || 'AI 辅导'
+  const markdown = [
+    `# ${subjectLabel} · 本轮知识卡片`,
+    '',
+    `导出时间：${new Date().toLocaleString('zh-CN')}`,
+    '',
+    ...knowledgeCards.value.flatMap((card, index) => [
+      `## ${index + 1}. ${card.title}`,
+      '',
+      card.summary,
+      '',
+      `关键词：${(card.keywords || []).join('、') || '暂无'}`,
+      `生成时间：${formatKnowledgeCardTime(card.created_at)}`,
+      ''
+    ])
+  ].join('\n')
+  const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `AI辅导知识卡片-${new Date().toISOString().slice(0, 10)}.md`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+  ElMessage.success('知识卡片已导出为 Markdown')
+}
+
+function formatKnowledgeCardTime(value) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
 }
 
 function clearConversation() {
@@ -1676,6 +1843,146 @@ function renderContent(text) {
   display: grid;
   gap: 14px;
   padding: 20px;
+}
+
+.knowledge-card-overview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid rgba(196, 207, 255, 0.92);
+  border-radius: 10px;
+  background: rgba(246, 248, 255, 0.92);
+}
+
+.knowledge-card-overview div {
+  display: grid;
+  gap: 3px;
+}
+
+.knowledge-card-overview span {
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+}
+
+.knowledge-card-overview strong {
+  color: var(--ink-strong);
+  font-size: 0.82rem;
+}
+
+.knowledge-card-overview button,
+.knowledge-card-drawer-actions button,
+.knowledge-card-item-head button {
+  appearance: none;
+  padding: 6px 9px;
+  color: var(--brand-700);
+  font-size: 0.72rem;
+  border: 1px solid rgba(172, 191, 246, 0.96);
+  border-radius: 7px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.knowledge-card-overview button:disabled,
+.knowledge-card-drawer-actions button:disabled,
+.knowledge-card-item-head button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.knowledge-card-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 12px;
+}
+
+.knowledge-card-drawer-head h3 {
+  margin: 3px 0 0;
+  color: var(--ink-strong);
+  font-size: 1rem;
+}
+
+.knowledge-card-drawer-head > span {
+  padding: 4px 8px;
+  color: var(--brand-700);
+  font-size: 0.72rem;
+  border-radius: 999px;
+  background: rgba(238, 242, 255, 0.92);
+}
+
+.knowledge-card-drawer-body,
+.knowledge-card-list {
+  display: grid;
+  gap: 12px;
+}
+
+.knowledge-card-drawer-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(84, 88, 96, 0.08);
+}
+
+.knowledge-card-drawer-actions p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+  line-height: 1.6;
+}
+
+.knowledge-card-item {
+  padding: 14px;
+  border: 1px solid rgba(219, 225, 239, 0.92);
+  border-radius: 12px;
+  background: rgba(251, 250, 247, 0.82);
+}
+
+.knowledge-card-item-head,
+.knowledge-card-item-foot {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.knowledge-card-item-head span,
+.knowledge-card-item-foot time {
+  color: var(--ink-faint);
+  font-size: 0.7rem;
+}
+
+.knowledge-card-item-head h4 {
+  margin: 5px 0 0;
+  color: var(--ink-strong);
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.knowledge-card-item-head button {
+  flex: 0 0 auto;
+  color: #a74343;
+  border-color: rgba(225, 169, 169, 0.9);
+}
+
+.knowledge-card-item > p {
+  margin: 12px 0;
+  color: var(--ink-default);
+  font-size: 0.8rem;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+
+.knowledge-card-item-foot {
+  align-items: center;
+}
+
+.knowledge-card-item-foot .tag-cloud {
+  margin: 0;
 }
 
 @media (max-width: 900px) {
