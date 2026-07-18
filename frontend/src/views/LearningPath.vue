@@ -230,7 +230,12 @@ function continueCurrentPractice(stage) {
   const task = stage?.tasks?.find(item => !item.completed)
   router.push({
     path: '/practice-center',
-    query: { tab: 'bank', bank_id: String(selectedDirectoryId.value), topic: task?.topic || stage?.topics?.[0] || '' }
+    query: {
+      tab: 'bank',
+      bank_scope: 'custom',
+      bank_id: String(selectedDirectoryId.value),
+      topic: task?.topic || stage?.topics?.[0] || ''
+    }
   })
 }
 

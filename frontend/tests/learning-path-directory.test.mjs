@@ -28,3 +28,9 @@ test('学习路径路由渲染目录驱动的新页面', () => {
   assert.match(source, /import LearningPath from '..\/views\/LearningPath\.vue'/)
   assert.match(source, /path: '\/learning-plan',[\s\S]*component: LearningPath/)
 })
+
+test('继续当前练习会带着自建题库范围进入对应目录', () => {
+  const source = readSource('src/views/LearningPath.vue')
+  assert.match(source, /bank_scope:\s*'custom'/)
+  assert.match(source, /bank_id:\s*String\(selectedDirectoryId\.value\)/)
+})
