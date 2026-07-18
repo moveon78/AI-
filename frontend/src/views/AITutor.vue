@@ -1,103 +1,43 @@
 <template>
   <div class="page-stack tutor-page">
-    <section class="tutor-hero section-card">
-      <div v-if="linkedHint" class="linked-banner">
-        <el-tag type="primary" effect="plain">联动入口</el-tag>
-        <span>{{ linkedHint }}</span>
+    <section class="tutor-titlebar section-card">
+      <div class="titlebar-brand">
+        <span class="titlebar-mark">AI</span>
+        <h2>AI 辅导</h2>
       </div>
-
-      <div class="tutor-hero-main">
-        <div class="tutor-hero-icon">
-          <el-icon><MagicStick /></el-icon>
-        </div>
-
-        <div class="tutor-hero-copy">
-          <h2>AI 智能辅导</h2>
-          <p>把题目、概念或困惑直接丢给我，我会结合你的学习画像和当前上下文，给出分步骤讲解。</p>
-        </div>
-
-        <div class="tutor-hero-stats">
-          <article>
-            <span>总练习</span>
-            <strong>{{ stats.total_questions || 0 }}</strong>
-          </article>
-          <article>
-            <span>正确率</span>
-            <strong>{{ formatPercent(stats.accuracy || 0) }}</strong>
-          </article>
-        </div>
+      <div class="titlebar-actions">
+        <el-select v-model="selectedSubject" size="small" placeholder="当前科目" class="subject-select">
+          <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
+        </el-select>
+        <button type="button" @click="newConversation">新建对话</button>
+        <button type="button" @click="toggleContext">上下文</button>
       </div>
     </section>
 
-    <section class="tutor-layout">
-      <aside class="tutor-left">
-        <section class="section-card tutor-side-card">
-          <h3>辅导上下文</h3>
-          <el-select v-model="selectedSubject" placeholder="当前科目" clearable>
-            <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
-          </el-select>
-          <el-input
-            v-model="contextNote"
-            type="textarea"
-            :rows="4"
-            placeholder="补充上下文，例如：我在做递归题，卡在终止条件；或者贴出你正在看的题干。"
-          />
-          <p class="helper-copy">上下文越明确，AI 讲解越贴近你的问题。</p>
-        </section>
-
-        <section class="section-card tutor-side-card">
-          <h3>建议提问</h3>
-          <div class="suggestion-list">
-            <button
-              v-for="(prompt, index) in suggestedPrompts"
-              :key="index"
-              type="button"
-              class="suggestion-chip"
-              @click="applyPrompt(prompt)"
-            >
-              {{ prompt }}
-            </button>
-          </div>
-        </section>
-
-        <section class="section-card tutor-side-card">
-          <h3>最近状态</h3>
-          <div class="status-list">
-            <div class="status-row">
-              <span>画像完整度</span>
-              <strong>{{ profileCompleteness }}</strong>
-            </div>
-            <div class="status-row">
-              <span>科目数</span>
-              <strong>{{ subjects.length }}</strong>
-            </div>
-            <div class="status-row">
-              <span>当前模式</span>
-              <strong>{{ streaming ? '流式讲解中' : '等待提问' }}</strong>
-            </div>
-            <div class="status-row">
-              <span>辅导模式</span>
-              <strong>{{ tutorModeLabel }}</strong>
-            </div>
-          </div>
-        </section>
-      </aside>
-
+    <section class="tutor-workspace">
       <section class="section-card tutor-chat-card">
         <div class="chat-head">
           <div>
-            <h3>即时辅导对话</h3>
-            <p>提问越具体，讲解会越贴近你的当前重点。</p>
+            <p class="eyebrow">当前对话</p>
+            <h3>把困惑说具体一点</h3>
           </div>
-          <div class="chat-head-actions">
-            <button type="button" @click="copyLatestAnswer" :disabled="!latestAssistantMessage">复制最近回答</button>
-            <button type="button" @click="clearConversation" :disabled="streaming || messages.length <= 1">清空对话</button>
-          </div>
+          <span v-if="linkedHint" class="linked-hint">{{ linkedHint }}</span>
         </div>
 
-        <div class="chat-messages" ref="msgContainer">
-          <div v-if="messages.length === 1" class="chat-empty">
-            从左侧选择一个建议问题，或在下方输入你的问题。
+        <div ref="msgContainer" class="chat-scroll-area">
+          <div v-if="!hasUserMessages" class="chat-empty">
+            <p>从一个问题开始，我会结合当前学习上下文一步步陪你梳理。</p>
+            <div class="suggestion-list">
+              <button
+                v-for="(prompt, index) in suggestedPrompts.slice(0, 3)"
+                :key="index"
+                type="button"
+                class="suggestion-chip"
+                @click="applyPrompt(prompt)"
+              >
+                {{ prompt }}
+              </button>
+            </div>
           </div>
 
           <div v-for="(msg, index) in messages" :key="index" class="chat-row" :class="msg.role">
@@ -106,19 +46,41 @@
               <span v-else>我</span>
             </div>
 
-            <div class="chat-bubble" :class="{ user: msg.role === 'user', streaming: msg.streaming }">
-              <div v-html="renderContent(msg.content)"></div>
-              <div v-if="msg.citations?.length" class="citation-strip">
-                <strong>引用资料</strong>
-                <span
-                  v-for="cite in msg.citations"
-                  :key="cite.chunk_id"
-                  class="citation-chip"
-                >
-                  {{ cite.title }} / {{ cite.chapter || '未分章' }}
-                </span>
+            <div class="chat-message">
+              <div class="chat-bubble" :class="{ user: msg.role === 'user', streaming: msg.streaming }">
+                <div v-html="renderContent(msg.content)"></div>
+                <div v-if="msg.citations?.length" class="citation-strip">
+                  <strong>引用资料</strong>
+                  <span
+                    v-for="cite in msg.citations"
+                    :key="cite.chunk_id"
+                    class="citation-chip"
+                  >
+                    {{ cite.title }} / {{ cite.chapter || '未分章' }}
+                  </span>
+                </div>
+                <span v-if="msg.streaming" class="cursor-blink">|</span>
               </div>
-              <div v-if="msg.streaming" class="cursor-blink">|</div>
+
+              <template v-if="msg.role === 'assistant' && !msg.streaming">
+                <div class="message-actions" aria-label="回答操作">
+                  <button type="button" @click="copyMessage(msg)">复制</button>
+                  <button type="button" @click="regenerateMessage(index)">重新生成</button>
+                  <button type="button" @click="focusMessageForFollowup(msg)">深入追问</button>
+                  <button type="button" @click="addMessageToReview(msg)">加入复盘</button>
+                  <button type="button" @click="createKnowledgeCardFromMessage(msg)">生成知识卡片</button>
+                </div>
+                <div class="followup-list" aria-label="快捷追问">
+                  <button
+                    v-for="prompt in followUpTags.slice(0, 3)"
+                    :key="prompt"
+                    type="button"
+                    @click="focusMessageForFollowup(msg)"
+                  >
+                    {{ prompt }}
+                  </button>
+                </div>
+              </template>
             </div>
           </div>
 
@@ -156,49 +118,74 @@
         </div>
       </section>
 
-      <aside class="tutor-right">
-        <section class="section-card tutor-side-card">
-          <h3>当前重点</h3>
-          <div class="focus-dot-row">
-            <i></i>
-            <strong>真正理解</strong>
+      <aside v-show="contextOpen" class="tutor-context-panel section-card">
+        <div class="context-panel-head">
+          <div>
+            <p class="eyebrow">学习上下文</p>
+            <h3>让回答更贴近当前进度</h3>
           </div>
-          <p class="helper-copy">AI 会优先用更适合理解概念的方式解释问题。</p>
-        </section>
+          <button type="button" class="context-close" @click="toggleContext">收起</button>
+        </div>
+        <el-input
+          v-model="contextNote"
+          type="textarea"
+          :rows="4"
+          placeholder="补充题目、卡点或当前目标…"
+        />
+        <p class="helper-copy">上下文越明确，AI 讲解越贴近你的问题。</p>
 
-        <section class="section-card tutor-side-card">
-          <h3>推荐追问</h3>
-          <div class="tag-cloud">
-            <button v-for="tag in followUpTags" :key="tag" type="button" class="follow-tag" @click="applyPrompt(tag)">
-              {{ tag }}
-            </button>
-          </div>
-        </section>
+        <el-collapse class="context-collapse">
+          <el-collapse-item title="学习路径" name="path">
+            <strong>{{ relatedPathLabel }}</strong>
+            <button type="button" class="context-link" @click="openLearningPlan">跳转学习路径</button>
+          </el-collapse-item>
+          <el-collapse-item title="当前阶段" name="stage">
+            <strong>{{ relatedStageLabel }}</strong>
+            <p>围绕这一阶段继续提问，回答会更连贯。</p>
+          </el-collapse-item>
+          <el-collapse-item title="知识点" name="topics">
+            <div class="tag-cloud compact">
+              <span v-for="topic in relatedTopics" :key="topic" class="topic-tag">{{ topic }}</span>
+            </div>
+            <button type="button" class="context-link" @click="openKnowledgeGraph">跳转知识图谱</button>
+          </el-collapse-item>
+        </el-collapse>
+      </aside>
 
-        <section class="section-card tutor-side-card">
-          <h3>关联学习</h3>
-          <div class="related-block">
+      <el-drawer v-model="contextOpen" direction="rtl" :with-header="false" size="min(90vw, 360px)" class="context-drawer">
+        <div class="drawer-context-content">
+          <div class="context-panel-head">
             <div>
-              <span>当前路径</span>
+              <p class="eyebrow">学习上下文</p>
+              <h3>让回答更贴近当前进度</h3>
+            </div>
+            <button type="button" class="context-close" @click="toggleContext">关闭</button>
+          </div>
+          <el-input
+            v-model="contextNote"
+            type="textarea"
+            :rows="4"
+            placeholder="补充题目、卡点或当前目标…"
+          />
+          <p class="helper-copy">上下文越明确，AI 讲解越贴近你的问题。</p>
+          <el-collapse class="context-collapse">
+            <el-collapse-item title="学习路径" name="mobile-path">
               <strong>{{ relatedPathLabel }}</strong>
-            </div>
-            <div>
-              <span>当前阶段</span>
+              <button type="button" class="context-link" @click="openLearningPlan">跳转学习路径</button>
+            </el-collapse-item>
+            <el-collapse-item title="当前阶段" name="mobile-stage">
               <strong>{{ relatedStageLabel }}</strong>
-            </div>
-            <div>
-              <span>关联主题</span>
+              <p>围绕这一阶段继续提问，回答会更连贯。</p>
+            </el-collapse-item>
+            <el-collapse-item title="知识点" name="mobile-topics">
               <div class="tag-cloud compact">
                 <span v-for="topic in relatedTopics" :key="topic" class="topic-tag">{{ topic }}</span>
               </div>
-            </div>
-          </div>
-          <div class="quick-actions">
-            <button type="button" @click="openLearningPlan">查看学习路径</button>
-            <button type="button" @click="openKnowledgeGraph">查看知识图谱</button>
-          </div>
-        </section>
-      </aside>
+              <button type="button" class="context-link" @click="openKnowledgeGraph">跳转知识图谱</button>
+            </el-collapse-item>
+          </el-collapse>
+        </div>
+      </el-drawer>
     </section>
   </div>
 </template>
@@ -487,77 +474,9 @@ function formatPercent(value) {
   gap: 24px;
 }
 
-.tutor-hero,
-.tutor-layout {
-  animation: fadeUp var(--motion-slow) var(--ease-premium);
-}
-
-.tutor-hero,
 .tutor-side-card,
 .tutor-chat-card {
   padding: 24px;
-}
-
-.tutor-hero-main {
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) auto;
-  gap: 20px;
-  align-items: center;
-}
-
-.tutor-hero-icon {
-  display: grid;
-  width: 44px;
-  height: 44px;
-  place-items: center;
-  color: var(--brand-700);
-  background: rgba(238, 242, 255, 0.92);
-  border: 1px solid rgba(208, 219, 255, 0.92);
-  border-radius: 18px;
-}
-
-.tutor-hero-copy h2 {
-  margin: 0;
-  font-size: clamp(2rem, 1.74rem + 0.56vw, 2.65rem);
-  line-height: 1.12;
-  letter-spacing: -0.05em;
-}
-
-.tutor-hero-copy p {
-  margin: 8px 0 0;
-  max-width: 40ch;
-  color: var(--ink-soft);
-  line-height: 1.74;
-}
-
-.tutor-hero-stats {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(96px, 1fr));
-  gap: 12px;
-}
-
-.tutor-hero-stats article {
-  padding: 14px 18px;
-  text-align: center;
-  border: 1px solid rgba(228, 234, 255, 0.92);
-  border-radius: 18px;
-  background: rgba(248, 249, 255, 0.92);
-}
-
-.tutor-hero-stats span {
-  display: block;
-  color: var(--ink-faint);
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.tutor-hero-stats strong {
-  display: block;
-  margin-top: 8px;
-  color: var(--ink-strong);
-  font-size: 1.5rem;
 }
 
 .tutor-layout {
@@ -957,11 +876,6 @@ function formatPercent(value) {
 .dot:nth-child(2) { animation-delay: 0.16s; }
 .dot:nth-child(3) { animation-delay: 0.32s; }
 
-.tutor-hero,
-.tutor-layout {
-  animation: none;
-}
-
 .suggestion-chip,
 .follow-tag,
 .quick-actions button,
@@ -1031,7 +945,6 @@ function formatPercent(value) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tutor-hero,
   .tutor-layout,
   .suggestion-chip,
   .follow-tag,
@@ -1048,13 +961,11 @@ function formatPercent(value) {
 }
 
 @media (max-width: 760px) {
-  .tutor-hero,
   .tutor-side-card,
   .tutor-chat-card {
     padding: 20px;
   }
 
-  .tutor-hero-main,
   .chat-head,
   .chat-input-box,
   .retry-banner {
@@ -1063,16 +974,377 @@ function formatPercent(value) {
     align-items: stretch;
   }
 
-  .tutor-hero-stats {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .chat-head-actions {
     flex-wrap: wrap;
   }
 
   .chat-bubble {
     max-width: 100%;
+  }
+}
+
+/* Chat-first workspace */
+.tutor-page {
+  gap: 14px;
+}
+
+.tutor-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 16px;
+  border: 1px solid rgba(219, 225, 239, 0.92);
+  background: rgba(255, 255, 255, 0.94);
+}
+
+.titlebar-brand,
+.titlebar-actions,
+.message-actions,
+.followup-list {
+  display: flex;
+  align-items: center;
+}
+
+.titlebar-brand {
+  gap: 9px;
+  min-width: 0;
+}
+
+.titlebar-mark {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  color: var(--brand-700);
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  border: 1px solid rgba(196, 207, 255, 0.92);
+  border-radius: 9px;
+  background: rgba(238, 242, 255, 0.96);
+}
+
+.titlebar-brand h2,
+.context-panel-head h3 {
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: 0.96rem;
+}
+
+.titlebar-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.subject-select {
+  width: 132px;
+}
+
+.titlebar-actions button,
+.context-close,
+.message-actions button,
+.followup-list button,
+.context-link {
+  appearance: none;
+  border: 1px solid rgba(213, 221, 239, 0.96);
+  outline: none;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.titlebar-actions button,
+.context-close {
+  padding: 6px 10px;
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.titlebar-actions button:last-child {
+  color: var(--brand-700);
+  border-color: rgba(196, 207, 255, 0.96);
+  background: rgba(238, 242, 255, 0.84);
+}
+
+.tutor-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 3.15fr) minmax(248px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+.tutor-chat-card {
+  height: calc(100vh - 154px);
+  min-height: 520px;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid rgba(219, 225, 239, 0.92);
+  background: rgba(255, 255, 255, 0.95);
+}
+
+.chat-head {
+  align-items: center;
+  padding: 0 2px 14px;
+}
+
+.chat-head h3 {
+  margin-top: 3px;
+  font-size: 1rem;
+}
+
+.eyebrow {
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.linked-hint {
+  max-width: 40ch;
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+  line-height: 1.5;
+  text-align: right;
+}
+
+.chat-scroll-area {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+  padding: 20px 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.chat-empty {
+  align-self: center;
+  width: min(100%, 520px);
+  margin: auto;
+  padding: 18px;
+  text-align: center;
+  border: 1px solid rgba(219, 225, 239, 0.92);
+  border-radius: 14px;
+  background: rgba(251, 250, 247, 0.9);
+}
+
+.chat-empty p {
+  margin: 0 0 14px;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  line-height: 1.7;
+}
+
+.chat-empty .suggestion-list {
+  gap: 8px;
+  text-align: left;
+}
+
+.chat-empty .suggestion-chip {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.chat-message {
+  display: grid;
+  min-width: 0;
+}
+
+.chat-row.user .chat-message {
+  justify-items: end;
+}
+
+.chat-bubble {
+  max-width: min(78%, 680px);
+}
+
+.message-actions,
+.followup-list {
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.message-actions button,
+.followup-list button {
+  padding: 4px 7px;
+  color: var(--ink-faint);
+  font-size: 0.7rem;
+  line-height: 1.35;
+  border-radius: 7px;
+  background: transparent;
+}
+
+.message-actions button:hover,
+.followup-list button:hover,
+.context-link:hover,
+.titlebar-actions button:hover,
+.context-close:hover {
+  color: var(--brand-700);
+  border-color: rgba(172, 191, 246, 0.96);
+  background: rgba(238, 242, 255, 0.72);
+}
+
+.followup-list {
+  margin-top: 6px;
+}
+
+.followup-list button {
+  color: var(--brand-700);
+  border-color: rgba(205, 216, 250, 0.9);
+  background: rgba(246, 248, 255, 0.92);
+}
+
+.chat-input-shell {
+  flex: 0 0 auto;
+  padding: 14px 2px 0;
+  background: rgba(255, 255, 255, 0.98);
+}
+
+.chat-input-box {
+  border-radius: 12px;
+  background: rgba(249, 249, 250, 0.96);
+}
+
+.tutor-context-panel {
+  display: grid;
+  gap: 14px;
+  max-height: calc(100vh - 154px);
+  padding: 18px;
+  overflow-y: auto;
+  border: 1px solid rgba(219, 225, 239, 0.92);
+  background: rgba(255, 255, 255, 0.95);
+}
+
+.context-panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.context-panel-head h3 {
+  margin-top: 4px;
+  line-height: 1.45;
+}
+
+.context-collapse {
+  margin-top: 2px;
+}
+
+.context-collapse :deep(.el-collapse-item__header) {
+  color: var(--ink-default);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.context-collapse :deep(.el-collapse-item__content) {
+  padding-bottom: 12px;
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+  line-height: 1.64;
+}
+
+.context-collapse strong {
+  display: block;
+  color: var(--ink-default);
+}
+
+.context-collapse p {
+  margin: 6px 0 0;
+}
+
+.context-link {
+  display: inline-flex;
+  margin-top: 9px;
+  padding: 5px 8px;
+  color: var(--brand-700);
+  font-size: 0.72rem;
+  border-radius: 7px;
+  background: rgba(246, 248, 255, 0.92);
+}
+
+.context-drawer {
+  display: none;
+}
+
+.drawer-context-content {
+  display: grid;
+  gap: 14px;
+  padding: 20px;
+}
+
+@media (max-width: 900px) {
+  .tutor-workspace {
+    grid-template-columns: 1fr;
+  }
+
+  .tutor-context-panel {
+    display: none !important;
+  }
+
+  .context-drawer {
+    display: block;
+  }
+}
+
+@media (max-width: 640px) {
+  .tutor-page {
+    gap: 10px;
+  }
+
+  .tutor-titlebar {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .titlebar-actions {
+    justify-content: flex-start;
+    width: 100%;
+  }
+
+  .subject-select {
+    flex: 1 1 128px;
+  }
+
+  .tutor-chat-card {
+    height: calc(100vh - 174px);
+    min-height: 460px;
+    padding: 14px;
+  }
+
+  .chat-head {
+    align-items: flex-start;
+  }
+
+  .linked-hint {
+    display: none;
+  }
+
+  .chat-scroll-area {
+    padding: 16px 0;
+  }
+
+  .chat-row {
+    gap: 8px;
+  }
+
+  .chat-avatar {
+    width: 30px;
+    height: 30px;
+    border-radius: 11px;
+  }
+
+  .chat-bubble {
+    max-width: 100%;
+    padding: 11px 12px;
   }
 }
 </style>
