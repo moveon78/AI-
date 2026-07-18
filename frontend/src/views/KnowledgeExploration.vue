@@ -77,6 +77,14 @@
             </div>
           </div>
 
+          <div class="history-scroll-controls" aria-label="聊天记录滚动">
+            <span>聊天记录</span>
+            <div>
+              <el-button text size="small" @click="scrollMessages('top')">顶部</el-button>
+              <el-button text size="small" @click="scrollMessages('bottom')">最新</el-button>
+            </div>
+          </div>
+
           <div class="composer">
             <el-input v-model="questionInput" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" :disabled="streaming" placeholder="继续提问…" @keyup.enter.ctrl="sendQuestion()" />
             <div><span></span><el-button type="primary" :loading="streaming" :disabled="!questionInput.trim()" @click="sendQuestion()">继续提问</el-button></div>
@@ -179,7 +187,16 @@ function captureSelection(content) {
     y: Math.max(12, rect.bottom + 8)
   }
 }
-function scrollToBottom() { nextTick(() => { if (messageBox.value) messageBox.value.scrollTop = messageBox.value.scrollHeight }) }
+function scrollMessages(position = 'bottom') {
+  nextTick(() => {
+    if (!messageBox.value) return
+    messageBox.value.scrollTo({
+      top: position === 'top' ? 0 : messageBox.value.scrollHeight,
+      behavior: 'smooth'
+    })
+  })
+}
+function scrollToBottom() { scrollMessages('bottom') }
 
 async function sendQuestion(retryText = null) {
   const prompt = (typeof retryText === 'string' ? retryText : questionInput.value).trim()
@@ -277,14 +294,16 @@ async function confirmDelete() {
 .exploration-page { min-height:100vh; max-width:none; box-sizing:border-box; margin:0; padding:14px 18px 18px; gap:12px; background:var(--page-bg, #f6f3ee); }
 .focus-nav { display:flex; align-items:center; gap:10px; min-height:32px; color:var(--ink-soft); font-size:.85rem; font-weight:650; }
 .focus-nav span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.workspace { grid-template-columns:minmax(340px,.9fr) minmax(0,1.3fr); min-height:calc(100vh - 76px); gap:12px; }
-.tree-column { min-height:0; }
-.card-column { grid-template-rows:auto auto auto minmax(220px,1fr) auto; gap:10px; padding:16px; border-radius:18px; }
-.question-context{display:grid;grid-template-columns:auto 1fr;gap:3px 9px;padding:10px 12px;border:1px solid var(--line-soft);border-radius:12px;background:rgba(255,253,249,.76);line-height:1.55}.question-context span{grid-row:1 / span 2;color:var(--ink-faint);font-size:.72rem;font-weight:700}.question-context strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-strong);font-size:.9rem}.question-context p{grid-column:2;margin:0;color:var(--ink-soft);font-size:.82rem;white-space:pre-wrap}
+.workspace { grid-template-columns:minmax(0,1fr) minmax(0,1fr); height:calc(100vh - 76px); min-height:0; gap:12px; }
+.tree-column { display:flex; min-height:0; }
+.tree-column :deep(.tree-panel) { height:100%; flex:1 1 auto; min-height:0; }
+.card-column { display:flex; flex-direction:column; min-height:0; overflow:hidden; gap:10px; padding:16px; border-radius:18px; }
+.question-context{display:flex;align-items:center;gap:9px;min-height:42px;padding:8px 12px;border:1px solid var(--line-soft);border-radius:12px;background:rgba(255,253,249,.76);line-height:1.45}.question-context span{flex:0 0 auto;color:var(--ink-faint);font-size:.72rem;font-weight:700}.question-context strong{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-strong);font-size:.9rem}.question-context p{min-width:0;flex:1;margin:0;color:var(--ink-soft);font-size:.82rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .title-line h3 { margin:3px 0; font-size:1.12rem; }
-.messages { max-height:none; gap:12px; }
+.messages { flex:1 1 0; min-height:0; max-height:none; overflow-y:auto; overscroll-behavior:contain; gap:12px; }
+.history-scroll-controls{display:flex;align-items:center;justify-content:space-between;min-height:24px;padding:0 2px;color:var(--ink-faint);font-size:.72rem}.history-scroll-controls>div{display:flex;gap:2px}.history-scroll-controls :deep(.el-button){padding:2px 6px;min-height:22px;color:#5274a7}
 .message-row { max-width:88%; }
 .composer { gap:7px; padding-top:9px; }
-@media(max-width:980px){.exploration-page{padding:12px}.workspace{grid-template-columns:1fr;min-height:0}.tree-column{min-height:330px}.card-column{min-height:560px}.messages{max-height:380px}}@media(max-width:640px){.card-head{flex-direction:column}.card-column{padding:13px}.tree-column{min-height:300px}}
+@media(max-width:980px){.exploration-page{padding:12px}.workspace{grid-template-columns:1fr;height:auto;min-height:0}.tree-column{min-height:330px}.card-column{min-height:560px}.messages{max-height:380px}}@media(max-width:640px){.card-head{flex-direction:column}.card-column{padding:13px}.tree-column{min-height:300px}}
 .selection-branch-button{position:fixed;z-index:3000;border:0;border-radius:999px;padding:8px 13px;background:#4d78bd;color:#fff;font:600 .78rem/1 inherit;box-shadow:0 8px 20px rgba(55,87,139,.25);cursor:pointer}.selection-branch-button:hover{background:#3d67a9}
 </style>

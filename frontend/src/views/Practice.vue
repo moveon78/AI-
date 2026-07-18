@@ -35,7 +35,7 @@
         >
           提交答案
         </el-button>
-        <el-button size="large" @click="$router.push('/practice-center')">
+        <el-button size="large" @click="returnToPracticeCenter">
           返回练习中心
         </el-button>
       </div>
@@ -95,7 +95,7 @@
             <el-icon><DArrowRight /></el-icon>
             下一题
           </el-button>
-          <el-button size="large" @click="$router.push('/practice-center')">
+          <el-button size="large" @click="returnToPracticeCenter">
             返回练习中心
           </el-button>
           <el-button size="large" @click="$router.push('/home')">
@@ -360,7 +360,7 @@ const nextQuestion = async () => {
   try {
     const data = await api.getQuestions({ limit: 1, skip: Math.floor(Math.random() * 10) })
     if (data.length > 0) {
-      await router.push(`/practice/${data[0].id}`)
+      await router.push({ path: `/practice/${data[0].id}`, query: { ...route.query } })
       const restored = await loadQuestion()
       if (!restored) startTimer()
     } else {
@@ -369,6 +369,19 @@ const nextQuestion = async () => {
   } catch (error) {
     console.error(error)
   }
+}
+
+const returnToPracticeCenter = () => {
+  const query = { tab: 'bank' }
+  if (route.query.bank_scope === 'custom') {
+    query.bank_scope = 'custom'
+    if (route.query.bank_id) query.bank_id = String(route.query.bank_id)
+  } else {
+    for (const key of ['subject', 'difficulty', 'category', 'question_type']) {
+      if (route.query[key]) query[key] = String(route.query[key])
+    }
+  }
+  router.push({ path: '/practice-center', query })
 }
 
 const openKnowledgeExploration = () => {

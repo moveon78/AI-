@@ -1,38 +1,44 @@
 <template>
   <div class="app-shell">
     <aside class="app-sidebar">
-      <div class="brand-shell">
-        <div class="brand">
-          <div class="brand-mark">学</div>
-          <div>
-            <div class="brand-title">智能学习</div>
-            <p>专注当前任务</p>
+      <div ref="sidebarScrollArea" class="sidebar-scroll-area">
+        <div class="brand-shell">
+          <div class="brand">
+            <div class="brand-mark">学</div>
+            <div>
+              <div class="brand-title">智能学习</div>
+              <p>专注当前任务</p>
+            </div>
+          </div>
+          <div v-if="activeGoalLabel" class="brand-note">
+            <span class="chip-label">当前科目</span>
+            <strong>{{ activeGoalLabel }}</strong>
           </div>
         </div>
-        <div v-if="activeGoalLabel" class="brand-note">
-          <span class="chip-label">当前科目</span>
-          <strong>{{ activeGoalLabel }}</strong>
+
+        <div class="nav-group">
+          <span class="nav-heading">学习流程</span>
+          <el-menu :default-active="activeMenu" router class="side-menu focus-menu">
+            <el-menu-item v-for="item in primaryNavItems" :key="item.path" :index="item.path">
+              <el-icon><component :is="item.icon" /></el-icon>
+              <span>{{ item.label }}</span>
+            </el-menu-item>
+          </el-menu>
+        </div>
+
+        <div class="nav-group secondary-group">
+          <span class="nav-heading">更多</span>
+          <el-menu :default-active="activeMenu" router class="side-menu utility-menu">
+            <el-menu-item v-for="item in moreNavItems" :key="item.path" :index="item.path">
+              <el-icon><component :is="item.icon" /></el-icon>
+              <span>{{ item.label }}</span>
+            </el-menu-item>
+          </el-menu>
         </div>
       </div>
-
-      <div class="nav-group">
-        <span class="nav-heading">学习流程</span>
-        <el-menu :default-active="activeMenu" router class="side-menu focus-menu">
-          <el-menu-item v-for="item in primaryNavItems" :key="item.path" :index="item.path">
-            <el-icon><component :is="item.icon" /></el-icon>
-            <span>{{ item.label }}</span>
-          </el-menu-item>
-        </el-menu>
-      </div>
-
-      <div class="nav-group secondary-group">
-        <span class="nav-heading">更多</span>
-        <el-menu :default-active="activeMenu" router class="side-menu utility-menu">
-          <el-menu-item v-for="item in moreNavItems" :key="item.path" :index="item.path">
-            <el-icon><component :is="item.icon" /></el-icon>
-            <span>{{ item.label }}</span>
-          </el-menu-item>
-        </el-menu>
+      <div class="sidebar-scroll-controls" aria-label="侧边栏滚动">
+        <el-button text size="small" @click="scrollSidebar('top')">顶部</el-button>
+        <el-button text size="small" @click="scrollSidebar('bottom')">底部</el-button>
       </div>
     </aside>
 
@@ -82,6 +88,7 @@ const route = useRoute()
 const router = useRouter()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const guidedIntake = ref(JSON.parse(localStorage.getItem(GUIDED_STORAGE_KEY) || 'null'))
+const sidebarScrollArea = ref(null)
 
 const primaryNavItems = [
   { path: '/home', label: '学习首页', icon: 'HomeFilled' },
@@ -119,6 +126,12 @@ const pageTitle = computed(() => route.meta.title || '智能刷题学习平台')
 const activeGoalLabel = computed(() => guidedIntake.value?.label || '')
 const pageTaskHint = computed(() => route.meta.subtitle || '')
 
+const scrollSidebar = (position) => {
+  const target = sidebarScrollArea.value
+  if (!target) return
+  target.scrollTo({ top: position === 'top' ? 0 : target.scrollHeight, behavior: 'smooth' })
+}
+
 const logout = () => {
   localStorage.removeItem('user')
   ElMessage.success('已退出登录')
@@ -130,6 +143,32 @@ const logout = () => {
 .brand-shell {
   display: grid;
   gap: 14px;
+}
+
+.sidebar-scroll-area {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.sidebar-scroll-controls {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.sidebar-scroll-controls :deep(.el-button) {
+  min-height: 24px;
+  padding: 2px 8px;
+  color: #5274a7;
 }
 
 .brand p {

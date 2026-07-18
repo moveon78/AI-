@@ -271,7 +271,13 @@ async function createBranch(message, index, sourceOverride = '') {
       question_id: Number(props.questionId),
       source_content: sourceContent,
       source_message_id: index + 1,
-      root_content: props.rootContent || props.context
+      root_content: props.rootContent || props.context,
+      root_messages: messages.value.map(message => ({
+        role: message.role,
+        content: message.content,
+        citations: message.citations || [],
+        status: message.status || 'completed'
+      }))
     })
     ElMessage.success('已创建新的知识探索分支')
     visible.value = false

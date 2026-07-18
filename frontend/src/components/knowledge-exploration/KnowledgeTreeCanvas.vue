@@ -136,9 +136,9 @@ function endDrag() { dragging.value = null }
 </script>
 
 <style scoped>
-.tree-panel { display: grid; min-height: 0; border: 1px solid var(--line-soft); border-radius: 18px; background: rgba(255,255,255,.56); overflow: hidden; }
+.tree-panel { display: grid; grid-template-rows: auto minmax(0,1fr) auto; min-height: 0; border: 1px solid var(--line-soft); border-radius: 18px; background: rgba(255,255,255,.56); overflow: hidden; }
 .tree-toolbar { display:flex; align-items:center; justify-content:space-between; padding:13px 14px; border-bottom:1px solid var(--line-soft); }
 .tree-toolbar strong { display:block; color:var(--ink-strong); font-size:.88rem; }.tree-toolbar span,.tree-hint { color:var(--ink-faint); font-size:.72rem; }
-.tree-tools { display:flex; gap:5px; }.tree-viewport { min-height:280px; overflow:hidden; cursor:grab; touch-action:none; background:radial-gradient(circle at 12% 15%, rgba(136,173,235,.15), transparent 34%), rgba(249,247,243,.75); }.tree-viewport:active { cursor:grabbing; }
+.tree-tools { display:flex; gap:5px; }.tree-viewport { min-height:0; overflow:hidden; cursor:grab; touch-action:none; background:radial-gradient(circle at 12% 15%, rgba(136,173,235,.15), transparent 34%), rgba(249,247,243,.75); }.tree-viewport:active { cursor:grabbing; }
 .tree-svg { width:100%; min-width:680px; height:100%; min-height:310px; display:block; }.tree-edge { stroke:rgba(150,130,111,.38); stroke-width:2; fill:none; }.tree-node { cursor:pointer; }.tree-node rect { fill:rgba(255,253,249,.98); stroke:rgba(118,101,85,.22); stroke-width:1.2; transition:.18s ease; }.tree-node:hover rect { stroke:var(--color-primary); stroke-width:1.8; }.tree-node.selected rect { fill:#f0f6ff; stroke:#6295e7; stroke-width:2.4; }.tree-node.root rect { fill:#fff7e9; }.node-depth { fill:#9b7660; font-size:10px; font-weight:700; }.node-title { fill:#3d3935; font-size:13px; font-weight:700; }.node-summary { fill:#766f67; font-size:10px; }.node-tags text { fill:#4876c7; font-size:10px; }.collapse-toggle circle,.node-count circle { fill:#fff; stroke:rgba(118,101,85,.22); }.collapse-toggle text,.node-count text { fill:#6f6257; font-size:12px; font-weight:700; }.tree-hint { margin:0; padding:9px 14px; border-top:1px solid var(--line-soft); }
 </style>

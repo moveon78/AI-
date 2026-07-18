@@ -34,6 +34,7 @@ class Question(Base):
     difficulty = Column(String)  # easy, medium, hard
     subject = Column(String)  # math, physics, chemistry, etc.
     category = Column(String, index=True)  # 专业方向/专题题库
+    question_bank_id = Column(Integer, ForeignKey("question_banks.id"), nullable=True, index=True)
     ai_generated = Column(Boolean, default=False, index=True)
     source_topic = Column(String, nullable=True)
     options = Column(Text)  # JSON string for options
@@ -42,8 +43,26 @@ class Question(Base):
     correct_answer = Column(Text)
     explanation = Column(Text)
     created_at = Column(DateTime, default=datetime.utcnow)
+    deleted_at = Column(DateTime, nullable=True, index=True)
 
     practice_records = relationship("PracticeRecord", back_populates="question")
+
+
+class QuestionBank(Base):
+    __tablename__ = "question_banks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    subject = Column(String, nullable=False)
+    parent_id = Column(Integer, ForeignKey("question_banks.id"), nullable=True, index=True)
+    node_type = Column(String, default="bank")  # directory / bank
+    topic = Column(String, nullable=True)
+    difficulty = Column(String, default="medium")
+    question_type = Column(String, default="single_choice")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    deleted_at = Column(DateTime, nullable=True, index=True)
 
 class PracticeRecord(Base):
     __tablename__ = "practice_records"
@@ -130,6 +149,20 @@ class LearningProgress(Base):
 
     user = relationship("User", back_populates="learning_progress")
 
+
+class LearningDiagnosis(Base):
+    __tablename__ = "learning_diagnoses"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    dimension = Column(String, nullable=False)  # subject / bank_path
+    range_key = Column(String, nullable=False)  # 7d / 30d / all
+    data_snapshot = Column(Text, nullable=False)
+    diagnosis = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+    user = relationship("User", backref="learning_diagnoses")
+
 def get_db():
     db = SessionLocal()
     try:
@@ -160,7 +193,23 @@ def _run_lightweight_migrations():
             connection.execute(text("ALTER TABLE questions ADD COLUMN type_config TEXT"))
         if "answer_config" not in columns:
             connection.execute(text("ALTER TABLE questions ADD COLUMN answer_config TEXT"))
+        if "question_bank_id" not in columns:
+            connection.execute(text("ALTER TABLE questions ADD COLUMN question_bank_id INTEGER"))
+        if "deleted_at" not in columns:
+            connection.execute(text("ALTER TABLE questions ADD COLUMN deleted_at DATETIME"))
         connection.execute(text("UPDATE questions SET question_type = 'short_answer' WHERE lower(trim(question_type)) = 'essay'"))
+
+    if "question_banks" in inspector.get_table_names():
+        bank_columns = {column["name"] for column in inspector.get_columns("question_banks")}
+        with engine.begin() as connection:
+            if "parent_id" not in bank_columns:
+                connection.execute(text("ALTER TABLE question_banks ADD COLUMN parent_id INTEGER"))
+            if "node_type" not in bank_columns:
+                connection.execute(text("ALTER TABLE question_banks ADD COLUMN node_type VARCHAR DEFAULT 'bank'"))
+            if "updated_at" not in bank_columns:
+                connection.execute(text("ALTER TABLE question_banks ADD COLUMN updated_at DATETIME"))
+            if "deleted_at" not in bank_columns:
+                connection.execute(text("ALTER TABLE question_banks ADD COLUMN deleted_at DATETIME"))
 
     if "practice_records" in inspector.get_table_names():
         record_columns = {column["name"] for column in inspector.get_columns("practice_records")}

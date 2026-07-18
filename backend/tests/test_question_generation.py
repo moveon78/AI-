@@ -105,6 +105,43 @@ class QuestionGenerationTests(unittest.TestCase):
         saved = self.db.query(Question).filter(Question.source_topic == "generation-regression-test").all()
         self.assertGreaterEqual(len(saved), 3)
 
+    def test_generation_keeps_every_saved_question_in_the_requested_type(self):
+        import main
+
+        response = json.dumps([
+            {
+                "title": "混入题型一",
+                "content": "判断二叉树是否为空。",
+                "question_type": "true_false",
+                "correct_answer": "true",
+                "explanation": "测试。",
+            },
+            {
+                "title": "混入题型二",
+                "content": "选择二叉树的性质。",
+                "question_type": "multiple_choice",
+                "options": ["A. 选项一", "B. 选项二", "C. 选项三", "D. 选项四"],
+                "correct_answer": "AC",
+                "explanation": "测试。",
+            },
+        ], ensure_ascii=False)
+        original_chat = main.ai_client.chat
+        main.ai_client.chat = AsyncMock(return_value=response)
+        try:
+            result = asyncio.run(main.generate_ai_questions({
+                "subject": "测试",
+                "topic": "generation-regression-test",
+                "difficulty": "medium",
+                "question_type": "single_choice",
+                "count": 5,
+            }, self.db))
+        finally:
+            main.ai_client.chat = original_chat
+
+        created = self.db.query(Question).filter(Question.id.in_([item["id"] for item in result["questions"]])).all()
+        self.assertEqual(len(created), 5)
+        self.assertTrue(all(question.question_type == "single_choice" for question in created))
+
 
 if __name__ == "__main__":
     unittest.main()
