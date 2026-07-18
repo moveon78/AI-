@@ -42,7 +42,7 @@
             <p>从一个问题开始，我会结合当前学习上下文一步步陪你梳理。</p>
             <div class="suggestion-list">
               <button
-                v-for="(prompt, index) in suggestedPrompts.slice(0, 3)"
+                v-for="(prompt, index) in suggestedPrompts.slice(0, 4)"
                 :key="index"
                 type="button"
                 class="suggestion-chip"
@@ -85,7 +85,7 @@
                 </div>
                 <div class="followup-list" aria-label="快捷追问">
                   <button
-                    v-for="prompt in followUpTags.slice(0, 3)"
+                    v-for="prompt in messageFollowups(msg).slice(0, 4)"
                     :key="prompt"
                     type="button"
                     @click="focusMessageForFollowup(msg, prompt)"
@@ -131,11 +131,11 @@
         </div>
       </section>
 
-      <aside v-show="contextOpen" class="tutor-context-panel section-card">
+      <aside v-if="contextOpen && hasCollaborationContent" class="tutor-context-panel section-card">
         <div class="context-panel-head">
           <div>
-            <p class="eyebrow">学习上下文</p>
-            <h3>让回答更贴近当前进度</h3>
+            <p class="eyebrow">学习协同</p>
+            <h3>围绕当前进度继续</h3>
           </div>
           <button type="button" class="context-close" @click="toggleContext">收起</button>
         </div>
@@ -147,16 +147,22 @@
         />
         <p class="helper-copy">上下文越明确，AI 讲解越贴近你的问题。</p>
 
+        <div v-if="collaborationActions.length" class="collaboration-actions">
+          <button v-for="action in collaborationActions" :key="action.key" type="button" @click="action.run">
+            {{ action.label }}
+          </button>
+        </div>
+
         <el-collapse class="context-collapse">
-          <el-collapse-item title="学习路径" name="path">
+          <el-collapse-item v-if="relatedPathLabel" title="学习路径" name="path">
             <strong>{{ relatedPathLabel }}</strong>
             <button type="button" class="context-link" @click="openLearningPlan">跳转学习路径</button>
           </el-collapse-item>
-          <el-collapse-item title="当前阶段" name="stage">
+          <el-collapse-item v-if="relatedStageLabel" title="当前阶段" name="stage">
             <strong>{{ relatedStageLabel }}</strong>
             <p>围绕这一阶段继续提问，回答会更连贯。</p>
           </el-collapse-item>
-          <el-collapse-item title="知识点" name="topics">
+          <el-collapse-item v-if="relatedTopics.length" title="知识点" name="topics">
             <div class="tag-cloud compact">
               <span v-for="topic in relatedTopics" :key="topic" class="topic-tag">{{ topic }}</span>
             </div>
@@ -165,12 +171,12 @@
         </el-collapse>
       </aside>
 
-      <el-drawer v-model="contextOpen" direction="rtl" :with-header="false" size="min(90vw, 360px)" class="context-drawer">
+      <el-drawer v-if="contextOpen && hasCollaborationContent" v-model="contextOpen" direction="rtl" :with-header="false" size="min(90vw, 360px)" class="context-drawer">
         <div class="drawer-context-content">
           <div class="context-panel-head">
             <div>
-              <p class="eyebrow">学习上下文</p>
-              <h3>让回答更贴近当前进度</h3>
+              <p class="eyebrow">学习协同</p>
+              <h3>围绕当前进度继续</h3>
             </div>
             <button type="button" class="context-close" @click="toggleContext">关闭</button>
           </div>
@@ -181,16 +187,21 @@
             placeholder="补充题目、卡点或当前目标…"
           />
           <p class="helper-copy">上下文越明确，AI 讲解越贴近你的问题。</p>
+          <div v-if="collaborationActions.length" class="collaboration-actions">
+            <button v-for="action in collaborationActions" :key="action.key" type="button" @click="action.run">
+              {{ action.label }}
+            </button>
+          </div>
           <el-collapse class="context-collapse">
-            <el-collapse-item title="学习路径" name="mobile-path">
+            <el-collapse-item v-if="relatedPathLabel" title="学习路径" name="mobile-path">
               <strong>{{ relatedPathLabel }}</strong>
               <button type="button" class="context-link" @click="openLearningPlan">跳转学习路径</button>
             </el-collapse-item>
-            <el-collapse-item title="当前阶段" name="mobile-stage">
+            <el-collapse-item v-if="relatedStageLabel" title="当前阶段" name="mobile-stage">
               <strong>{{ relatedStageLabel }}</strong>
               <p>围绕这一阶段继续提问，回答会更连贯。</p>
             </el-collapse-item>
-            <el-collapse-item title="知识点" name="mobile-topics">
+            <el-collapse-item v-if="relatedTopics.length" title="知识点" name="mobile-topics">
               <div class="tag-cloud compact">
                 <span v-for="topic in relatedTopics" :key="topic" class="topic-tag">{{ topic }}</span>
               </div>
@@ -227,6 +238,7 @@ const activeConversationKey = ref(localStorage.getItem('activeTutorConversationK
 const conversationList = ref([])
 const subjects = ref([])
 const retryPrompt = ref('')
+const learningSnapshot = ref({ analytics: null, diagnosis: null, reviews: [], path: null, ready: false })
 
 const hasUserMessages = computed(() => messages.value.some((msg) => msg.role === 'user'))
 const linkedHint = computed(() => {
@@ -235,44 +247,41 @@ const linkedHint = computed(() => {
   if (route.query.source === 'material') return '你是从课程资料页跳转过来的，当前辅导会优先围绕该课程资料展开。'
   return '当前辅导上下文已根据上一个模块自动带入。'
 })
-const messageFollowups = computed(() => ['再讲慢一点', '举一个例子', '换一种说法'].slice(0, 3))
-const followUpTags = messageFollowups
-const relatedPathLabel = computed(() => `${selectedSubject.value || 'Python'} 编程学习路径`)
-const relatedStageLabel = computed(() => {
-  if (selectedSubject.value) return `${selectedSubject.value} 当前阶段`
-  return '函数与模块'
-})
+const activeLearningStage = computed(() => firstActiveStage(learningSnapshot.value.path))
+const relatedPathLabel = computed(() => learningSnapshot.value.path?.title || '')
+const relatedStageLabel = computed(() => activeLearningStage.value?.name || '')
 const relatedTopics = computed(() => {
-  if (selectedSubject.value === '数学') return ['函数', '公式', '推导', '例题']
-  if (selectedSubject.value === '数据结构') return ['递归', '树', '遍历', '复杂度']
-  return ['递归', '循环', '函数', '模块']
+  const stageTopics = activeLearningStage.value?.topics || []
+  const weakTopic = firstWeakTopic(learningSnapshot.value)
+  return [...new Set([...stageTopics, weakTopic].filter(Boolean))].slice(0, 4)
 })
-
-const suggestedPrompts = computed(() => {
-  const prompts = [
-    '请把这个概念讲得更通俗一点',
-    '帮我拆解成 3 个步骤来理解',
-    '给我一个最小可运行的例子'
-  ]
-  if (selectedSubject.value === 'Python') {
-    prompts.unshift('Python 里的列表推导式和 for 循环有什么区别？')
-  } else if (selectedSubject.value === '数学') {
-    prompts.unshift('这道题应该先看条件还是先套公式？')
-  } else if (selectedSubject.value === '数据结构') {
-    prompts.unshift('二叉树遍历怎么快速区分前中后序？')
-  }
-  return prompts.slice(0, 5)
-})
+const suggestedPrompts = computed(() => buildSuggestedPrompts(learningSnapshot.value))
+const collaborationActions = computed(() => [
+  { key: 'practice', label: '开始专项练习', show: Boolean(firstWeakTopic(learningSnapshot.value)), run: openPracticeCenter },
+  { key: 'review', label: '查看今日复盘', show: learningSnapshot.value.reviews.length > 0, run: openReviewCenter },
+  { key: 'path', label: '查看当前路径', show: Boolean(activeLearningStage.value), run: openLearningPlan },
+  { key: 'analytics', label: '查看学情分析', show: Boolean(learningSnapshot.value.analytics || learningSnapshot.value.diagnosis), run: openLearningAnalytics },
+  { key: 'graph', label: '打开知识图谱', show: relatedTopics.value.length > 0, run: openKnowledgeGraph }
+].filter((action) => action.show).slice(0, 3))
+const hasCollaborationContent = computed(() => Boolean(
+  contextNote.value.trim()
+  || collaborationActions.value.length
+  || relatedTopics.value.length
+  || activeLearningStage.value
+))
 
 watch(contextOpen, (isOpen) => {
   localStorage.setItem('tutorContextOpen', String(isOpen))
 })
+
+watch(selectedSubject, () => loadLearningSnapshot())
 
 onMounted(async () => {
   if (typeof route.query.subject === 'string' && route.query.subject) selectedSubject.value = route.query.subject
   if (typeof route.query.context === 'string' && route.query.context) contextNote.value = route.query.context
   if (typeof route.query.prompt === 'string' && route.query.prompt) inputMsg.value = route.query.prompt
   await Promise.all([loadSubjects(), loadConversation(), loadConversationList()])
+  await loadLearningSnapshot()
 })
 
 async function loadSubjects() {
@@ -281,6 +290,133 @@ async function loadSubjects() {
     subjects.value = data.subjects || []
     if (!selectedSubject.value && subjects.value.length) selectedSubject.value = subjects.value[0]
   } catch {}
+}
+
+async function loadLearningSnapshot() {
+  if (!user.value.id) {
+    learningSnapshot.value = { analytics: null, diagnosis: null, reviews: [], path: null, ready: true }
+    return
+  }
+
+  const rawDirectoryId = route.query.bank_id || route.query.directory_id
+  const directoryId = Number(rawDirectoryId) > 0 ? Number(rawDirectoryId) : null
+  const [analytics, diagnosis, reviews, path] = await Promise.allSettled([
+    api.getLearningAnalytics(user.value.id, { dimension: 'subject', range_key: '30d' }),
+    api.getLearningDiagnosis(user.value.id, { dimension: 'subject', range_key: '30d' }),
+    api.getReviewTasks(user.value.id, 'today'),
+    directoryId ? api.getDirectoryLearningPath(user.value.id, directoryId) : Promise.resolve(null)
+  ])
+
+  learningSnapshot.value = {
+    analytics: analytics.status === 'fulfilled' ? analytics.value : null,
+    diagnosis: diagnosis.status === 'fulfilled' ? diagnosis.value : null,
+    reviews: reviews.status === 'fulfilled' ? reviews.value?.tasks || [] : [],
+    path: path.status === 'fulfilled' ? path.value : null,
+    ready: true
+  }
+}
+
+function isCurrentSubject(item) {
+  const currentSubject = selectedSubject.value.trim()
+  const itemSubject = String(item?.subject || item?.name || '').trim()
+  return !currentSubject || !itemSubject || itemSubject === currentSubject
+}
+
+function topicFrom(item) {
+  if (typeof item === 'string') return item.trim()
+  if (!item || typeof item !== 'object') return ''
+  return String(item.topic || item.name || item.title || item.text || '').trim()
+}
+
+function firstMatchingTopic(items = []) {
+  return items
+    .filter(isCurrentSubject)
+    .map(topicFrom)
+    .find(Boolean) || ''
+}
+
+function firstWeakTopic(snapshot) {
+  const analytics = snapshot.analytics || {}
+  const diagnosis = snapshot.diagnosis?.diagnosis || {}
+  const rowWithLowestAccuracy = [...(analytics.rows || [])]
+    .filter(isCurrentSubject)
+    .sort((left, right) => Number(left.accuracy ?? 100) - Number(right.accuracy ?? 100))
+
+  return firstMatchingTopic(analytics.weak_points)
+    || firstMatchingTopic(diagnosis.weak_points)
+    || firstMatchingTopic(diagnosis.recommendations)
+    || firstMatchingTopic(rowWithLowestAccuracy)
+}
+
+function firstRecentErrorTopic(snapshot) {
+  const weakPoints = snapshot.analytics?.weak_points || []
+  return weakPoints
+    .filter(isCurrentSubject)
+    .sort((left, right) => Number(right.wrong_count || 0) - Number(left.wrong_count || 0))
+    .map(topicFrom)
+    .find(Boolean) || firstWeakTopic(snapshot)
+}
+
+function firstActiveStage(path) {
+  const stages = path?.stages || []
+  if (!stages.length) return null
+  return stages.find((stage) => stage.status === 'active')
+    || stages[Math.max(Number(path.current_stage || 1) - 1, 0)]
+    || null
+}
+
+function stageFocus(stage) {
+  if (!stage) return ''
+  return topicFrom(stage.tasks?.find((task) => !task.completed))
+    || topicFrom(stage.tasks?.[0])
+    || stage.topics?.find(Boolean)
+    || stage.name
+    || ''
+}
+
+function firstReviewTask(snapshot) {
+  return (snapshot.reviews || []).find(isCurrentSubject) || null
+}
+
+function buildSuggestedPrompts(snapshot) {
+  const prompts = []
+  const subject = selectedSubject.value || '当前科目'
+  const weakTopic = firstWeakTopic(snapshot)
+  const errorTopic = firstRecentErrorTopic(snapshot)
+  const activeStage = firstActiveStage(snapshot.path)
+  const reviewTask = firstReviewTask(snapshot)
+
+  if (weakTopic) {
+    prompts.push(`请把「${weakTopic}」的核心概念讲清楚，并说明最容易混淆的地方`)
+    prompts.push(`请检查我是否真正理解「${weakTopic}」，用两道小问题自测`)
+  } else {
+    prompts.push(`请解释${subject}当前最重要的核心概念`)
+    prompts.push(`请检查我是否真正理解${subject}的关键概念`)
+  }
+
+  if (errorTopic) prompts.push(`分析我在「${errorTopic}」错题中可能的常见原因，并告诉我如何避免`)
+
+  if (activeStage) {
+    const focus = stageFocus(activeStage) || activeStage.name
+    prompts.push(`结合当前阶段「${activeStage.name || '学习路径'}」的「${focus}」，给我下一步学习和专项练习建议`)
+  } else if (reviewTask) {
+    prompts.push(`针对今天待复盘的「${topicFrom(reviewTask)}」，帮我梳理复盘重点`)
+  } else {
+    prompts.push(`为${weakTopic || subject}安排一组由浅入深的专项练习`)
+  }
+
+  return [...new Set(prompts.filter(Boolean))].slice(0, 4)
+}
+
+function messageFollowups(message) {
+  const topic = relatedTopics.value[0] || firstWeakTopic(learningSnapshot.value) || selectedSubject.value || '刚才的内容'
+  const answerPrompts = message?.content
+    ? [
+        `请结合刚才的回答，用一个例子检查我是否理解「${topic}」`,
+        `把刚才关于「${topic}」的要点整理成三道自测题`
+      ]
+    : []
+  return [...new Set([...answerPrompts, ...buildSuggestedPrompts(learningSnapshot.value)])]
 }
 
 async function loadConversation() {
@@ -380,6 +516,7 @@ async function sendTutorMessage(msg, assistantIndex = null) {
   } finally {
     streaming.value = false
     persistConversation()
+    loadLearningSnapshot()
   }
 }
 
@@ -547,8 +684,26 @@ function clearConversation() {
   loadConversationList()
 }
 
+function openPracticeCenter() {
+  router.push({
+    path: '/practice-center',
+    query: {
+      subject: selectedSubject.value || undefined,
+      topic: firstWeakTopic(learningSnapshot.value) || undefined
+    }
+  })
+}
+
+function openReviewCenter() {
+  router.push({ path: '/practice-center', query: { tab: 'history' } })
+}
+
 function openLearningPlan() {
   router.push('/learning-plan')
+}
+
+function openLearningAnalytics() {
+  router.push({ path: '/analytics', query: { subject: selectedSubject.value || undefined } })
 }
 
 function openKnowledgeGraph() {
@@ -1386,6 +1541,28 @@ function renderContent(text) {
   font-size: 0.72rem;
   border-radius: 7px;
   background: rgba(246, 248, 255, 0.92);
+}
+
+.collaboration-actions {
+  display: grid;
+  gap: 8px;
+}
+
+.collaboration-actions button {
+  width: 100%;
+  padding: 9px 10px;
+  color: var(--brand-700);
+  font-size: 0.76rem;
+  text-align: left;
+  border: 1px solid rgba(205, 216, 250, 0.9);
+  border-radius: 8px;
+  background: rgba(246, 248, 255, 0.92);
+  cursor: pointer;
+}
+
+.collaboration-actions button:hover {
+  border-color: rgba(172, 191, 246, 0.96);
+  background: rgba(238, 242, 255, 0.84);
 }
 
 .context-drawer {
