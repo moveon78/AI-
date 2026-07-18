@@ -267,6 +267,12 @@ def _run_lightweight_migrations():
             if "chatdoc_status" not in material_columns:
                 connection.execute(text("ALTER TABLE course_materials ADD COLUMN chatdoc_status VARCHAR"))
 
+    if "learning_paths" in inspector.get_table_names():
+        path_columns = {column["name"] for column in inspector.get_columns("learning_paths")}
+        with engine.begin() as connection:
+            if "question_bank_id" not in path_columns:
+                connection.execute(text("ALTER TABLE learning_paths ADD COLUMN question_bank_id INTEGER"))
+
 
 def _repair_initial_review_schedule():
     """Repair tasks created by the initial release that were due at creation time."""
@@ -390,6 +396,7 @@ class LearningPath(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    question_bank_id = Column(Integer, ForeignKey("question_banks.id"), nullable=True, index=True)
     subject = Column(String, nullable=True)
     title = Column(String)
     description = Column(Text)

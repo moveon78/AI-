@@ -1,0 +1,139 @@
+import unittest
+import uuid
+
+from fastapi import HTTPException
+from sqlalchemy import inspect
+
+from database import LearningPath, PracticeRecord, Question, QuestionBank, SessionLocal, User, init_db
+from learning_path_service import (
+    build_directory_outline,
+    build_direct_directory_scope,
+    get_owned_directory,
+    merge_unfinished_stages,
+    normalize_stage,
+)
+
+
+class DirectoryLearningPathTests(unittest.TestCase):
+    def setUp(self):
+        init_db()
+        self.db = SessionLocal()
+        token = uuid.uuid4().hex[:10]
+        self.user = User(username=f"path_owner_{token}", email=f"path_owner_{token}@example.test", hashed_password="test")
+        self.other_user = User(username=f"path_other_{token}", email=f"path_other_{token}@example.test", hashed_password="test")
+        self.db.add_all([self.user, self.other_user])
+        self.db.commit()
+        self.db.refresh(self.user)
+        self.db.refresh(self.other_user)
+
+        self.parent = QuestionBank(
+            user_id=self.user.id, name="数据结构", subject="数据结构", node_type="directory"
+        )
+        self.db.add(self.parent)
+        self.db.commit()
+        self.db.refresh(self.parent)
+
+        self.child = QuestionBank(
+            user_id=self.user.id, name="树与二叉树", subject="数据结构",
+            parent_id=self.parent.id, node_type="bank"
+        )
+        self.other_bank = QuestionBank(
+            user_id=self.other_user.id, name="其他人的题库", subject="数据结构", node_type="bank"
+        )
+        self.db.add_all([self.child, self.other_bank])
+        self.db.commit()
+        self.db.refresh(self.child)
+        self.db.refresh(self.other_bank)
+
+        self.parent_question = self._question("父目录题", self.parent.id)
+        self.child_question = self._question("子目录题", self.child.id)
+        self.other_question = self._question("其他用户题", self.other_bank.id)
+        self.db.add_all([self.parent_question, self.child_question, self.other_question])
+        self.db.commit()
+        self.db.refresh(self.parent_question)
+        self.db.refresh(self.child_question)
+        self.db.refresh(self.other_question)
+
+        self.db.add_all([
+            PracticeRecord(user_id=self.user.id, question_id=self.parent_question.id, user_answer="A", is_correct=True, time_spent=20),
+            PracticeRecord(user_id=self.other_user.id, question_id=self.child_question.id, user_answer="B", is_correct=False, time_spent=20),
+            PracticeRecord(user_id=self.other_user.id, question_id=self.other_question.id, user_answer="A", is_correct=True, time_spent=20),
+        ])
+        self.db.commit()
+
+    def tearDown(self):
+        user_ids = [self.user.id, self.other_user.id]
+        self.db.query(PracticeRecord).filter(PracticeRecord.user_id.in_(user_ids)).delete()
+        self.db.query(Question).filter(Question.id.in_([
+            self.parent_question.id, self.child_question.id, self.other_question.id
+        ])).delete()
+        self.db.query(QuestionBank).filter(QuestionBank.user_id.in_(user_ids)).delete()
+        self.db.query(User).filter(User.id.in_(user_ids)).delete()
+        self.db.commit()
+        self.db.close()
+
+    @staticmethod
+    def _question(title, question_bank_id):
+        return Question(
+            title=title, content=title, question_type="single_choice", difficulty="easy",
+            subject="数据结构", category="测试", question_bank_id=question_bank_id,
+            options='["A", "B"]', correct_answer="A", explanation="测试解析",
+        )
+
+    def test_learning_path_binds_to_question_bank_and_migrates_existing_sqlite(self):
+        self.assertIn("question_bank_id", inspect(LearningPath).columns)
+        columns = {column["name"] for column in inspect(self.db.bind).get_columns("learning_paths")}
+        self.assertIn("question_bank_id", columns)
+
+    def test_parent_outline_recursively_sums_owned_descendant_question_progress(self):
+        outline = build_directory_outline(self.db, self.user.id, self.parent.id)
+
+        self.assertTrue(outline["is_parent_outline"])
+        self.assertEqual(outline["summary"]["question_count"], 2)
+        self.assertEqual(outline["summary"]["practiced_count"], 1)
+        self.assertEqual(outline["summary"]["accuracy"], 100.0)
+        self.assertEqual(outline["children"][0]["id"], self.child.id)
+        self.assertEqual(outline["children"][0]["summary"]["question_count"], 1)
+
+    def test_child_scope_uses_direct_questions_and_current_user_records_only(self):
+        scope = build_direct_directory_scope(self.db, self.user.id, self.child.id)
+
+        self.assertFalse(scope["is_parent_outline"])
+        self.assertEqual(scope["summary"]["question_count"], 1)
+        self.assertEqual(scope["summary"]["practiced_count"], 0)
+        self.assertEqual(scope["summary"]["accuracy"], 0.0)
+        self.assertEqual(scope["question_ids"], [self.child_question.id])
+
+    def test_directory_access_rejects_other_users_directory(self):
+        with self.assertRaises(HTTPException) as raised:
+            get_owned_directory(self.db, self.user.id, self.other_bank.id)
+
+        self.assertEqual(raised.exception.status_code, 404)
+
+    def test_stage_normalization_includes_task_and_completion_defaults(self):
+        stage = normalize_stage({"name": "树遍历", "tasks": [{"title": "后序遍历"}]}, 2)
+
+        self.assertTrue(stage["id"])
+        self.assertEqual(stage["status"], "pending")
+        self.assertEqual(stage["recommended_question_count"], 0)
+        self.assertEqual(stage["completion_criteria"], {"min_questions": 0, "min_accuracy": 0.7})
+        self.assertTrue(stage["tasks"][0]["id"])
+        self.assertFalse(stage["tasks"][0]["completed"])
+
+    def test_merge_reevaluation_keeps_completed_stage_exactly(self):
+        completed = {
+            "id": "done", "status": "completed", "name": "已完成", "tasks": [{"id": "done_task", "completed": True}],
+            "recommended_question_count": 3, "completion_criteria": {"min_questions": 3, "min_accuracy": 0.8},
+        }
+        stages = merge_unfinished_stages(
+            [completed, {"id": "old", "status": "active", "name": "旧阶段", "tasks": []}],
+            [{"name": "新的未完成阶段", "tasks": []}, {"name": "第二阶段", "tasks": []}],
+        )
+
+        self.assertEqual(stages[0], completed)
+        self.assertEqual(stages[1]["status"], "active")
+        self.assertEqual(stages[2]["status"], "pending")
+
+
+if __name__ == "__main__":
+    unittest.main()
