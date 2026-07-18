@@ -10,7 +10,7 @@
           <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
         </el-select>
         <button type="button" @click="newConversation">新建对话</button>
-        <button type="button" @click="historyOpen = true">历史</button>
+        <button type="button" @click="openHistory">历史</button>
         <button type="button" @click="toggleContext">上下文</button>
       </div>
     </section>
@@ -375,7 +375,7 @@ async function sendTutorMessage(msg, assistantIndex = null) {
   }
 }
 
-function persistConversation() {
+async function persistConversation() {
   if (!user.value.id) return
   const savedMessages = messages.value
     .filter(item => !item.streaming)
@@ -385,13 +385,17 @@ function persistConversation() {
       citations: item.citations || [],
       workflow_id: item.workflow_id || null
     }))
-  api.ensureConversation(user.value.id, {
-    scenario: 'tutor',
-    title: 'AI 智能辅导',
-    subject: selectedSubject.value || null,
-    context_summary: contextNote.value || '',
-    messages: savedMessages
-  }).catch(() => {})
+  try {
+    await api.ensureConversation(user.value.id, {
+      scenario: 'tutor',
+      conversation_key: activeConversationKey.value || null,
+      title: 'AI 智能辅导',
+      subject: selectedSubject.value || null,
+      context_summary: contextNote.value || '',
+      messages: savedMessages
+    })
+    await loadConversationList()
+  } catch {}
 }
 
 function retryLastPrompt() {
@@ -410,14 +414,19 @@ function toggleContext() {
   contextOpen.value = !contextOpen.value
 }
 
-function newConversation() {
+async function newConversation() {
   activeConversationKey.value = `tutor_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
   localStorage.setItem('activeTutorConversationKey', activeConversationKey.value)
   messages.value = [{ role: 'assistant', content: '你好，我是你的 AI 学习导师。你可以直接问概念、贴题目或告诉我卡住的步骤。' }]
   inputMsg.value = ''
   retryPrompt.value = ''
-  persistConversation()
-  loadConversationList()
+  await persistConversation()
+  historyOpen.value = true
+}
+
+async function openHistory() {
+  await loadConversationList()
+  historyOpen.value = true
 }
 
 async function loadConversationList() {
