@@ -5,9 +5,10 @@ from tempfile import TemporaryDirectory
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.orm import sessionmaker
 
 import database
-from database import LearningPath, PracticeRecord, Question, QuestionBank, SessionLocal, User, init_db
+from database import Base, LearningPath, PracticeRecord, Question, QuestionBank, User
 from learning_path_service import (
     build_directory_outline,
     build_direct_directory_scope,
@@ -19,8 +20,11 @@ from learning_path_service import (
 
 class DirectoryLearningPathTests(unittest.TestCase):
     def setUp(self):
-        init_db()
-        self.db = SessionLocal()
+        self.temp_directory = TemporaryDirectory()
+        self.engine = create_engine(f"sqlite:///{Path(self.temp_directory.name) / 'task1.db'}")
+        Base.metadata.create_all(bind=self.engine)
+        self.Session = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
+        self.db = self.Session()
         token = uuid.uuid4().hex[:10]
         self.user = User(username=f"path_owner_{token}", email=f"path_owner_{token}@example.test", hashed_password="test")
         self.other_user = User(username=f"path_other_{token}", email=f"path_other_{token}@example.test", hashed_password="test")
@@ -73,15 +77,9 @@ class DirectoryLearningPathTests(unittest.TestCase):
         self.db.commit()
 
     def tearDown(self):
-        user_ids = [self.user.id, self.other_user.id]
-        self.db.query(PracticeRecord).filter(PracticeRecord.user_id.in_(user_ids)).delete()
-        self.db.query(Question).filter(Question.id.in_([
-            self.parent_question.id, self.child_question.id, self.grandchild_question.id, self.other_question.id
-        ])).delete()
-        self.db.query(QuestionBank).filter(QuestionBank.user_id.in_(user_ids)).delete()
-        self.db.query(User).filter(User.id.in_(user_ids)).delete()
-        self.db.commit()
         self.db.close()
+        self.engine.dispose()
+        self.temp_directory.cleanup()
 
     @staticmethod
     def _question(title, question_bank_id):
@@ -97,8 +95,8 @@ class DirectoryLearningPathTests(unittest.TestCase):
         self.assertIn("question_bank_id", columns)
 
     def test_lightweight_migration_adds_question_bank_id_to_isolated_legacy_sqlite_table(self):
-        with TemporaryDirectory() as directory:
-            legacy_engine = create_engine(f"sqlite:///{Path(directory) / 'legacy.db'}")
+        legacy_engine = create_engine(f"sqlite:///{Path(self.temp_directory.name) / 'legacy.db'}")
+        try:
             with legacy_engine.begin() as connection:
                 connection.execute(text("CREATE TABLE learning_paths (id INTEGER PRIMARY KEY, user_id INTEGER)"))
 
@@ -107,12 +105,14 @@ class DirectoryLearningPathTests(unittest.TestCase):
             try:
                 database._run_lightweight_migrations()
                 columns = {column["name"] for column in inspect(legacy_engine).get_columns("learning_paths")}
+                indexes = {index["name"] for index in inspect(legacy_engine).get_indexes("learning_paths")}
             finally:
                 database.engine = original_engine
-                # Close the SQLite handle before TemporaryDirectory removes its file on Windows.
-                legacy_engine.dispose()
 
             self.assertIn("question_bank_id", columns)
+            self.assertIn("ix_learning_paths_question_bank_id", indexes)
+        finally:
+            legacy_engine.dispose()
 
     def test_parent_outline_recursively_sums_owned_descendant_question_progress(self):
         outline = build_directory_outline(self.db, self.user.id, self.parent.id)
@@ -149,6 +149,18 @@ class DirectoryLearningPathTests(unittest.TestCase):
         self.assertTrue(stage["tasks"][0]["id"])
         self.assertFalse(stage["tasks"][0]["completed"])
 
+    def test_stage_normalization_parses_completed_string_values(self):
+        stage = normalize_stage({
+            "tasks": [
+                {"title": "文本 false", "completed": "false"},
+                {"title": "文本 true", "completed": "true"},
+                {"title": "数字 false", "completed": "0"},
+                {"title": "数字 true", "completed": "1"},
+            ]
+        }, 1)
+
+        self.assertEqual([task["completed"] for task in stage["tasks"]], [False, True, False, True])
+
     def test_merge_reevaluation_keeps_completed_stage_exactly(self):
         completed = {
             "id": "done", "status": "completed", "name": "已完成", "tasks": [{"id": "done_task", "completed": True}],
@@ -177,6 +189,32 @@ class DirectoryLearningPathTests(unittest.TestCase):
         self.assertEqual(stages[1], completed)
         self.assertEqual(stages[0]["name"], "新第一阶段")
         self.assertEqual(stages[2]["name"], "新末阶段")
+
+    def test_merge_reevaluation_keeps_completed_tasks_from_unfinished_stage(self):
+        stages = merge_unfinished_stages(
+            [{
+                "id": "active_stage", "status": "active", "name": "旧阶段",
+                "tasks": [
+                    {"id": "complete_by_id", "title": "旧标题", "topic": "遍历", "completed": "true", "note": "按 id 保留"},
+                    {"id": "complete_by_title", "title": "稳定标题", "topic": "递归", "completed": True, "note": "按标题与知识点保留"},
+                ],
+            }],
+            [{
+                "name": "新阶段",
+                "tasks": [
+                    {"id": "complete_by_id", "title": "AI 覆盖标题", "topic": "遍历", "completed": False},
+                    {"id": "ai_new_id", "title": "稳定标题", "topic": "递归", "completed": False},
+                ],
+            }],
+        )
+
+        tasks = stages[0]["tasks"]
+        kept_by_id = next(task for task in tasks if task["id"] == "complete_by_id")
+        kept_by_title = next(task for task in tasks if task["id"] == "complete_by_title")
+        self.assertTrue(kept_by_id["completed"])
+        self.assertEqual(kept_by_id["note"], "按 id 保留")
+        self.assertTrue(kept_by_title["completed"])
+        self.assertEqual(kept_by_title["note"], "按标题与知识点保留")
 
 
 if __name__ == "__main__":

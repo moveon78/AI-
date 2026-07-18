@@ -137,6 +137,14 @@ def _as_non_negative_int(value, default: int = 0) -> int:
         return default
 
 
+def _as_bool(value) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes", "y", "on"}
+    if isinstance(value, (int, float)):
+        return value != 0
+    return value is True
+
+
 def normalize_stage(stage: dict | None, sort_order: int) -> dict:
     """Normalize model-generated or legacy stages into the persisted JSON contract."""
     source = stage if isinstance(stage, dict) else {}
@@ -161,7 +169,7 @@ def normalize_stage(stage: dict | None, sort_order: int) -> dict:
             "title": str(task.get("title") or task.get("name") or "学习任务"),
             "target_count": _as_non_negative_int(task.get("target_count")),
             "question_ids": list(task.get("question_ids") or []),
-            "completed": bool(task.get("completed", False)),
+            "completed": _as_bool(task.get("completed", False)),
         })
     status = source.get("status") if source.get("status") in {"active", "pending", "completed"} else "pending"
     return {
@@ -181,6 +189,40 @@ def normalize_stage(stage: dict | None, sort_order: int) -> dict:
     }
 
 
+def _tasks_match(existing_task: dict, generated_task: dict) -> bool:
+    existing_id = str(existing_task.get("id") or "").strip()
+    generated_id = str(generated_task.get("id") or "").strip()
+    if existing_id and generated_id and existing_id == generated_id:
+        return True
+    existing_title = str(existing_task.get("title") or "").strip()
+    generated_title = str(generated_task.get("title") or "").strip()
+    if not existing_title or existing_title != generated_title:
+        return False
+    return str(existing_task.get("topic") or "").strip() == str(generated_task.get("topic") or "").strip()
+
+
+def _preserve_completed_tasks(existing_stage: dict, generated_stage: dict) -> None:
+    """Restore completed work from an unfinished stage after an AI reevaluation."""
+    previous_tasks = normalize_stage(existing_stage, 0)["tasks"]
+    generated_tasks = generated_stage["tasks"]
+    used_indexes = set()
+    for previous_task in previous_tasks:
+        if not previous_task["completed"]:
+            continue
+        matched_index = next(
+            (
+                index for index, generated_task in enumerate(generated_tasks)
+                if index not in used_indexes and _tasks_match(previous_task, generated_task)
+            ),
+            None,
+        )
+        if matched_index is None:
+            generated_tasks.append(previous_task)
+        else:
+            generated_tasks[matched_index] = previous_task
+            used_indexes.add(matched_index)
+
+
 def merge_unfinished_stages(existing_stages: list | None, generated_stages: list | None) -> list:
     """Keep completed stages byte-for-byte and replace only unfinished suggestions."""
     generated = [stage for stage in (generated_stages or []) if isinstance(stage, dict)]
@@ -195,6 +237,8 @@ def merge_unfinished_stages(existing_stages: list | None, generated_stages: list
         if generated_index >= len(generated):
             continue
         stage = normalize_stage(generated[generated_index], len(result) + 1)
+        if isinstance(existing, dict):
+            _preserve_completed_tasks(existing, stage)
         stage["status"] = "active" if unfinished_index == 0 else "pending"
         result.append(stage)
         generated_index += 1

@@ -271,6 +271,10 @@ def _run_lightweight_migrations():
         with engine.begin() as connection:
             if "question_bank_id" not in path_columns:
                 connection.execute(text("ALTER TABLE learning_paths ADD COLUMN question_bank_id INTEGER"))
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_learning_paths_question_bank_id "
+                "ON learning_paths (question_bank_id)"
+            ))
 
 
 def _repair_initial_review_schedule():
