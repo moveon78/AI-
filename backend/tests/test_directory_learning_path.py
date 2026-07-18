@@ -1,7 +1,9 @@
+import json
 import unittest
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 from sqlalchemy import create_engine, inspect, text
@@ -16,6 +18,8 @@ from learning_path_service import (
     merge_unfinished_stages,
     normalize_stage,
 )
+import main
+from agents.path_agent import PathAgent
 
 
 class DirectoryLearningPathTests(unittest.TestCase):
@@ -215,6 +219,79 @@ class DirectoryLearningPathTests(unittest.TestCase):
         self.assertEqual(kept_by_id["note"], "按 id 保留")
         self.assertTrue(kept_by_title["completed"])
         self.assertEqual(kept_by_title["note"], "按标题与知识点保留")
+
+
+class DirectoryLearningPathApiTests(DirectoryLearningPathTests, unittest.IsolatedAsyncioTestCase):
+    async def test_path_agent_prompt_includes_directory_data_and_diagnosis(self):
+        agent = PathAgent()
+        response = {"title": "树与二叉树路线", "description": "测试", "stages": [{"name": "基础", "goals": ["理解遍历"]}], "total_estimated_hours": 1}
+        with patch("agents.path_agent.ai_client.chat", new=AsyncMock(return_value=json.dumps(response, ensure_ascii=False))) as chat:
+            await agent.plan(
+                {"goal_orientation": "期末考试"},
+                {"directory_learning_data": {"directory_name": "树与二叉树", "summary": {"question_count": 6}}, "learning_diagnosis": {"weak_points": ["后序遍历"]}},
+                "数据结构",
+            )
+
+        prompt = chat.await_args.kwargs["user_message"]
+        self.assertIn("目录学习数据", prompt)
+        self.assertIn("AI 学情诊断", prompt)
+        self.assertIn("不得虚构", chat.await_args.kwargs["system_prompt"])
+
+    async def test_plan_binds_a_child_directory_and_keeps_completed_work_on_reevaluation(self):
+        generated_paths = [
+            {"title": "树与二叉树学习路径", "description": "首版", "stages": [{"name": "遍历基础", "tasks": [{"id": "keep", "title": "完成先序", "completed": False}]}], "total_estimated_hours": 1},
+            {"title": "树与二叉树学习路径", "description": "重评估", "stages": [{"name": "调整阶段", "tasks": [{"id": "keep", "title": "完成先序", "completed": False}]}], "total_estimated_hours": 2},
+        ]
+        with patch.object(main.orchestrator, "plan_learning_path", new=AsyncMock(side_effect=generated_paths)):
+            created = await main.plan_path({"user_id": self.user.id, "directory_id": self.grandchild.id, "profile": {"goal_orientation": "考试"}, "target_settings": {"exam_date": "2026-08-01", "daily_minutes": 40}}, self.db)
+            path = self.db.query(LearningPath).filter(LearningPath.id == created["id"]).first()
+            completed_stages = json.loads(json.dumps(path.stages))
+            completed_stages[0]["tasks"][0]["completed"] = True
+            completed_stages[0]["status"] = "completed"
+            path.stages = completed_stages
+            self.db.commit()
+            reevaluated = await main.plan_path({"user_id": self.user.id, "directory_id": self.grandchild.id, "reevaluate": True}, self.db)
+
+        self.assertEqual(created["question_bank_id"], self.grandchild.id)
+        self.assertEqual(reevaluated["stages"][0]["status"], "completed")
+        self.assertTrue(reevaluated["stages"][0]["tasks"][0]["completed"])
+
+    async def test_parent_directory_returns_outline_without_calling_ai(self):
+        with patch.object(main.orchestrator, "plan_learning_path", new=AsyncMock()) as planner:
+            response = await main.plan_path({"user_id": self.user.id, "directory_id": self.parent.id, "profile": {}}, self.db)
+
+        planner.assert_not_awaited()
+        self.assertTrue(response["is_parent_outline"])
+        self.assertEqual(response["summary"]["question_count"], 3)
+        self.assertEqual(response["question_bank_id"], self.parent.id)
+
+    async def test_directory_plan_query_and_task_crud_are_user_scoped(self):
+        path = LearningPath(user_id=self.user.id, question_bank_id=self.child.id, subject="数据结构", title="树路线", description="测试", stages=[{"id": "stage_1", "name": "基础", "status": "active", "sort_order": 1, "tasks": []}])
+        self.db.add(path)
+        self.db.commit()
+        self.db.refresh(path)
+
+        queried = main.get_directory_path_plan(self.user.id, self.child.id, self.db)
+        self.assertEqual(queried["id"], path.id)
+        created = main.create_path_task(path.id, {"user_id": self.user.id, "stage_id": "stage_1", "title": "完成两道遍历题", "target_count": 2}, self.db)
+        self.assertEqual(created["title"], "完成两道遍历题")
+        updated = main.update_path_task(path.id, created["id"], {"user_id": self.user.id, "completed": True}, self.db)
+        self.assertTrue(updated["completed"])
+        deleted = main.delete_path_task(path.id, created["id"], self.user.id, self.db)
+        self.assertTrue(deleted["deleted"])
+        with self.assertRaises(HTTPException) as raised:
+            main.get_directory_path_plan(self.other_user.id, self.child.id, self.db)
+        self.assertEqual(raised.exception.status_code, 404)
+
+    def test_completed_stage_cannot_be_reordered(self):
+        path = LearningPath(user_id=self.user.id, question_bank_id=self.child.id, subject="数据结构", title="树路线", description="测试", stages=[{"id": "done", "name": "已完成", "status": "completed", "sort_order": 1, "tasks": []}, {"id": "next", "name": "下一阶段", "status": "active", "sort_order": 2, "tasks": []}])
+        self.db.add(path)
+        self.db.commit()
+        self.db.refresh(path)
+
+        with self.assertRaises(HTTPException) as raised:
+            main.reorder_path_stages(path.id, {"user_id": self.user.id, "stage_ids": ["next", "done"]}, self.db)
+        self.assertEqual(raised.exception.status_code, 400)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,13 @@ from agents.base import XFYunServiceError, ai_client
 from review_scheduler import ReviewScheduler
 from question_grading import answer_display, canonical_answer_data, grade_question, normalize_question_type as normalize_question_type_value
 from learning_analytics import VALID_DIMENSIONS, VALID_RANGE_KEYS, build_learning_analytics
+from learning_path_service import (
+    build_direct_directory_scope,
+    build_directory_outline,
+    get_owned_directory,
+    merge_unfinished_stages,
+    normalize_stage,
+)
 
 app = FastAPI(title="智能刷题学习平台 - 多智能体版")
 
@@ -3147,12 +3154,201 @@ def delete_resource(resource_id: int, user_id: int, db: Session = Depends(get_db
 
 # --- 学习路径规划 ---
 
+def _serialize_directory_path(path: LearningPath) -> dict:
+    stages = [normalize_stage(stage, index) for index, stage in enumerate(path.stages or [], start=1)]
+    active_indexes = [index for index, stage in enumerate(stages, start=1) if stage.get("status") == "active"]
+    current_stage = active_indexes[0] if active_indexes else min(max(int(path.current_stage or 1), 1), max(len(stages), 1))
+    return {
+        "id": path.id,
+        "user_id": path.user_id,
+        "question_bank_id": path.question_bank_id,
+        "subject": path.subject,
+        "title": path.title or "学习路径",
+        "description": path.description or "",
+        "stages": stages,
+        "total_estimated_hours": float(path.total_estimated_hours or 0),
+        "current_stage": current_stage,
+        "status": path.status or "active",
+        "created_at": str(path.created_at) if path.created_at else None,
+        "updated_at": str(path.updated_at) if path.updated_at else None,
+    }
+
+
+def _get_owned_path(db: Session, path_id: int, user_id: int) -> LearningPath:
+    path = db.query(LearningPath).filter(
+        LearningPath.id == path_id,
+        LearningPath.user_id == user_id,
+    ).first()
+    if not path:
+        raise HTTPException(status_code=404, detail="学习路径不存在或无权访问")
+    return path
+
+
+def _get_directory_path(db: Session, user_id: int, directory_id: int) -> LearningPath | None:
+    return db.query(LearningPath).filter(
+        LearningPath.user_id == user_id,
+        LearningPath.question_bank_id == directory_id,
+    ).order_by(LearningPath.updated_at.desc()).first()
+
+
+def _load_directory_diagnosis(db: Session, user_id: int) -> dict:
+    diagnosis = db.query(LearningDiagnosis).filter(
+        LearningDiagnosis.user_id == user_id,
+    ).order_by(LearningDiagnosis.created_at.desc()).first()
+    if not diagnosis:
+        return {}
+    try:
+        parsed = json.loads(diagnosis.diagnosis or "{}")
+    except (TypeError, ValueError):
+        parsed = {"content": diagnosis.diagnosis or ""}
+    return {
+        "dimension": diagnosis.dimension,
+        "range_key": diagnosis.range_key,
+        "generated_at": str(diagnosis.created_at),
+        "result": parsed,
+    }
+
+
+def _build_directory_learning_snapshot(db: Session, user_id: int, directory_id: int, target_settings: dict | None) -> tuple[dict, bool]:
+    """Return concrete child data or a recursive parent outline, always scoped to one user."""
+    outline = build_directory_outline(db, user_id, directory_id)
+    if outline.get("is_parent_outline"):
+        return outline, True
+
+    scope = build_direct_directory_scope(db, user_id, directory_id)
+    question_ids = scope.get("question_ids", [])
+    questions = db.query(Question).filter(Question.id.in_(question_ids)).all() if question_ids else []
+    records = db.query(PracticeRecord).filter(
+        PracticeRecord.user_id == user_id,
+        PracticeRecord.question_id.in_(question_ids),
+    ).order_by(PracticeRecord.created_at.desc()).all() if question_ids else []
+    reviews = db.query(ReviewTask).filter(
+        ReviewTask.user_id == user_id,
+        ReviewTask.question_id.in_(question_ids),
+    ).all() if question_ids else []
+    wrong_count = sum(record.is_correct is False for record in records)
+    snapshot = {
+        **scope,
+        "questions": [{
+            "id": question.id,
+            "title": question.title,
+            "topic": question.source_topic or question.category or question.title,
+            "question_type": question.question_type,
+            "difficulty": question.difficulty,
+        } for question in questions[:80]],
+        "practice": {
+            "attempt_count": len(records),
+            "wrong_count": wrong_count,
+            "average_duration_seconds": round(sum(record.time_spent or 0 for record in records) / len(records), 1) if records else 0,
+            "recent_records": [{
+                "question_id": record.question_id,
+                "is_correct": record.is_correct,
+                "duration": record.time_spent or 0,
+                "created_at": str(record.created_at),
+            } for record in records[:30]],
+        },
+        "review": {
+            "active_count": sum(task.status == "active" for task in reviews),
+            "overdue_count": sum(task.status == "active" and task.next_review_at <= datetime.utcnow() for task in reviews),
+        },
+        "target_settings": target_settings or {},
+    }
+    return snapshot, False
+
+
+def _persist_directory_stages(path: LearningPath, stages: list[dict]) -> list[dict]:
+    normalized = [normalize_stage(stage, index) for index, stage in enumerate(stages or [], start=1)]
+    if normalized and not any(stage.get("status") == "active" for stage in normalized):
+        first_pending = next((stage for stage in normalized if stage.get("status") != "completed"), None)
+        if first_pending:
+            first_pending["status"] = "active"
+    path.stages = normalized
+    active_index = next((index for index, stage in enumerate(normalized, start=1) if stage.get("status") == "active"), 1)
+    path.current_stage = active_index
+    return normalized
+
+
 @app.post("/api/path/plan")
 async def plan_path(body: dict, db: Session = Depends(get_db)):
     user_id = body.get("user_id")
     profile = body.get("profile", {})
     subject = body.get("subject")
     stats = body.get("progress_data", {})
+    directory_id = body.get("directory_id")
+    target_settings = body.get("target_settings") if isinstance(body.get("target_settings"), dict) else {}
+    reevaluate = bool(body.get("reevaluate"))
+
+    if directory_id is not None:
+        if not user_id:
+            raise HTTPException(status_code=400, detail="生成目录学习路径需要用户标识")
+        directory = get_owned_directory(db, user_id, int(directory_id))
+        snapshot, is_parent_outline = _build_directory_learning_snapshot(db, user_id, directory.id, target_settings)
+        existing = _get_directory_path(db, user_id, directory.id)
+        if is_parent_outline:
+            if not existing:
+                existing = LearningPath(
+                    user_id=user_id,
+                    question_bank_id=directory.id,
+                    subject=directory.subject,
+                    title=f"{directory.name} 学习大纲",
+                    description="父目录仅汇总子目录学习进度，请进入子目录查看详细路线。",
+                    stages=[],
+                    status="active",
+                )
+                db.add(existing)
+                db.commit()
+                db.refresh(existing)
+            response = _serialize_directory_path(existing)
+            response.update({
+                "is_parent_outline": True,
+                "directory": {"id": directory.id, "name": directory.name, "subject": directory.subject},
+                "summary": snapshot.get("summary", {}),
+                "children": snapshot.get("children", []),
+                "question_bank_id": directory.id,
+            })
+            return response
+
+        enriched_stats = dict(stats) if isinstance(stats, dict) else {}
+        enriched_stats.update({
+            "directory_learning_data": snapshot,
+            "learning_diagnosis": _load_directory_diagnosis(db, user_id),
+            "target_settings": target_settings,
+        })
+        workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
+        add_workflow_log(db, workflow_id, user_id, "path", "画像分析", "ProfileAgent",
+                         input_summary=directory.name, output_summary="读取目录范围内的练习数据和学习目标")
+        path_suggestion = await orchestrator.plan_learning_path(profile, enriched_stats, directory.subject or subject)
+        path_meta = normalize_learning_path_payload(path_suggestion)
+        suggested_stages = path_suggestion.get("stages", []) if isinstance(path_suggestion, dict) else []
+        if not existing:
+            existing = LearningPath(
+                user_id=user_id,
+                question_bank_id=directory.id,
+                subject=directory.subject or subject or "general",
+                title=path_meta.get("title", f"{directory.name} 学习路径"),
+                description=path_meta.get("description", ""),
+                total_estimated_hours=path_meta.get("total_estimated_hours", 0),
+                status="active",
+            )
+            db.add(existing)
+        else:
+            existing.title = path_meta.get("title", existing.title)
+            existing.description = path_meta.get("description", existing.description)
+            existing.total_estimated_hours = path_meta.get("total_estimated_hours", existing.total_estimated_hours)
+        stages_to_save = merge_unfinished_stages(existing.stages, suggested_stages) if reevaluate else suggested_stages
+        _persist_directory_stages(existing, stages_to_save)
+        existing.updated_at = datetime.utcnow()
+        db.commit()
+        db.refresh(existing)
+        response = _serialize_directory_path(existing)
+        response.update({
+            "workflow_id": workflow_id,
+            "is_parent_outline": False,
+            "directory": {"id": directory.id, "name": directory.name, "subject": directory.subject},
+            "summary": snapshot.get("summary", {}),
+        })
+        return response
+
     workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
     add_workflow_log(db, workflow_id, user_id, "path", "画像分析", "ProfileAgent",
                      input_summary=subject or "general", output_summary="读取学生画像与学习偏好")
@@ -3191,6 +3387,106 @@ async def plan_path(body: dict, db: Session = Depends(get_db)):
     db.commit()
     path_data["workflow_id"] = workflow_id
     return path_data
+
+
+@app.get("/api/path/plan/{user_id}")
+def get_directory_path_plan(user_id: int, directory_id: int, db: Session = Depends(get_db)):
+    get_owned_directory(db, user_id, directory_id)
+    path = _get_directory_path(db, user_id, directory_id)
+    if not path:
+        raise HTTPException(status_code=404, detail="当前目录尚未生成学习路径")
+    response = _serialize_directory_path(path)
+    response["question_bank_id"] = directory_id
+    return response
+
+
+@app.put("/api/path/plan/{path_id}/stages/reorder")
+def reorder_path_stages(path_id: int, body: dict, db: Session = Depends(get_db)):
+    path = _get_owned_path(db, path_id, body.get("user_id"))
+    stages = _serialize_directory_path(path)["stages"]
+    requested_ids = [str(stage_id) for stage_id in body.get("stage_ids", [])]
+    existing_ids = [stage["id"] for stage in stages]
+    if len(requested_ids) != len(existing_ids) or set(requested_ids) != set(existing_ids):
+        raise HTTPException(status_code=400, detail="阶段顺序不完整")
+    old_positions = {stage["id"]: index for index, stage in enumerate(stages)}
+    for index, stage_id in enumerate(requested_ids):
+        stage = next(stage for stage in stages if stage["id"] == stage_id)
+        if stage.get("status") == "completed" and old_positions[stage_id] != index:
+            raise HTTPException(status_code=400, detail="已完成阶段不可重排")
+    by_id = {stage["id"]: stage for stage in stages}
+    reordered = [by_id[stage_id] for stage_id in requested_ids]
+    for index, stage in enumerate(reordered, start=1):
+        stage["sort_order"] = index
+    _persist_directory_stages(path, reordered)
+    path.updated_at = datetime.utcnow()
+    db.commit()
+    return _serialize_directory_path(path)
+
+
+def _get_mutable_stage(path: LearningPath, stage_id: str) -> tuple[list[dict], dict]:
+    stages = _serialize_directory_path(path)["stages"]
+    stage = next((item for item in stages if item["id"] == str(stage_id)), None)
+    if not stage:
+        raise HTTPException(status_code=404, detail="学习阶段不存在")
+    if stage.get("status") == "completed":
+        raise HTTPException(status_code=400, detail="已完成阶段不可修改任务")
+    return stages, stage
+
+
+@app.post("/api/path/plan/{path_id}/tasks")
+def create_path_task(path_id: int, body: dict, db: Session = Depends(get_db)):
+    path = _get_owned_path(db, path_id, body.get("user_id"))
+    stages, stage = _get_mutable_stage(path, body.get("stage_id"))
+    draft = normalize_stage({"tasks": [body]}, stage["sort_order"])["tasks"][0]
+    stage["tasks"].append(draft)
+    _persist_directory_stages(path, stages)
+    path.updated_at = datetime.utcnow()
+    db.commit()
+    return draft
+
+
+@app.put("/api/path/plan/{path_id}/tasks/{task_id}")
+def update_path_task(path_id: int, task_id: str, body: dict, db: Session = Depends(get_db)):
+    path = _get_owned_path(db, path_id, body.get("user_id"))
+    stage_id = body.get("stage_id")
+    stages = _serialize_directory_path(path)["stages"]
+    candidates = [next((stage for stage in stages if stage["id"] == str(stage_id)), None)] if stage_id else stages
+    for stage in candidates:
+        if not stage:
+            continue
+        if stage.get("status") == "completed":
+            continue
+        task = next((item for item in stage.get("tasks", []) if item["id"] == str(task_id)), None)
+        if task:
+            for field in ("title", "target_count", "question_ids", "topic", "completed"):
+                if field in body:
+                    task[field] = body[field]
+            updated = normalize_stage({"tasks": [task]}, stage["sort_order"])["tasks"][0]
+            task_index = stage["tasks"].index(task)
+            stage["tasks"][task_index] = updated
+            _persist_directory_stages(path, stages)
+            path.updated_at = datetime.utcnow()
+            db.commit()
+            return updated
+    raise HTTPException(status_code=404, detail="学习任务不存在或不可修改")
+
+
+@app.delete("/api/path/plan/{path_id}/tasks/{task_id}")
+def delete_path_task(path_id: int, task_id: str, user_id: int, db: Session = Depends(get_db)):
+    path = _get_owned_path(db, path_id, user_id)
+    stages = _serialize_directory_path(path)["stages"]
+    for stage in stages:
+        if stage.get("status") == "completed":
+            continue
+        tasks = stage.get("tasks", [])
+        kept = [task for task in tasks if task["id"] != str(task_id)]
+        if len(kept) != len(tasks):
+            stage["tasks"] = kept
+            _persist_directory_stages(path, stages)
+            path.updated_at = datetime.utcnow()
+            db.commit()
+            return {"deleted": True, "id": str(task_id)}
+    raise HTTPException(status_code=404, detail="学习任务不存在或不可删除")
 
 @app.get("/api/path/{user_id}")
 def get_paths(user_id: int, db: Session = Depends(get_db)):
