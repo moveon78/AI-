@@ -178,28 +178,27 @@ def init_db():
 
 def _run_lightweight_migrations():
     inspector = inspect(engine)
-    if "questions" not in inspector.get_table_names():
-        return
+    table_names = set(inspector.get_table_names())
+    if "questions" in table_names:
+        columns = {column["name"] for column in inspector.get_columns("questions")}
+        with engine.begin() as connection:
+            if "category" not in columns:
+                connection.execute(text("ALTER TABLE questions ADD COLUMN category VARCHAR"))
+            if "ai_generated" not in columns:
+                connection.execute(text("ALTER TABLE questions ADD COLUMN ai_generated BOOLEAN DEFAULT 0"))
+            if "source_topic" not in columns:
+                connection.execute(text("ALTER TABLE questions ADD COLUMN source_topic VARCHAR"))
+            if "type_config" not in columns:
+                connection.execute(text("ALTER TABLE questions ADD COLUMN type_config TEXT"))
+            if "answer_config" not in columns:
+                connection.execute(text("ALTER TABLE questions ADD COLUMN answer_config TEXT"))
+            if "question_bank_id" not in columns:
+                connection.execute(text("ALTER TABLE questions ADD COLUMN question_bank_id INTEGER"))
+            if "deleted_at" not in columns:
+                connection.execute(text("ALTER TABLE questions ADD COLUMN deleted_at DATETIME"))
+            connection.execute(text("UPDATE questions SET question_type = 'short_answer' WHERE lower(trim(question_type)) = 'essay'"))
 
-    columns = {column["name"] for column in inspector.get_columns("questions")}
-    with engine.begin() as connection:
-        if "category" not in columns:
-            connection.execute(text("ALTER TABLE questions ADD COLUMN category VARCHAR"))
-        if "ai_generated" not in columns:
-            connection.execute(text("ALTER TABLE questions ADD COLUMN ai_generated BOOLEAN DEFAULT 0"))
-        if "source_topic" not in columns:
-            connection.execute(text("ALTER TABLE questions ADD COLUMN source_topic VARCHAR"))
-        if "type_config" not in columns:
-            connection.execute(text("ALTER TABLE questions ADD COLUMN type_config TEXT"))
-        if "answer_config" not in columns:
-            connection.execute(text("ALTER TABLE questions ADD COLUMN answer_config TEXT"))
-        if "question_bank_id" not in columns:
-            connection.execute(text("ALTER TABLE questions ADD COLUMN question_bank_id INTEGER"))
-        if "deleted_at" not in columns:
-            connection.execute(text("ALTER TABLE questions ADD COLUMN deleted_at DATETIME"))
-        connection.execute(text("UPDATE questions SET question_type = 'short_answer' WHERE lower(trim(question_type)) = 'essay'"))
-
-    if "question_banks" in inspector.get_table_names():
+    if "question_banks" in table_names:
         bank_columns = {column["name"] for column in inspector.get_columns("question_banks")}
         with engine.begin() as connection:
             if "parent_id" not in bank_columns:
@@ -211,7 +210,7 @@ def _run_lightweight_migrations():
             if "deleted_at" not in bank_columns:
                 connection.execute(text("ALTER TABLE question_banks ADD COLUMN deleted_at DATETIME"))
 
-    if "practice_records" in inspector.get_table_names():
+    if "practice_records" in table_names:
         record_columns = {column["name"] for column in inspector.get_columns("practice_records")}
         with engine.begin() as connection:
             if "answer_data" not in record_columns:
@@ -223,7 +222,7 @@ def _run_lightweight_migrations():
             if "ai_feedback" not in record_columns:
                 connection.execute(text("ALTER TABLE practice_records ADD COLUMN ai_feedback TEXT"))
 
-    if "review_tasks" in inspector.get_table_names():
+    if "review_tasks" in table_names:
         task_columns = {column["name"] for column in inspector.get_columns("review_tasks")}
         with engine.begin() as connection:
             if "question_type" not in task_columns:
@@ -233,7 +232,7 @@ def _run_lightweight_migrations():
             if "answer_config" not in task_columns:
                 connection.execute(text("ALTER TABLE review_tasks ADD COLUMN answer_config TEXT"))
 
-    if "review_histories" in inspector.get_table_names():
+    if "review_histories" in table_names:
         history_columns = {column["name"] for column in inspector.get_columns("review_histories")}
         with engine.begin() as connection:
             if "answer_data" not in history_columns:
@@ -243,7 +242,7 @@ def _run_lightweight_migrations():
             if "grading_detail" not in history_columns:
                 connection.execute(text("ALTER TABLE review_histories ADD COLUMN grading_detail TEXT"))
 
-    if "generated_resources" in inspector.get_table_names():
+    if "generated_resources" in table_names:
         resource_columns = {column["name"] for column in inspector.get_columns("generated_resources")}
         with engine.begin() as connection:
             if "citations" not in resource_columns:
@@ -259,7 +258,7 @@ def _run_lightweight_migrations():
             if "completed_at" not in resource_columns:
                 connection.execute(text("ALTER TABLE generated_resources ADD COLUMN completed_at DATETIME"))
 
-    if "course_materials" in inspector.get_table_names():
+    if "course_materials" in table_names:
         material_columns = {column["name"] for column in inspector.get_columns("course_materials")}
         with engine.begin() as connection:
             if "chatdoc_file_id" not in material_columns:
@@ -267,7 +266,7 @@ def _run_lightweight_migrations():
             if "chatdoc_status" not in material_columns:
                 connection.execute(text("ALTER TABLE course_materials ADD COLUMN chatdoc_status VARCHAR"))
 
-    if "learning_paths" in inspector.get_table_names():
+    if "learning_paths" in table_names:
         path_columns = {column["name"] for column in inspector.get_columns("learning_paths")}
         with engine.begin() as connection:
             if "question_bank_id" not in path_columns:

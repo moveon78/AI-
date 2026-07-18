@@ -1,9 +1,12 @@
 import unittest
 import uuid
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fastapi import HTTPException
-from sqlalchemy import inspect
+from sqlalchemy import create_engine, inspect, text
 
+import database
 from database import LearningPath, PracticeRecord, Question, QuestionBank, SessionLocal, User, init_db
 from learning_path_service import (
     build_directory_outline,
@@ -35,20 +38,28 @@ class DirectoryLearningPathTests(unittest.TestCase):
 
         self.child = QuestionBank(
             user_id=self.user.id, name="树与二叉树", subject="数据结构",
-            parent_id=self.parent.id, node_type="bank"
+            parent_id=self.parent.id, node_type="directory"
+        )
+        self.grandchild = QuestionBank(
+            user_id=self.user.id, name="二叉树遍历", subject="数据结构",
+            parent_id=None, node_type="bank"
         )
         self.other_bank = QuestionBank(
             user_id=self.other_user.id, name="其他人的题库", subject="数据结构", node_type="bank"
         )
-        self.db.add_all([self.child, self.other_bank])
+        self.db.add_all([self.child, self.grandchild, self.other_bank])
         self.db.commit()
         self.db.refresh(self.child)
+        self.grandchild.parent_id = self.child.id
+        self.db.commit()
+        self.db.refresh(self.grandchild)
         self.db.refresh(self.other_bank)
 
         self.parent_question = self._question("父目录题", self.parent.id)
         self.child_question = self._question("子目录题", self.child.id)
+        self.grandchild_question = self._question("孙目录题", self.grandchild.id)
         self.other_question = self._question("其他用户题", self.other_bank.id)
-        self.db.add_all([self.parent_question, self.child_question, self.other_question])
+        self.db.add_all([self.parent_question, self.child_question, self.grandchild_question, self.other_question])
         self.db.commit()
         self.db.refresh(self.parent_question)
         self.db.refresh(self.child_question)
@@ -65,7 +76,7 @@ class DirectoryLearningPathTests(unittest.TestCase):
         user_ids = [self.user.id, self.other_user.id]
         self.db.query(PracticeRecord).filter(PracticeRecord.user_id.in_(user_ids)).delete()
         self.db.query(Question).filter(Question.id.in_([
-            self.parent_question.id, self.child_question.id, self.other_question.id
+            self.parent_question.id, self.child_question.id, self.grandchild_question.id, self.other_question.id
         ])).delete()
         self.db.query(QuestionBank).filter(QuestionBank.user_id.in_(user_ids)).delete()
         self.db.query(User).filter(User.id.in_(user_ids)).delete()
@@ -80,20 +91,38 @@ class DirectoryLearningPathTests(unittest.TestCase):
             options='["A", "B"]', correct_answer="A", explanation="测试解析",
         )
 
-    def test_learning_path_binds_to_question_bank_and_migrates_existing_sqlite(self):
+    def test_learning_path_binds_to_question_bank(self):
         self.assertIn("question_bank_id", inspect(LearningPath).columns)
         columns = {column["name"] for column in inspect(self.db.bind).get_columns("learning_paths")}
         self.assertIn("question_bank_id", columns)
+
+    def test_lightweight_migration_adds_question_bank_id_to_isolated_legacy_sqlite_table(self):
+        with TemporaryDirectory() as directory:
+            legacy_engine = create_engine(f"sqlite:///{Path(directory) / 'legacy.db'}")
+            with legacy_engine.begin() as connection:
+                connection.execute(text("CREATE TABLE learning_paths (id INTEGER PRIMARY KEY, user_id INTEGER)"))
+
+            original_engine = database.engine
+            database.engine = legacy_engine
+            try:
+                database._run_lightweight_migrations()
+                columns = {column["name"] for column in inspect(legacy_engine).get_columns("learning_paths")}
+            finally:
+                database.engine = original_engine
+                # Close the SQLite handle before TemporaryDirectory removes its file on Windows.
+                legacy_engine.dispose()
+
+            self.assertIn("question_bank_id", columns)
 
     def test_parent_outline_recursively_sums_owned_descendant_question_progress(self):
         outline = build_directory_outline(self.db, self.user.id, self.parent.id)
 
         self.assertTrue(outline["is_parent_outline"])
-        self.assertEqual(outline["summary"]["question_count"], 2)
+        self.assertEqual(outline["summary"]["question_count"], 3)
         self.assertEqual(outline["summary"]["practiced_count"], 1)
         self.assertEqual(outline["summary"]["accuracy"], 100.0)
         self.assertEqual(outline["children"][0]["id"], self.child.id)
-        self.assertEqual(outline["children"][0]["summary"]["question_count"], 1)
+        self.assertEqual(outline["children"][0]["summary"]["question_count"], 2)
 
     def test_child_scope_uses_direct_questions_and_current_user_records_only(self):
         scope = build_direct_directory_scope(self.db, self.user.id, self.child.id)
@@ -133,6 +162,21 @@ class DirectoryLearningPathTests(unittest.TestCase):
         self.assertEqual(stages[0], completed)
         self.assertEqual(stages[1]["status"], "active")
         self.assertEqual(stages[2]["status"], "pending")
+
+    def test_merge_reevaluation_keeps_completed_stage_in_its_original_middle_position(self):
+        completed = {"id": "done_middle", "status": "completed", "name": "中间已完成", "tasks": []}
+        stages = merge_unfinished_stages(
+            [
+                {"id": "old_first", "status": "active", "name": "旧第一阶段", "tasks": []},
+                completed,
+                {"id": "old_last", "status": "pending", "name": "旧末阶段", "tasks": []},
+            ],
+            [{"name": "新第一阶段", "tasks": []}, {"name": "新末阶段", "tasks": []}],
+        )
+
+        self.assertEqual(stages[1], completed)
+        self.assertEqual(stages[0]["name"], "新第一阶段")
+        self.assertEqual(stages[2]["name"], "新末阶段")
 
 
 if __name__ == "__main__":

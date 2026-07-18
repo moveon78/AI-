@@ -183,12 +183,27 @@ def normalize_stage(stage: dict | None, sort_order: int) -> dict:
 
 def merge_unfinished_stages(existing_stages: list | None, generated_stages: list | None) -> list:
     """Keep completed stages byte-for-byte and replace only unfinished suggestions."""
-    completed = [stage for stage in (existing_stages or []) if isinstance(stage, dict) and stage.get("status") == "completed"]
-    pending = [
-        normalize_stage(stage, len(completed) + index + 1)
-        for index, stage in enumerate(generated_stages or [])
-        if isinstance(stage, dict)
-    ]
-    for index, stage in enumerate(pending):
-        stage["status"] = "active" if index == 0 else "pending"
-    return [*completed, *pending]
+    generated = [stage for stage in (generated_stages or []) if isinstance(stage, dict)]
+    result = []
+    generated_index = 0
+    unfinished_index = 0
+
+    for existing in existing_stages or []:
+        if isinstance(existing, dict) and existing.get("status") == "completed":
+            result.append(existing)
+            continue
+        if generated_index >= len(generated):
+            continue
+        stage = normalize_stage(generated[generated_index], len(result) + 1)
+        stage["status"] = "active" if unfinished_index == 0 else "pending"
+        result.append(stage)
+        generated_index += 1
+        unfinished_index += 1
+
+    while generated_index < len(generated):
+        stage = normalize_stage(generated[generated_index], len(result) + 1)
+        stage["status"] = "active" if unfinished_index == 0 else "pending"
+        result.append(stage)
+        generated_index += 1
+        unfinished_index += 1
+    return result
