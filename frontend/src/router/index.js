@@ -6,7 +6,7 @@ import ProfileChat from '../views/ProfileChat.vue'
 import AITutor from '../views/AITutor.vue'
 import ResourceHub from '../views/ResourceHub.vue'
 import PracticeCenter from '../views/PracticeCenter.vue'
-import LearningPlanView from '../views/LearningPlanView.vue'
+import LearningPath from '../views/LearningPath.vue'
 import KnowledgeGraph from '../views/KnowledgeGraph.vue'
 import ResourceManager from '../views/ResourceManager.vue'
 import LearningAnalytics from '../views/LearningAnalytics.vue'
@@ -31,7 +31,7 @@ const routes = [
     meta: { requiresAuth: true, title: '答题练习', subtitle: '专注作答，提交后查看解析' }
   },
   {
-    path: '/learning-plan', name: 'LearningPlanView', component: LearningPlanView,
+    path: '/learning-plan', name: 'LearningPath', component: LearningPath,
     meta: { requiresAuth: true, title: '学习路径', subtitle: '当前阶段与下一步学习内容' }
   },
   {
