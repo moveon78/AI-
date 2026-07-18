@@ -1,0 +1,24 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const readSource = (relativePath) => fs.readFileSync(path.join(root, relativePath), 'utf8')
+
+test('学习路径以题库目录为边界，父目录只有汇总，子目录显示时间线', () => {
+  const source = readSource('src/views/LearningPath.vue')
+  assert.match(source, /当前题库路径/)
+  assert.match(source, /父目录总览/)
+  assert.match(source, /继续当前练习/)
+  assert.match(source, /展开知识点、资源与完成依据/)
+  assert.match(source, /完成条件/)
+})
+
+test('学习路径 API 支持目录范围与任务编辑', () => {
+  const source = readSource('src/api.js')
+  assert.match(source, /getDirectoryLearningPath/)
+  assert.match(source, /reorderLearningPathStages/)
+  assert.match(source, /updateLearningPathTask/)
+})

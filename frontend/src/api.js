@@ -58,14 +58,36 @@ function normalizeLearningStage(stage, index) {
     payload = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { name: payload }
   }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  const completionCriteria = payload.completion_criteria && typeof payload.completion_criteria === 'object'
+    ? payload.completion_criteria
+    : {}
   return {
+    ...payload,
+    id: String(payload.id || `stage-${index + 1}`),
     stage: Number(payload.stage || index + 1),
     name: String(payload.name || `阶段 ${index + 1}`).trim(),
+    status: ['pending', 'active', 'completed'].includes(payload.status) ? payload.status : 'pending',
+    sort_order: Number(payload.sort_order || index + 1),
+    goal: String(payload.goal || '').trim(),
     goals: normalizeStringList(payload.goals),
     topics: normalizeStringList(payload.topics),
     resources: normalizeStringList(payload.resources),
     estimated_hours: Number(payload.estimated_hours || 0),
-    prerequisites: normalizeStringList(payload.prerequisites)
+    prerequisites: normalizeStringList(payload.prerequisites),
+    recommended_question_count: Number(payload.recommended_question_count || 0),
+    completion_criteria: {
+      min_questions: Number(completionCriteria.min_questions || payload.recommended_question_count || 0),
+      min_accuracy: Number(completionCriteria.min_accuracy ?? 0.7)
+    },
+    tasks: Array.isArray(payload.tasks)
+      ? payload.tasks.filter(item => item && typeof item === 'object').map((task, taskIndex) => ({
+        ...task,
+        id: String(task.id || `task-${index + 1}-${taskIndex + 1}`),
+        title: String(task.title || task.name || '学习任务').trim(),
+        target_count: Number(task.target_count || 0),
+        completed: task.completed === true || task.completed === 'true' || task.completed === 1 || task.completed === '1'
+      }))
+      : []
   }
 }
 
@@ -294,6 +316,15 @@ export default {
   getWorkflowLogs: (workflowId, userId) => api.get(`/workflows/${workflowId}`, { params: { user_id: userId } }),
 
   planPath: async (data) => normalizeLearningPath(await api.post('/path/plan', data)),
+  getDirectoryLearningPath: async (userId, directoryId) => normalizeLearningPath(
+    await api.get(`/path/plan/${userId}`, withSilentError({ params: { directory_id: directoryId } }))
+  ),
+  reorderLearningPathStages: (pathId, data) => api.put(`/path/plan/${pathId}/stages/reorder`, data),
+  createLearningPathTask: (pathId, data) => api.post(`/path/plan/${pathId}/tasks`, data),
+  updateLearningPathTask: (pathId, taskId, data) => api.put(`/path/plan/${pathId}/tasks/${taskId}`, data),
+  deleteLearningPathTask: (pathId, taskId, userId) => api.delete(
+    `/path/plan/${pathId}/tasks/${taskId}`, { params: { user_id: userId } }
+  ),
   getPaths: async (userId) => {
     const data = await api.get(`/path/${userId}`)
     return {
