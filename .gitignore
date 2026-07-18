@@ -38,6 +38,7 @@ output/
 # Local tools
 .playwright-cli/
 .superpowers/
+.worktrees/
 .VSCodeCounter/
 
 # IDE
@@ -48,4 +49,3 @@ output/
 *.db
 *.sqlite
 *.sqlite3
-
