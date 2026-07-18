@@ -27,7 +27,7 @@
       </div>
     </el-drawer>
 
-    <section class="tutor-workspace" :class="{ 'without-collaboration': !contextOpen || !hasCollaborationContent }">
+    <section class="tutor-workspace" :class="{ 'without-collaboration': !collaborationPanelVisible }">
       <section class="section-card tutor-chat-card">
         <div class="chat-head">
           <div>
@@ -131,7 +131,7 @@
         </div>
       </section>
 
-      <aside v-if="contextOpen && hasCollaborationContent" class="tutor-context-panel section-card">
+      <aside v-if="collaborationPanelVisible" class="tutor-context-panel section-card">
         <div class="context-panel-head">
           <div>
             <p class="eyebrow">学习协同</p>
@@ -171,7 +171,7 @@
         </el-collapse>
       </aside>
 
-      <el-drawer v-if="contextOpen && hasCollaborationContent" v-model="contextOpen" direction="rtl" :with-header="false" size="min(90vw, 360px)" class="context-drawer">
+      <el-drawer v-if="collaborationPanelVisible" v-model="contextOpen" direction="rtl" :with-header="false" size="min(90vw, 360px)" class="context-drawer" @close="closeContext">
         <div class="drawer-context-content">
           <div class="context-panel-head">
             <div>
@@ -233,12 +233,15 @@ const msgContainer = ref(null)
 const selectedSubject = ref('')
 const contextNote = ref('')
 const contextOpen = ref(localStorage.getItem('tutorContextOpen') !== 'false')
+const manualCollaborationOpen = ref(false)
 const historyOpen = ref(false)
 const activeConversationKey = ref(localStorage.getItem('activeTutorConversationKey') || '')
 const conversationList = ref([])
 const subjects = ref([])
 const retryPrompt = ref('')
 const learningSnapshot = ref({ analytics: null, diagnosis: null, reviews: [], path: null, ready: false })
+const snapshotSubjectReady = ref(false)
+const learningSnapshotRequestId = ref(0)
 
 const hasUserMessages = computed(() => messages.value.some((msg) => msg.role === 'user'))
 const linkedHint = computed(() => {
@@ -269,18 +272,22 @@ const hasCollaborationContent = computed(() => Boolean(
   || relatedTopics.value.length
   || activeLearningStage.value
 ))
+const collaborationPanelVisible = computed(() => contextOpen.value && (hasCollaborationContent.value || manualCollaborationOpen.value))
 
 watch(contextOpen, (isOpen) => {
   localStorage.setItem('tutorContextOpen', String(isOpen))
 })
 
-watch(selectedSubject, () => loadLearningSnapshot())
+watch(selectedSubject, () => {
+  if (snapshotSubjectReady.value) loadLearningSnapshot()
+})
 
 onMounted(async () => {
   if (typeof route.query.subject === 'string' && route.query.subject) selectedSubject.value = route.query.subject
   if (typeof route.query.context === 'string' && route.query.context) contextNote.value = route.query.context
   if (typeof route.query.prompt === 'string' && route.query.prompt) inputMsg.value = route.query.prompt
   await Promise.all([loadSubjects(), loadConversation(), loadConversationList()])
+  snapshotSubjectReady.value = true
   await loadLearningSnapshot()
 })
 
@@ -293,8 +300,11 @@ async function loadSubjects() {
 }
 
 async function loadLearningSnapshot() {
+  const requestId = ++learningSnapshotRequestId.value
   if (!user.value.id) {
-    learningSnapshot.value = { analytics: null, diagnosis: null, reviews: [], path: null, ready: true }
+    if (requestId === learningSnapshotRequestId.value) {
+      learningSnapshot.value = { analytics: null, diagnosis: null, reviews: [], path: null, ready: true }
+    }
     return
   }
 
@@ -307,6 +317,7 @@ async function loadLearningSnapshot() {
     directoryId ? api.getDirectoryLearningPath(user.value.id, directoryId) : Promise.resolve(null)
   ])
 
+  if (requestId !== learningSnapshotRequestId.value) return
   learningSnapshot.value = {
     analytics: analytics.status === 'fulfilled' ? analytics.value : null,
     diagnosis: diagnosis.status === 'fulfilled' ? diagnosis.value : null,
@@ -556,7 +567,18 @@ function applyPrompt(prompt) {
 }
 
 function toggleContext() {
-  contextOpen.value = !contextOpen.value
+  if (collaborationPanelVisible.value) {
+    contextOpen.value = false
+    manualCollaborationOpen.value = false
+  } else {
+    contextOpen.value = true
+    manualCollaborationOpen.value = true
+  }
+}
+
+function closeContext() {
+  contextOpen.value = false
+  manualCollaborationOpen.value = false
 }
 
 async function newConversation() {
@@ -689,7 +711,7 @@ function openPracticeCenter() {
     path: '/practice-center',
     query: {
       subject: selectedSubject.value || undefined,
-      topic: firstWeakTopic(learningSnapshot.value) || undefined
+      category: firstWeakTopic(learningSnapshot.value) || undefined
     }
   })
 }
@@ -703,17 +725,11 @@ function openLearningPlan() {
 }
 
 function openLearningAnalytics() {
-  router.push({ path: '/analytics', query: { subject: selectedSubject.value || undefined } })
+  router.push('/analytics')
 }
 
 function openKnowledgeGraph() {
-  router.push({
-    path: '/knowledge-graph',
-    query: {
-      subject: selectedSubject.value || '',
-      topic: relatedTopics.value[0] || ''
-    }
-  })
+  router.push('/knowledge-graph')
 }
 
 function scrollToBottom() {
