@@ -191,7 +191,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
@@ -207,23 +207,19 @@ const streaming = ref(false)
 const msgContainer = ref(null)
 const selectedSubject = ref('')
 const contextNote = ref('')
-const stats = ref({ total_questions: 0, accuracy: 0 })
+const contextOpen = ref(localStorage.getItem('tutorContextOpen') !== 'false')
 const subjects = ref([])
-const profile = ref(null)
-const currentWorkflowId = ref('')
-const currentWorkflowLogs = ref([])
 const retryPrompt = ref('')
 
-const latestAssistantMessage = computed(() => [...messages.value].reverse().find((msg) => msg.role === 'assistant' && msg.content))
-const profileCompleteness = computed(() => `${Math.round((profile.value?.profile_completeness || 0) * 100)}%`)
-const tutorModeLabel = computed(() => ((stats.value.total_questions || 0) > 0 ? '进度联动' : '推荐起步'))
+const hasUserMessages = computed(() => messages.value.some((msg) => msg.role === 'user'))
 const linkedHint = computed(() => {
   if (!route.query.source) return ''
   if (route.query.source === 'knowledge-search') return '你是从知识库检索结果跳转过来的，当前上下文已自动带入相关课程片段。'
   if (route.query.source === 'material') return '你是从课程资料页跳转过来的，当前辅导会优先围绕该课程资料展开。'
   return '当前辅导上下文已根据上一个模块自动带入。'
 })
-const followUpTags = computed(() => ['再讲慢一点', '举一个例子', '换一种说法', '给我练习题', '检查我的理解'])
+const messageFollowups = computed(() => ['再讲慢一点', '举一个例子', '换一种说法'].slice(0, 3))
+const followUpTags = messageFollowups
 const relatedPathLabel = computed(() => `${selectedSubject.value || 'Python'} 编程学习路径`)
 const relatedStageLabel = computed(() => {
   if (selectedSubject.value) return `${selectedSubject.value} 当前阶段`
@@ -248,17 +244,18 @@ const suggestedPrompts = computed(() => {
   } else if (selectedSubject.value === '数据结构') {
     prompts.unshift('二叉树遍历怎么快速区分前中后序？')
   }
-  if ((stats.value.total_questions || 0) === 0) {
-    prompts.push('我还没开始做题，先帮我规划一个入门顺序')
-  }
   return prompts.slice(0, 5)
+})
+
+watch(contextOpen, (isOpen) => {
+  localStorage.setItem('tutorContextOpen', String(isOpen))
 })
 
 onMounted(async () => {
   if (typeof route.query.subject === 'string' && route.query.subject) selectedSubject.value = route.query.subject
   if (typeof route.query.context === 'string' && route.query.context) contextNote.value = route.query.context
   if (typeof route.query.prompt === 'string' && route.query.prompt) inputMsg.value = route.query.prompt
-  await Promise.all([loadSubjects(), loadStats(), loadProfile(), loadConversation()])
+  await Promise.all([loadSubjects(), loadConversation()])
 })
 
 async function loadSubjects() {
@@ -269,19 +266,6 @@ async function loadSubjects() {
   } catch {}
 }
 
-async function loadStats() {
-  try {
-    stats.value = await api.getPracticeStatistics(user.value.id)
-  } catch {}
-}
-
-async function loadProfile() {
-  try {
-    const res = await api.getProfile(user.value.id)
-    if (res.exists) profile.value = res.profile
-  } catch {}
-}
-
 async function loadConversation() {
   try {
     const res = await api.getConversation(user.value.id, { scenario: 'tutor' })
@@ -289,11 +273,6 @@ async function loadConversation() {
       messages.value = res.conversation.messages
       if (res.conversation.subject && !selectedSubject.value) selectedSubject.value = res.conversation.subject
       if (res.conversation.context_summary) contextNote.value = res.conversation.context_summary
-      const workflowId = res.conversation.extra?.workflow_id
-      if (workflowId) {
-        currentWorkflowId.value = workflowId
-        await loadWorkflow(workflowId)
-      }
       scrollToBottom()
       return
     }
@@ -319,35 +298,30 @@ async function sendMessage() {
   const msg = inputMsg.value.trim()
   if (!msg || streaming.value) return
 
-  messages.value.push({ role: 'user', content: msg })
   inputMsg.value = ''
+  await sendTutorMessage(msg)
+}
+
+async function sendTutorMessage(msg, assistantIndex = null) {
+  let aiMsgIndex = assistantIndex
+  if (aiMsgIndex === null) {
+    messages.value.push({ role: 'user', content: msg })
+    aiMsgIndex = messages.value.length
+    messages.value.push({ role: 'assistant', content: '', citations: [], workflow_id: '', streaming: true })
+  }
+
+  streaming.value = true
+  retryPrompt.value = ''
   scrollToBottom()
 
-  const aiMsgIndex = messages.value.length
-  messages.value.push({ role: 'assistant', content: '', citations: [], workflow_id: '', streaming: true })
-  streaming.value = true
-  currentWorkflowId.value = ''
-  currentWorkflowLogs.value = []
-  retryPrompt.value = ''
-
   try {
-    let profileData = null
-    try {
-      const p = await api.getProfile(user.value.id)
-      if (p.exists) profileData = p.profile
-    } catch {}
-
     const contextParts = []
     if (selectedSubject.value) contextParts.push(`当前科目：${selectedSubject.value}`)
     if (contextNote.value.trim()) contextParts.push(`补充上下文：${contextNote.value.trim()}`)
-    if ((stats.value.total_questions || 0) > 0) {
-      contextParts.push(`历史练习：共 ${stats.value.total_questions} 题，正确率 ${formatPercent(stats.value.accuracy || 0)}`)
-    }
 
     for await (const chunk of api.tutorStreamFetch({
       question: msg,
       context: contextParts.join('\n'),
-      profile: profileData,
       user_id: user.value.id,
       subject: selectedSubject.value,
       scenario: 'tutor',
@@ -361,7 +335,6 @@ async function sendMessage() {
     })) {
       if (chunk.workflow_id && messages.value[aiMsgIndex]) {
         messages.value[aiMsgIndex].workflow_id = chunk.workflow_id
-        currentWorkflowId.value = chunk.workflow_id
       }
       if (chunk.citations && messages.value[aiMsgIndex]) {
         messages.value[aiMsgIndex].citations = chunk.citations
@@ -373,7 +346,6 @@ async function sendMessage() {
     }
 
     if (messages.value[aiMsgIndex]) messages.value[aiMsgIndex].streaming = false
-    if (currentWorkflowId.value) await loadWorkflow(currentWorkflowId.value)
   } catch (e) {
     if (messages.value[aiMsgIndex]) {
       if (String(e?.message || '').includes('AI 服务暂时繁忙')) {
@@ -401,14 +373,86 @@ function applyPrompt(prompt) {
   sendMessage()
 }
 
+function toggleContext() {
+  contextOpen.value = !contextOpen.value
+}
+
+function newConversation() {
+  clearConversation()
+}
+
+async function copyMessage(message) {
+  if (!message?.content) return
+  try {
+    await navigator.clipboard.writeText(message.content)
+    ElMessage.success('已复制回答')
+  } catch {
+    ElMessage.warning('复制失败，请手动选择内容')
+  }
+}
+
+async function regenerateMessage(index) {
+  if (streaming.value || messages.value[index]?.role !== 'assistant') return
+  const userMessage = messages.value.slice(0, index).reverse().find((message) => message.role === 'user')
+  if (!userMessage) {
+    ElMessage.warning('未找到对应的问题，无法重新生成')
+    return
+  }
+
+  messages.value.splice(index, 1, { role: 'assistant', content: '', citations: [], workflow_id: '', streaming: true })
+  await sendTutorMessage(userMessage.content, index)
+}
+
+function focusMessageForFollowup(message) {
+  if (!message?.content) return
+  inputMsg.value = `基于以下回答，我想继续深入理解：\n${message.content}\n\n我的问题是：`
+}
+
+async function addMessageToReview(message) {
+  if (!message?.content || !user.value.id) return
+  try {
+    await api.createReviewTask({
+      user_id: user.value.id,
+      source_type: 'tutor',
+      source_id: `tutor:${selectedSubject.value}:${message.content.slice(0, 80)}`
+    })
+    ElMessage.success('已加入复盘')
+  } catch (error) {
+    ElMessage.warning(error?.response?.data?.detail || '加入复盘失败，请稍后再试')
+  }
+}
+
+async function createKnowledgeCardFromMessage(message) {
+  const questionId = Number(route.query.question_id)
+  if (!Number.isInteger(questionId) || questionId <= 0) {
+    ElMessage.warning('请从具体题目进入后再生成知识卡片')
+    return
+  }
+  if (!message?.content) return
+
+  try {
+    const result = await api.createKnowledgeCard({
+      user_id: user.value.id,
+      question_id: questionId,
+      source_content: message.content
+    })
+    ElMessage.success('已创建知识卡片')
+    router.push({
+      path: `/knowledge-exploration/${questionId}`,
+      query: { card: result.card.id }
+    })
+  } catch (error) {
+    ElMessage.warning(error?.response?.data?.detail || '创建知识卡片失败，请稍后再试')
+  }
+}
+
 function clearConversation() {
   const initialMessages = [{
     role: 'assistant',
     content: '我们重新开始这轮辅导吧。你可以直接贴题目，或者告诉我你卡在哪一步。'
   }]
   messages.value = initialMessages
-  currentWorkflowId.value = ''
-  currentWorkflowLogs.value = []
+  retryPrompt.value = ''
   api.clearConversationHistory(user.value.id, { scenario: 'tutor' }).catch(() => {})
   api.ensureConversation(user.value.id, {
     scenario: 'tutor',
@@ -417,26 +461,6 @@ function clearConversation() {
     context_summary: contextNote.value || '',
     initial_messages: initialMessages
   }).catch(() => {})
-}
-
-async function loadWorkflow(workflowId) {
-  if (!workflowId) return
-  try {
-    const data = await api.getWorkflowLogs(workflowId, user.value.id)
-    currentWorkflowLogs.value = data.logs || []
-  } catch {
-    currentWorkflowLogs.value = []
-  }
-}
-
-async function copyLatestAnswer() {
-  if (!latestAssistantMessage.value?.content) return
-  try {
-    await navigator.clipboard.writeText(latestAssistantMessage.value.content)
-    ElMessage.success('已复制最近一条回答')
-  } catch {
-    ElMessage.warning('复制失败，请手动选择内容')
-  }
 }
 
 function openLearningPlan() {
@@ -464,9 +488,6 @@ function renderContent(text) {
   return marked(text)
 }
 
-function formatPercent(value) {
-  return `${Number(value || 0).toFixed(1)}%`
-}
 </script>
 
 <style scoped>
