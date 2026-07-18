@@ -16,10 +16,15 @@
     </section>
 
     <el-drawer v-model="historyOpen" direction="ltr" title="历史对话" size="min(88vw, 340px)">
+      <p class="history-caption">最近对话</p>
       <el-empty v-if="!conversationList.length" description="暂无历史对话" />
-      <button v-for="item in conversationList" :key="item.id" type="button" class="history-item" @click="openConversation(item.conversation_key)">
-        <strong>{{ item.title }}</strong><span>{{ item.subject || '未设置科目' }} · {{ item.preview || '空对话' }}</span>
-      </button>
+      <div v-else class="history-list">
+        <button v-for="item in conversationList" :key="item.id" type="button" class="history-item" :class="{ active: (item.conversation_key || '') === activeConversationKey }" @click="openConversation(item.conversation_key)">
+          <div class="history-item-top"><strong>{{ item.title }}</strong><time>{{ formatConversationTime(item.updated_at) }}</time></div>
+          <span class="history-subject">{{ item.subject || '通用辅导' }}</span>
+          <p>{{ item.preview || '尚未开始提问' }}</p>
+        </button>
+      </div>
     </el-drawer>
 
     <section class="tutor-workspace">
@@ -443,6 +448,16 @@ async function openConversation(conversationKey) {
   else localStorage.removeItem('activeTutorConversationKey')
   historyOpen.value = false
   await loadConversation()
+}
+
+function formatConversationTime(value) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  const diff = Date.now() - date.getTime()
+  if (diff < 60 * 1000) return '刚刚'
+  if (diff < 60 * 60 * 1000) return `${Math.floor(diff / 60000)} 分钟前`
+  if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / 3600000)} 小时前`
+  return `${date.getMonth() + 1}/${date.getDate()}`
 }
 
 async function copyMessage(message) {
@@ -1000,6 +1015,18 @@ function renderContent(text) {
 .dot:nth-child(3) {
   animation-delay: 0.24s;
 }
+
+.history-caption { margin: 0 0 12px; color: var(--ink-faint); font-size: .78rem; font-weight: 700; letter-spacing: .08em; }
+.history-list { display: grid; gap: 8px; max-height: calc(100vh - 150px); overflow-y: auto; padding-right: 4px; }
+.history-item { position: relative; display: grid; gap: 7px; width: 100%; padding: 13px 14px 13px 16px; text-align: left; color: var(--ink-default); border: 1px solid rgba(84,88,96,.10); border-radius: 14px; background: rgba(248,249,255,.7); cursor: pointer; }
+.history-item::before { position: absolute; top: 12px; bottom: 12px; left: 0; width: 3px; border-radius: 0 4px 4px 0; background: transparent; content: ''; }
+.history-item:hover, .history-item.active { border-color: rgba(153,185,235,.75); background: rgba(238,244,255,.9); }
+.history-item.active::before { background: var(--brand-600); }
+.history-item-top { display: flex; gap: 8px; align-items: center; justify-content: space-between; min-width: 0; }
+.history-item-top strong { overflow: hidden; color: var(--ink-strong); font-size: .86rem; text-overflow: ellipsis; white-space: nowrap; }
+.history-item-top time { flex: 0 0 auto; color: var(--ink-faint); font-size: .7rem; }
+.history-subject { width: fit-content; max-width: 100%; padding: 3px 7px; overflow: hidden; color: var(--brand-700); font-size: .7rem; text-overflow: ellipsis; white-space: nowrap; border-radius: 999px; background: rgba(222,235,255,.72); }
+.history-item p { display: -webkit-box; margin: 0; overflow: hidden; color: var(--ink-soft); font-size: .76rem; line-height: 1.55; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 
 @keyframes blink {
   50% { opacity: 0; }
