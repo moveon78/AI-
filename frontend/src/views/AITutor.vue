@@ -83,7 +83,7 @@
                     v-for="prompt in followUpTags.slice(0, 3)"
                     :key="prompt"
                     type="button"
-                    @click="focusMessageForFollowup(msg)"
+                    @click="focusMessageForFollowup(msg, prompt)"
                   >
                     {{ prompt }}
                   </button>
@@ -210,6 +210,7 @@ const router = useRouter()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const messages = ref([])
 const inputMsg = ref('')
+const followupSource = ref('')
 const loading = ref(false)
 const streaming = ref(false)
 const msgContainer = ref(null)
@@ -312,6 +313,7 @@ async function sendMessage() {
 
   inputMsg.value = ''
   await sendTutorMessage(msg)
+  followupSource.value = ''
 }
 
 async function sendTutorMessage(msg, assistantIndex = null) {
@@ -331,6 +333,7 @@ async function sendTutorMessage(msg, assistantIndex = null) {
     const contextParts = []
     if (selectedSubject.value) contextParts.push(`当前科目：${selectedSubject.value}`)
     if (contextNote.value.trim()) contextParts.push(`补充上下文：${contextNote.value.trim()}`)
+    if (followupSource.value) contextParts.push(`本次追问针对以下 AI 回答：\n${followupSource.value.slice(0, 3000)}`)
 
     for await (const chunk of api.tutorStreamFetch({
       question: msg,
@@ -464,9 +467,11 @@ async function regenerateMessage(index) {
   await sendTutorMessage(userMessage.content, index)
 }
 
-function focusMessageForFollowup(message) {
+function focusMessageForFollowup(message, prompt = '') {
   if (!message?.content) return
-  inputMsg.value = `基于以下回答，我想继续深入理解：\n${message.content}\n\n我的问题是：`
+  followupSource.value = message.content
+  inputMsg.value = prompt
+  if (!prompt) ElMessage.info('已关联这条回答，请直接输入你的追问')
 }
 
 async function addMessageToReview(message) {
