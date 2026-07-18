@@ -3,12 +3,15 @@
     <section class="section-card path-topbar">
       <div>
         <span class="section-kicker">学习路径</span>
-        <h1>当前题库路径</h1>
-        <el-breadcrumb separator="/" class="directory-breadcrumb">
+        <h1>当前学习路线</h1>
+        <el-breadcrumb separator="/" class="directory-breadcrumb" aria-label="当前学习路线所属层次">
+          <el-breadcrumb-item>学习路径</el-breadcrumb-item>
+          <el-breadcrumb-item>我的题库</el-breadcrumb-item>
           <el-breadcrumb-item v-for="node in directoryPath" :key="node.id">
             <button type="button" @click="selectDirectory(node.id)">{{ node.name }}</button>
           </el-breadcrumb-item>
           <el-breadcrumb-item v-if="!directoryPath.length">选择题库目录</el-breadcrumb-item>
+          <el-breadcrumb-item v-else-if="currentPath && !isParentOutline">当前学习路线</el-breadcrumb-item>
         </el-breadcrumb>
       </div>
       <div class="path-selector">

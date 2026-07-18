@@ -9,7 +9,8 @@ const readSource = (relativePath) => fs.readFileSync(path.join(root, relativePat
 
 test('学习路径以题库目录为边界，父目录只有汇总，子目录显示时间线', () => {
   const source = readSource('src/views/LearningPath.vue')
-  assert.match(source, /当前题库路径/)
+  assert.match(source, /当前学习路线/)
+  assert.match(source, /我的题库/)
   assert.match(source, /父目录总览/)
   assert.match(source, /继续当前练习/)
   assert.match(source, /展开知识点、资源与完成依据/)
