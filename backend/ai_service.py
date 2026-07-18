@@ -1,139 +1,78 @@
-import httpx
-import json
-from typing import Optional
+"""Learning-oriented compatibility helpers backed by the shared Spark X2 client."""
 
-class MoonshotAI:
-    def __init__(self, api_key: str):
-        self.api_key = api_key
-        self.base_url = "https://api.moonshot.cn/v1"
-        self.headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json"
-        }
+import asyncio
 
-    async def analyze_answer(self, question: str, correct_answer: str, user_answer: str, is_correct: bool) -> str:
-        """使用AI分析学生答案"""
+from agents.base import ai_client
+from agents.model_policy import x2_client_or_none
+
+
+class SparkLearningAI:
+    async def _safe_chat(
+        self,
+        system_prompt: str,
+        prompt: str,
+        *,
+        fallback: str,
+        max_tokens: int,
+        fact_sensitive: bool = False,
+    ) -> str:
+        client = (x2_client_or_none() if fact_sensitive else None) or ai_client
+        try:
+            return await asyncio.wait_for(
+                client.chat(
+                    system_prompt,
+                    prompt,
+                    temperature=0.25,
+                    thinking="auto",
+                    max_tokens=max_tokens,
+                ),
+                timeout=38,
+            )
+        except Exception:
+            return fallback
+
+    async def analyze_answer(
+        self,
+        question: str,
+        correct_answer: str,
+        user_answer: str,
+        is_correct: bool,
+    ) -> str:
         prompt = f"""
-作为一名专业的教育导师，请分析学生的答题情况：
-
 题目：{question}
 正确答案：{correct_answer}
 学生答案：{user_answer}
 答题结果：{'正确' if is_correct else '错误'}
 
-请提供：
-1. 答案分析（如果错误，指出错在哪里）
-2. 知识点讲解
-3. 解题思路和技巧
-4. 类似题型的注意事项
-
-请用简洁、易懂的语言回答，帮助学生理解和掌握。
+请依次给出答案分析、知识点讲解、解题思路和类似题注意事项。语言简洁、可执行。
 """
-
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=self.headers,
-                    json={
-                        "model": "moonshot-v1-8k",
-                        "messages": [
-                            {"role": "system", "content": "你是一位经验丰富的教育专家，擅长分析学生的学习情况并提供个性化指导。"},
-                            {"role": "user", "content": prompt}
-                        ],
-                        "temperature": 0.7
-                    }
-                )
-
-                if response.status_code == 200:
-                    result = response.json()
-                    return result["choices"][0]["message"]["content"]
-                else:
-                    return f"AI分析暂时不可用。答案{'正确' if is_correct else '错误'}。"
-        except Exception as e:
-            return f"AI分析出错：{str(e)}"
+        return await self._safe_chat(
+            "你是一位严谨的教育专家。正确答案与答题结果由系统给定，不得篡改；只解释错误原因和可执行改进。",
+            prompt,
+            fallback=(
+                f"答题结果：{'正确' if is_correct else '错误'}。"
+                f"正确答案为：{correct_answer}。请对照题干重新检查关键条件与解题步骤。"
+            ),
+            max_tokens=1400,
+            fact_sensitive=True,
+        )
 
     async def generate_recommendations(self, user_stats: dict) -> str:
-        """生成个性化学习推荐"""
-        prompt = f"""
-基于学生的学习数据，请提供个性化学习建议：
-
-学习统计：
-- 科目：{user_stats.get('subject', '未知')}
-- 总题数：{user_stats.get('total_questions', 0)}
-- 正确数：{user_stats.get('correct_count', 0)}
-- 正确率：{user_stats.get('accuracy_rate', 0):.1%}
-- 薄弱知识点：{user_stats.get('weak_points', '暂无')}
-
-请提供：
-1. 学习情况总体评价
-2. 需要重点加强的方向
-3. 具体的学习建议和方法
-4. 推荐的练习重点
-
-请给出实用、可操作的建议。
-"""
-
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=self.headers,
-                    json={
-                        "model": "moonshot-v1-8k",
-                        "messages": [
-                            {"role": "system", "content": "你是一位专业的学习规划师，擅长根据学生的学习数据提供个性化建议。"},
-                            {"role": "user", "content": prompt}
-                        ],
-                        "temperature": 0.7
-                    }
-                )
-
-                if response.status_code == 200:
-                    result = response.json()
-                    return result["choices"][0]["message"]["content"]
-                else:
-                    return "AI推荐暂时不可用，请稍后再试。"
-        except Exception as e:
-            return f"生成推荐时出错：{str(e)}"
+        return await self._safe_chat(
+            "你是一位专业学习规划师。只依据给定统计，不得声称未提供的知识点已经掌握。",
+            f"学习统计：{user_stats}",
+            fallback="先根据当前正确率选择一个最薄弱主题，完成一组短练习并复盘错因；有更多练习记录后再调整计划。",
+            max_tokens=1200,
+        )
 
     async def explain_question(self, question: str, answer: str) -> str:
-        """详细解释题目和答案"""
-        prompt = f"""
-请详细讲解这道题目：
+        return await self._safe_chat(
+            "你是一位耐心且严谨的老师。答案由系统给定，不得改写；解释必须区分已知条件、步骤和结果检查。",
+            f"题目：{question}\n答案：{answer}",
+            fallback=f"参考答案：{answer}\n\n请先标出题目中的已知条件，再逐步说明每一步如何得到该答案。",
+            max_tokens=1400,
+            fact_sensitive=True,
+        )
 
-题目：{question}
-答案：{answer}
 
-请提供：
-1. 题目考查的知识点
-2. 详细的解题步骤
-3. 解题的关键思路
-4. 常见易错点提醒
-
-用通俗易懂的语言讲解。
-"""
-
-        try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                response = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=self.headers,
-                    json={
-                        "model": "moonshot-v1-8k",
-                        "messages": [
-                            {"role": "system", "content": "你是一位耐心的老师，擅长用简单的语言讲解复杂的问题。"},
-                            {"role": "user", "content": prompt}
-                        ],
-                        "temperature": 0.7
-                    }
-                )
-
-                if response.status_code == 200:
-                    result = response.json()
-                    return result["choices"][0]["message"]["content"]
-                else:
-                    return "AI讲解暂时不可用。"
-        except Exception as e:
-            return f"讲解出错：{str(e)}"
-
+learning_ai = SparkLearningAI()

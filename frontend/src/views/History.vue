@@ -219,7 +219,7 @@ function splitAnalysisSegments(text) {
 
 .record-summary {
   padding: 16px;
-  background: #f9fafb;
+  background: var(--surface-muted);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
 }

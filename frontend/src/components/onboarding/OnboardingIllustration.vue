@@ -58,7 +58,7 @@ defineProps({
 }
 
 .fill-soft {
-  fill: rgba(255, 255, 255, 0.92);
+  fill: var(--surface-base);
 }
 
 .fill-main {
@@ -66,7 +66,7 @@ defineProps({
 }
 
 .fill-accent {
-  fill: rgba(255, 255, 255, 0.72);
+  fill: var(--surface-base);
   stroke: currentColor;
   stroke-width: 2.2;
 }

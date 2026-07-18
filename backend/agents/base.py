@@ -1,71 +1,48 @@
 import httpx
-import json
-from typing import AsyncGenerator
 
-class MoonshotAI:
-    def __init__(self, api_key: str):
-        self.api_key = api_key
-        self.base_url = "https://api.moonshot.cn/v1"
-        self.headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json"
-        }
+from knowledge.clients.spark import XfyunSparkClient
+from knowledge.clients.spark_router import XfyunSparkRouter
+from knowledge.config import XfyunSettings
+from knowledge.errors import KnowledgeConfigurationError
 
-    async def chat(self, system_prompt: str, user_message: str, temperature: float = 0.7,
-                   model: str = "moonshot-v1-8k") -> str:
-        """非流式聊天"""
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_message}
-            ],
-            "temperature": temperature,
-            "stream": False
-        }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            response = await client.post(
-                f"{self.base_url}/chat/completions",
-                headers=self.headers,
-                json=payload
-            )
-            if response.status_code != 200:
-                return f"AI服务暂时不可用(状态码:{response.status_code})"
-            result = response.json()
-            return result["choices"][0]["message"]["content"]
 
-    async def chat_stream(self, system_prompt: str, user_message: str, temperature: float = 0.7,
-                          model: str = "moonshot-v1-8k") -> AsyncGenerator[str, None]:
-        """流式聊天"""
-        payload = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_message}
-            ],
-            "temperature": temperature,
-            "stream": True
-        }
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            try:
-                response = await client.post(
-                    f"{self.base_url}/chat/completions",
-                    headers=self.headers,
-                    json=payload
-                )
-                if response.status_code != 200:
-                    yield f"AI服务暂时不可用(状态码:{response.status_code})"
-                    return
-                async for line in response.aiter_lines():
-                    if line.startswith("data: ") and line != "data: [DONE]":
-                        try:
-                            chunk = json.loads(line[6:])
-                            content = chunk["choices"][0].get("delta", {}).get("content", "")
-                            if content:
-                                yield content
-                        except:
-                            pass
-            except Exception as e:
-                yield f"连接错误: {str(e)}"
+# One shared connection pool preserves the existing agent interface while all
+# provider credentials remain environment-only.
+ai_settings = XfyunSettings.from_env()
 
-ai_client = MoonshotAI(api_key="sk-22Zg7Cuwc2h7pYAOzPK95fxtdt8t9bcNnDoznofLKnbrPTuy")
+
+def build_ai_http_timeout(settings: XfyunSettings) -> httpx.Timeout:
+    return httpx.Timeout(
+        settings.spark_read_timeout,
+        connect=settings.spark_connect_timeout,
+        read=settings.spark_read_timeout,
+        write=settings.spark_connect_timeout,
+        pool=settings.spark_pool_timeout,
+    )
+
+
+ai_http_client = httpx.AsyncClient(timeout=build_ai_http_timeout(ai_settings))
+ai_router = XfyunSparkRouter(ai_settings, ai_http_client)
+
+
+def resolve_ai_model(
+    settings: XfyunSettings, requested_model: str | None = None
+) -> str:
+    model = (requested_model or settings.default_spark_model).strip()
+    if model not in {"lite", "spark-x"}:
+        raise KnowledgeConfigurationError(f"Unknown Xfyun Spark model: {model}")
+    if not settings.is_model_configured(model):
+        raise KnowledgeConfigurationError(
+            f"Xfyun Spark model {model} is not configured."
+        )
+    return model
+
+
+def get_ai_client(requested_model: str | None = None) -> XfyunSparkClient:
+    return ai_router.for_model(resolve_ai_model(ai_settings, requested_model))
+
+
+ai_client = get_ai_client()
+
+# Compatibility alias for imports that still refer to the old provider class.
+SparkAI = XfyunSparkClient

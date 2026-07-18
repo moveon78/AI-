@@ -3,10 +3,9 @@
     <el-card v-if="!embedded" class="catalog-hero-card">
       <div class="section-title">
         <div>
-          <h2>题库分类</h2>
-          <p>按科目归档题目，点击分类可快速筛选。</p>
+          <h2>科目</h2>
         </div>
-        <el-tag effect="plain">共 {{ totalQuestions }} 题</el-tag>
+        <el-tag effect="plain">{{ totalQuestions }} 题</el-tag>
       </div>
 
       <div class="category-grid" v-loading="categoryLoading">
@@ -79,7 +78,7 @@
       </div>
 
       <div class="toolbar">
-        <el-select v-model="filters.subject" placeholder="选择科目" clearable @change="onFilterChange">
+        <el-select v-model="filters.subject" placeholder="科目" clearable @change="onFilterChange">
           <el-option
             v-for="subject in subjects"
             :key="subject"
@@ -88,13 +87,13 @@
           />
         </el-select>
 
-        <el-select v-model="filters.difficulty" placeholder="选择难度" clearable @change="onFilterChange">
+        <el-select v-model="filters.difficulty" placeholder="难度" clearable @change="onFilterChange">
           <el-option label="简单" value="easy" />
           <el-option label="中等" value="medium" />
           <el-option label="困难" value="hard" />
         </el-select>
 
-        <el-select v-model="filters.category" placeholder="选择专业方向" clearable @change="onFilterChange">
+        <el-select v-model="filters.category" placeholder="专题" clearable @change="onFilterChange">
           <el-option
             v-for="item in specializationOptions"
             :key="item"
@@ -103,14 +102,8 @@
           />
         </el-select>
 
-        <el-button type="primary" @click="loadQuestions">
-          <el-icon><Search /></el-icon>
-          搜索
-        </el-button>
-        <el-button type="success" @click="generatorVisible = true">
-          <el-icon><MagicStick /></el-icon>
-          AI 生成
-        </el-button>
+        <el-button type="primary" @click="loadQuestions">搜索</el-button>
+        <el-button @click="generatorVisible = true">生成题</el-button>
       </div>
 
       <el-table
@@ -355,11 +348,22 @@ onMounted(async () => {
   }
   if (typeof route.query.category === 'string' && route.query.category) {
     filters.value.category = route.query.category
+  } else if (typeof route.query.topic === 'string' && route.query.topic) {
+    // Stage topic from learning path — use as soft category when matches specialization
+    filters.value.category = route.query.topic
   }
   await Promise.all([loadSubjects(), loadCategories()])
+  // If topic didn't match a real category, clear category but keep subject
+  if (
+    filters.value.category &&
+    specializationOptions.value.length &&
+    !specializationOptions.value.includes(filters.value.category)
+  ) {
+    filters.value.category = ''
+  }
   await loadQuestions()
   if (subjects.value.length && !generatorForm.value.subject) {
-    generatorForm.value.subject = subjects.value[0]
+    generatorForm.value.subject = filters.value.subject || subjects.value[0]
   }
 })
 
@@ -412,6 +416,7 @@ const loadQuestions = async () => {
   try {
     const params = { limit: 100 }
     if (filters.value.subject) params.subject = filters.value.subject
+    if (route.query.document_id) params.source_document_id = Number(route.query.document_id)
     if (filters.value.difficulty) params.difficulty = filters.value.difficulty
     if (filters.value.category) params.category = filters.value.category
 
@@ -590,8 +595,8 @@ function splitExplanationSegments(text) {
   min-height: 34px;
   padding: 0 12px;
   border-radius: 999px;
-  border: 1px solid rgba(84, 88, 96, 0.1);
-  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--line-default);
+  background: var(--surface-base);
   color: var(--ink-soft);
   font-size: 0.84rem;
   font-weight: 600;
@@ -606,7 +611,7 @@ function splitExplanationSegments(text) {
 .category-chip.active {
   color: var(--brand-700);
   background: var(--brand-soft);
-  border-color: rgba(111, 133, 168, 0.22);
+  border-color: rgba(79, 70, 229, 0.22);
 }
 
 .category-item,
@@ -616,8 +621,8 @@ function splitExplanationSegments(text) {
   padding: 14px;
   text-align: left;
   color: var(--ink-default);
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(84, 88, 96, 0.08);
+  background: var(--surface-base);
+  border: 1px solid var(--line-default);
   border-radius: 18px;
   cursor: pointer;
   box-shadow: 0 8px 18px rgba(34, 37, 41, 0.04);
@@ -719,9 +724,9 @@ function splitExplanationSegments(text) {
 .ai-note,
 .answer-panel {
   padding: 16px;
-  background: linear-gradient(180deg, rgba(250, 252, 255, 0.92), rgba(244, 247, 253, 0.82));
-  border: 1px solid rgba(214, 221, 234, 0.66);
-  border-radius: 22px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-md);
 }
 
 .answer-panel {
@@ -774,9 +779,7 @@ function splitExplanationSegments(text) {
 }
 
 .catalog-hero-card {
-  background:
-    radial-gradient(circle at top right, rgba(160, 189, 255, 0.18), transparent 30%),
-    linear-gradient(135deg, rgba(255, 255, 255, 0.94), rgba(240, 245, 255, 0.86));
+  background: var(--surface-base);
 }
 
 .catalog-filter-card :deep(.el-card__body) {
@@ -784,7 +787,7 @@ function splitExplanationSegments(text) {
 }
 
 .question-table :deep(.el-table__header-wrapper th.el-table__cell) {
-  backdrop-filter: blur(10px);
+  backdrop-filter: none;
 }
 
 @media (max-width: 760px) {

@@ -1,5 +1,13 @@
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
+import {
+  buildLegacyLearningContext,
+  shouldUseLegacyLearningContext
+} from './utils/pathGeneration.mjs'
+import {
+  parseTutorSseData,
+  readWithIdleTimeout
+} from './utils/tutorStream.mjs'
 
 const api = axios.create({
   baseURL: '/api',
@@ -51,6 +59,58 @@ function normalizeStringList(value) {
   return []
 }
 
+function normalizeStageCompletion(raw, topics = [], stageName = '') {
+  const data = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}
+  const topicList = normalizeStringList(topics)
+  let lectureTopics = normalizeStringList(data.lecture_topics)
+  if (!lectureTopics.length) lectureTopics = topicList.slice()
+  if (!lectureTopics.length && stageName) lectureTopics = [stageName]
+
+  let requiredLectures = Number(data.required_lectures)
+  if (!Number.isFinite(requiredLectures) || requiredLectures <= 0) {
+    requiredLectures = Math.min(Math.max(lectureTopics.length || topicList.length || 3, 3), 6)
+  }
+  requiredLectures = Math.max(3, Math.min(requiredLectures, 6))
+  const expansionTopics = [
+    `${stageName || '本阶段'}综合应用`,
+    `${stageName || '本阶段'}典型案例`,
+    `${stageName || '本阶段'}常见误区与迁移`
+  ]
+  while (lectureTopics.length < requiredLectures) {
+    const pool = [...expansionTopics, ...(topicList.length ? topicList : [stageName || '核心概念'])]
+    const candidate = pool.find(item => !lectureTopics.includes(item))
+    lectureTopics.push(candidate || `${stageName || '本阶段'}讲义${lectureTopics.length + 1}`)
+  }
+  lectureTopics = lectureTopics.slice(0, requiredLectures)
+
+  let requiredPractice = Number(data.required_practice)
+  if (!Number.isFinite(requiredPractice) || requiredPractice <= 0) {
+    requiredPractice = Math.max((topicList.length || 2) * 3, 8)
+  }
+  requiredPractice = Math.max(8, Math.min(requiredPractice, 12))
+
+  let minAccuracy = Number(data.min_accuracy)
+  if (!Number.isFinite(minAccuracy) || minAccuracy <= 0) minAccuracy = 0.8
+  minAccuracy = Math.max(0.8, Math.min(minAccuracy, 0.95))
+
+  let passScore = Number(data.pass_score)
+  if (!Number.isFinite(passScore) || passScore <= 0) passScore = Math.round(minAccuracy * 100)
+
+  let summary = typeof data.summary === 'string' ? data.summary.trim() : ''
+  if (!summary) {
+    summary = `完成阶段诊断，理解 ${requiredLectures} 个知识目标，并通过 ${requiredPractice} 题阶段测验（正确率 ≥ ${Math.round(minAccuracy * 100)}%）`
+  }
+
+  return {
+    required_lectures: requiredLectures,
+    required_practice: requiredPractice,
+    min_accuracy: minAccuracy,
+    lecture_topics: lectureTopics,
+    pass_score: passScore,
+    summary
+  }
+}
+
 function normalizeLearningStage(stage, index) {
   let payload = stage
   if (typeof payload === 'string') {
@@ -58,14 +118,19 @@ function normalizeLearningStage(stage, index) {
     payload = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : { name: payload }
   }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null
+  const topics = normalizeStringList(payload.topics)
+  const name = String(payload.name || `阶段 ${index + 1}`).trim()
   return {
     stage: Number(payload.stage || index + 1),
-    name: String(payload.name || `阶段 ${index + 1}`).trim(),
+    name,
     goals: normalizeStringList(payload.goals),
-    topics: normalizeStringList(payload.topics),
+    topics,
     resources: normalizeStringList(payload.resources),
     estimated_hours: Number(payload.estimated_hours || 0),
-    prerequisites: normalizeStringList(payload.prerequisites)
+    prerequisites: normalizeStringList(payload.prerequisites),
+    completion: normalizeStageCompletion(payload.completion || payload.requirements, topics, name),
+    knowledge_objectives: Array.isArray(payload.knowledge_objectives) ? payload.knowledge_objectives : [],
+    assessment_blueprint: payload.assessment_blueprint || null
   }
 }
 
@@ -120,6 +185,47 @@ function withSilentError(config = {}) {
   }
 }
 
+async function getPathsRequest(userId, { silent = false } = {}) {
+  const data = await api.get(`/path/${userId}`, silent ? withSilentError() : undefined)
+  return {
+    ...data,
+    paths: (data.paths || []).map(normalizeLearningPath)
+  }
+}
+
+async function getLegacyLearningContext(userId, selection = {}) {
+  const [pathsData, subjectsData] = await Promise.all([
+    getPathsRequest(userId, { silent: true }),
+    api.get('/subjects', withSilentError())
+  ])
+  const context = buildLegacyLearningContext(pathsData, subjectsData, selection)
+  if (selection.path_id != null && (
+    String(context.active_path_id) !== String(selection.path_id)
+    || context.active_subject !== selection.subject
+  )) {
+    throw new Error('未找到该学科对应的学习路径，请重新生成。')
+  }
+  return context
+}
+
+async function getLearningContextRequest(userId) {
+  try {
+    return await api.get(`/users/${userId}/learning-context`, withSilentError())
+  } catch (error) {
+    if (!shouldUseLegacyLearningContext(error)) throw error
+    return getLegacyLearningContext(userId)
+  }
+}
+
+async function updateLearningContextRequest(userId, payload) {
+  try {
+    return await api.patch(`/users/${userId}/learning-context`, payload, withSilentError())
+  } catch (error) {
+    if (!shouldUseLegacyLearningContext(error)) throw error
+    return getLegacyLearningContext(userId, payload)
+  }
+}
+
 api.interceptors.request.use(
   config => {
     const user = JSON.parse(localStorage.getItem('user') || '{}')
@@ -154,6 +260,8 @@ export default {
   register: (data) => api.post('/register', data),
   login: (data) => api.post('/login', data),
   getUser: (userId) => api.get(`/users/${userId}`),
+  getLearningContext: getLearningContextRequest,
+  updateLearningContext: updateLearningContextRequest,
 
   getQuestions: (params) => api.get('/questions', { params }),
   getQuestion: (id) => api.get(`/questions/${id}`),
@@ -183,17 +291,20 @@ export default {
     }) : null
     return source
   },
-  tutorStreamFetch: async function* (data) {
+  tutorStreamFetch: async function* (data, options = {}) {
     const response = await fetch('/api/tutor/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
+      body: JSON.stringify(data),
+      signal: options.signal
     })
     if (!response.ok) {
       let detail = '请求失败'
       try {
         const payload = await response.json()
-        detail = payload?.detail || detail
+        detail = typeof payload?.detail === 'string'
+          ? payload.detail
+          : payload?.detail?.message || detail
       } catch {
         try {
           detail = (await response.text()) || detail
@@ -210,20 +321,25 @@ export default {
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() || ''
-      for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          const data = line.slice(6)
-          if (data === '[DONE]') return
-          try { yield JSON.parse(data) } catch {}
+    try {
+      while (true) {
+        const { done, value } = await readWithIdleTimeout(reader)
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split('\n')
+        buffer = lines.pop() || ''
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue
+          const event = parseTutorSseData(line.slice(5))
+          if (event.done) return
+          if (event.payload) yield event.payload
         }
       }
+    } catch (error) {
+      try { await reader.cancel() } catch {}
+      throw error
     }
+    throw new Error('AI 流式响应意外中断，请重新尝试。')
   },
   ensureConversation: (userId, data) => api.post(`/conversations/${userId}/ensure`, data),
   getConversation: (userId, params) => api.get(`/conversations/${userId}`, { params }),
@@ -237,14 +353,19 @@ export default {
   getWorkflowLogs: (workflowId, userId) => api.get(`/workflows/${workflowId}`, { params: { user_id: userId } }),
 
   planPath: async (data) => normalizeLearningPath(await api.post('/path/plan', data)),
-  getPaths: async (userId) => {
-    const data = await api.get(`/path/${userId}`)
-    return {
-      ...data,
-      paths: (data.paths || []).map(normalizeLearningPath)
-    }
-  },
+  getPaths: (userId) => getPathsRequest(userId),
   advancePath: (pathId, data) => api.post(`/path/${pathId}/advance`, data, withSilentError()),
+  getStageProgress: (pathId, stageIndex, userId) =>
+    api.get(`/path/${pathId}/stage/${stageIndex}/progress`, { params: { user_id: userId } }),
+  prepareStagePack: (pathId, stageIndex, data) =>
+    api.post(`/path/${pathId}/stage/${stageIndex}/prepare`, data),
+  completeStage: (pathId, stageIndex, data) =>
+    api.post(`/path/${pathId}/stage/${stageIndex}/complete`, data),
+  startStageAssessment: (pathId, stageIndex, data) =>
+    api.post(`/path/${pathId}/stage/${stageIndex}/assessment/start`, data, withSilentError()),
+  submitStageAssessment: (attemptId, data) =>
+    api.post(`/assessment/${attemptId}/submit`, data, withSilentError()),
+  getDueMasteryReviews: (userId) => api.get('/reviews/due', { params: { user_id: userId } }),
 
   evaluateLearning: (data) => api.post('/evaluate', data),
   getEvaluations: (userId, params) => api.get(`/evaluations/${userId}`, { params }),
@@ -275,5 +396,62 @@ export default {
   getMaterials: (userId, params) => api.get(`/materials/${userId}`, { params }),
   getMaterialDetail: (materialId, userId) => api.get(`/materials/detail/${materialId}`, { params: { user_id: userId } }),
   deleteMaterial: (materialId, userId) => api.delete(`/materials/${materialId}`, withSilentError({ params: { user_id: userId } })),
-  searchKnowledge: (params) => api.get('/knowledge/search', { params })
+  searchKnowledge: (data) => api.post('/knowledge/search', data),
+
+  getXfyunStatus: () => api.get('/integrations/xfyun/status'),
+  uploadKnowledgeDocument: (file, userId, processingModel) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    formData.append('user_id', userId)
+    if (processingModel) formData.append('processing_model', processingModel)
+    return api.post('/knowledge/documents', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 120000
+    })
+  },
+  getKnowledgeDocuments: (userId, params = {}) =>
+    api.get('/knowledge/documents', { params: { ...params, user_id: userId } }),
+  getKnowledgeDocument: (documentId, userId) =>
+    api.get(`/knowledge/documents/${documentId}`, { params: { user_id: userId } }),
+  getKnowledgeJob: (jobId, userId) =>
+    api.get(`/knowledge/jobs/${jobId}`, { params: { user_id: userId } }),
+  retryKnowledgeJob: (jobId, userId, processingModel) =>
+    api.post(`/knowledge/jobs/${jobId}/retry`, null, {
+      params: { user_id: userId, processing_model: processingModel || undefined }
+    }),
+  confirmKnowledgeSubject: (documentId, userId, subject) =>
+    api.post(`/knowledge/documents/${documentId}/subject/confirm`, { user_id: userId, subject }),
+  updateKnowledgeSubject: (documentId, userId, subject) =>
+    api.patch(`/knowledge/documents/${documentId}/subject`, { user_id: userId, subject }),
+  getKnowledgeSubjectCategories: () => api.get('/knowledge/subject-categories'),
+  getKnowledgeGraph: (documentId, userId) =>
+    api.get(`/knowledge/documents/${documentId}/graph`, { params: { user_id: userId } }),
+  deleteKnowledgeDocument: (documentId, userId) =>
+    api.delete(`/knowledge/documents/${documentId}`, withSilentError({ params: { user_id: userId } })),
+  streamKnowledgeChat: async function* (data) {
+    const response = await fetch('/api/knowledge/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    })
+    if (!response.ok || !response.body) {
+      let message = '知识问答暂时不可用'
+      try { message = (await response.json())?.detail || message } catch {}
+      throw new Error(message)
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue
+        try { yield JSON.parse(line.slice(6)) } catch {}
+      }
+    }
+  }
 }

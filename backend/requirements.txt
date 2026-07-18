@@ -7,4 +7,4 @@ python-multipart
 passlib[bcrypt]
 httpx
 pypdf
-
+python-dotenv

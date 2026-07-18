@@ -3,7 +3,7 @@
     <section class="path-hero section-card">
       <div class="path-hero-main">
         <div class="hero-copy">
-          <span class="section-kicker">学习路线</span>
+
           <h1>{{ currentPath?.title || '个性化学习路径' }}</h1>
           <p>{{ currentPath?.description || '从画像、练习反馈和课程资料里整理出一条真正可继续推进的学习路线。' }}</p>
         </div>
@@ -86,7 +86,7 @@
 
       <aside class="section-card detail-layer">
         <div class="detail-topbar">
-          <span class="section-kicker">阶段详情</span>
+
           <div class="detail-nav">
             <el-button plain size="small" @click="jumpAdjacentStage(-1)" :disabled="!hasPreviousStage">
               上一阶段
@@ -156,7 +156,7 @@
             <strong>最近评估提示</strong>
             <span>{{ Number(latestEvaluation.overall_score || 0).toFixed(0) }}</span>
           </div>
-          <p>{{ latestEvaluation.motivational_message || latestEvaluation.specific_feedback || '完成一轮练习后，这里会进一步收束当前阶段的重点。' }}</p>
+          <p>{{ latestEvaluation.motivational_message || latestEvaluation.specific_feedback || '—' }}</p>
           <div class="feedback-tags">
             <span v-for="item in evaluationFocusTags" :key="item">{{ item }}</span>
           </div>
@@ -236,7 +236,7 @@ const progressPercent = computed(() => {
   return Math.round((Math.min(currentStageIndex.value, stageCount.value) / stageCount.value) * 100)
 })
 const currentStageLabel = computed(() => currentStage.value?.name || (currentPath.value ? `阶段 ${currentStageIndex.value}` : '等待生成'))
-const currentStageGoal = computed(() => currentStage.value?.goals?.[0] || currentStage.value?.topics?.slice(0, 2).join(' · ') || '系统会在生成路径后自动收束当前阶段目标。')
+const currentStageGoal = computed(() => currentStage.value?.goals?.[0] || currentStage.value?.topics?.slice(0, 2).join(' · ') || '—')
 const routePositionLabel = computed(() => currentPath.value ? `${currentStageIndex.value}/${stageCount.value}` : '未开始')
 const nextStageLabel = computed(() => {
   if (!currentPath.value) return '先生成路径'
@@ -257,7 +257,7 @@ const displayStageReason = computed(() => {
   if (topicLead) {
     return `当前主线优先推进「${topicLead}」，因为它会影响后续阶段的理解和练习效率。`
   }
-  return '这一阶段被放在当前位置，是因为它最适合作为当前主线的承接点。'
+  return '当前阶段'
 })
 const displayStageState = computed(() => {
   if (displayStageIndex.value < currentStageIndex.value) return 'done'
@@ -693,15 +693,15 @@ function normalizeEvaluation(raw) {
   gap: 8px;
   padding: 18px;
   border: 1px solid rgba(33, 36, 42, 0.08);
-  border-radius: 28px;
-  background: rgba(255, 255, 255, 0.86);
+  border-radius: var(--radius-lg);
+  background: var(--surface-base);
   box-shadow: 0 12px 30px rgba(34, 37, 41, 0.04);
 }
 
 .summary-card.highlight {
   background:
     radial-gradient(circle at top right, rgba(202, 212, 228, 0.76), transparent 30%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(244, 238, 232, 0.92));
+    var(--surface-base);
 }
 
 .summary-card.action {
@@ -760,7 +760,7 @@ function normalizeEvaluation(raw) {
   bottom: 18px;
   left: 18px;
   width: 2px;
-  background: linear-gradient(180deg, rgba(111, 133, 168, 0.2), rgba(111, 133, 168, 0.5), rgba(111, 133, 168, 0.2));
+  background: linear-gradient(180deg, rgba(79, 70, 229, 0.2), rgba(111, 133, 168, 0.5), rgba(79, 70, 229, 0.2));
 }
 
 .route-stop {
@@ -793,8 +793,8 @@ function normalizeEvaluation(raw) {
   gap: 10px;
   padding: 18px;
   border: 1px solid rgba(33, 36, 42, 0.08);
-  border-radius: 28px;
-  background: rgba(255, 255, 255, 0.86);
+  border-radius: var(--radius-lg);
+  background: var(--surface-base);
   box-shadow: 0 12px 30px rgba(34, 37, 41, 0.04);
   transition:
     transform var(--motion-fast) var(--ease-standard),
@@ -806,19 +806,19 @@ function normalizeEvaluation(raw) {
 .route-stop.current .stop-card,
 .route-stop:focus-visible .stop-card {
   transform: translateY(-2px);
-  border-color: rgba(111, 133, 168, 0.22);
+  border-color: rgba(79, 70, 229, 0.22);
   box-shadow: 0 18px 34px rgba(34, 37, 41, 0.08);
 }
 
 .route-stop.current .stop-card {
   background:
     radial-gradient(circle at top right, rgba(202, 212, 228, 0.68), transparent 30%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.98), rgba(243, 238, 231, 0.94));
+    var(--surface-base);
 }
 
 .route-stop.current .stop-marker,
 .detail-state.current {
-  background: #6f85a8;
+  background: var(--brand-600);
   color: #f7fbff;
 }
 
@@ -914,8 +914,8 @@ function normalizeEvaluation(raw) {
 .detail-list-item {
   padding: 14px 16px;
   border: 1px solid rgba(33, 36, 42, 0.08);
-  border-radius: 22px;
-  background: rgba(255, 255, 255, 0.72);
+  border-radius: var(--radius-md);
+  background: var(--surface-base);
 }
 
 .resource-pill-list {
@@ -929,7 +929,7 @@ function normalizeEvaluation(raw) {
   min-height: 34px;
   align-items: center;
   padding: 0 14px;
-  border: 1px solid rgba(111, 133, 168, 0.14);
+  border: 1px solid var(--brand-soft);
   border-radius: 999px;
   background: rgba(245, 240, 234, 0.96);
   color: var(--ink-default);
@@ -941,7 +941,7 @@ function normalizeEvaluation(raw) {
 
 .resource-pill:hover {
   transform: translateY(-1px);
-  border-color: rgba(111, 133, 168, 0.22);
+  border-color: rgba(79, 70, 229, 0.22);
   box-shadow: 0 12px 22px rgba(34, 37, 41, 0.08);
 }
 
@@ -953,7 +953,7 @@ function normalizeEvaluation(raw) {
   display: grid;
   gap: 10px;
   padding: 18px;
-  border-radius: 24px;
+  border-radius: var(--radius-md);
   background: rgba(245, 240, 234, 0.76);
   border: 1px solid rgba(33, 36, 42, 0.06);
 }
@@ -965,7 +965,7 @@ function normalizeEvaluation(raw) {
   align-items: center;
   padding: 0 12px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.82);
+  background: var(--surface-base);
   color: var(--ink-strong);
   font-weight: 700;
 }
@@ -976,7 +976,7 @@ function normalizeEvaluation(raw) {
   align-items: center;
   padding: 0 12px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.82);
+  background: var(--surface-base);
   color: var(--ink-soft);
   font-size: 0.82rem;
 }
@@ -1006,7 +1006,7 @@ function normalizeEvaluation(raw) {
 .catalog-card:hover,
 .catalog-card.active {
   transform: translateY(-2px);
-  border-color: rgba(111, 133, 168, 0.22);
+  border-color: rgba(79, 70, 229, 0.22);
   box-shadow: 0 18px 34px rgba(34, 37, 41, 0.07);
 }
 

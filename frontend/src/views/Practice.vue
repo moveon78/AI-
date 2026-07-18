@@ -62,8 +62,8 @@
         <div class="result-card" :class="{ correct: result.is_correct, wrong: !result.is_correct }">
           <el-icon><component :is="result.is_correct ? 'CircleCheckFilled' : 'CircleCloseFilled'" /></el-icon>
           <div>
-            <h3>{{ result.is_correct ? '回答正确' : '回答错误' }}</h3>
-            <p>用时 {{ formatTime(timeSpent) }}，请结合解析完成复盘。</p>
+            <h3>{{ result.is_correct ? '正确' : '错误' }}</h3>
+            <p>用时 {{ formatTime(timeSpent) }}</p>
           </div>
         </div>
 
@@ -92,25 +92,24 @@
 
         <div v-if="submitted" class="followup-entry-card">
           <div>
-            <strong>智能复盘助手</strong>
-            <p>围绕这道题继续追问，我会结合你的作答、标准答案和解析继续讲解。</p>
+            <strong>继续追问</strong>
           </div>
-          <el-button type="warning" plain @click="followupVisible = true">
-            打开智能复盘助手
+          <el-button type="primary" plain @click="followupVisible = true">
+            打开
           </el-button>
         </div>
 
-        <div class="action-buttons">
-          <el-button type="primary" size="large" @click="nextQuestion">
-            <el-icon><DArrowRight /></el-icon>
-            下一题
-          </el-button>
-          <el-button size="large" @click="$router.push('/practice-center')">
-            返回练习中心
-          </el-button>
-          <el-button size="large" @click="$router.push('/home')">
-            返回首页
-          </el-button>
+        <div class="next-strip">
+          <span class="next-label">下一步</span>
+          <div class="action-buttons">
+            <el-button type="primary" size="large" @click="nextQuestion">
+              <el-icon><DArrowRight /></el-icon>
+              再来一题
+            </el-button>
+            <el-button size="large" @click="followupVisible = true">本题追问</el-button>
+            <el-button size="large" @click="goStageResource">看相关讲解</el-button>
+            <el-button size="large" @click="$router.push('/home')">回今日任务</el-button>
+          </div>
         </div>
       </section>
     </el-card>
@@ -315,6 +314,19 @@ const nextQuestion = async () => {
     console.error(error)
   }
 }
+
+function goStageResource() {
+  router.push({
+    path: '/resources',
+    query: {
+      source: 'practice',
+      subject: question.value?.subject || '',
+      topic: question.value?.title || question.value?.category || '',
+      type: 'lecture_doc',
+      auto_generate: '1'
+    }
+  })
+}
 </script>
 
 <style scoped>
@@ -355,7 +367,7 @@ const nextQuestion = async () => {
 
 .question-block {
   padding: 18px;
-  background: #f9fafb;
+  background: var(--surface-muted);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
 }
@@ -403,12 +415,29 @@ const nextQuestion = async () => {
 }
 
 .submit-row,
+.next-strip {
+  margin-top: 8px;
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line-soft);
+  background: rgba(var(--brand-rgb), 0.06);
+}
+
+.next-label {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
 .action-buttons {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
-  gap: 12px;
-  margin-top: 24px;
+  gap: 10px;
+  margin-top: 0;
 }
 
 .result-section {

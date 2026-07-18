@@ -1,4 +1,5 @@
 from .base import ai_client
+from .contracts import PROFILE_SCHEMA
 import json
 import re
 
@@ -75,31 +76,81 @@ class ProfileAgent:
             "next_questions": []
         }
 
+    def _normalize_profile_data(
+        self, data: dict | None, current_profile: dict | None = None
+    ) -> dict:
+        payload = data if isinstance(data, dict) else {}
+        existing = dict(current_profile or {})
+        updates = payload.get("updated_profile")
+        if isinstance(updates, dict):
+            for key in self.DIMENSIONS:
+                value = updates.get(key)
+                if value not in (None, "", []):
+                    existing[key] = value
+        questions = payload.get("next_questions")
+        if not isinstance(questions, list):
+            questions = []
+        return {
+            "updated_profile": existing,
+            "response": str(payload.get("response") or "").strip(),
+            "next_questions": [
+                str(item).strip() for item in questions[:2] if str(item).strip()
+            ],
+        }
+
     async def chat(self, user_message: str, current_profile: dict) -> dict:
         profile_str = json.dumps(current_profile, ensure_ascii=False, indent=2) if current_profile else "{}"
         user_input = f"""当前学生画像数据：\n```json\n{profile_str}\n```\n\n学生最新消息：{user_message}\n\n请分析并返回JSON格式的画像更新结果。"""
-        result = await ai_client.chat(
-            system_prompt=self.SYSTEM_PROMPT,
-            user_message=user_input,
-            temperature=0.8
-        )
-        return self._parse_profile_result(result, current_profile)
+        try:
+            result = await ai_client.structured(
+                messages=[
+                    {"role": "system", "content": self.SYSTEM_PROMPT},
+                    {"role": "user", "content": user_input},
+                ],
+                tool_name="submit_profile_update",
+                schema=PROFILE_SCHEMA,
+                temperature=0.25,
+                max_tokens=1000,
+            )
+            normalized = self._normalize_profile_data(result.data, current_profile)
+            if normalized["response"]:
+                return normalized
+        except Exception:
+            pass
+        return {
+            "updated_profile": current_profile or {},
+            "response": "我已收到这条学习信息。为了避免误判，我会在后续对话中继续确认。",
+            "next_questions": ["你希望优先解决哪个具体知识点？"],
+        }
 
     async def build_initial_profile(self, username: str, subjects: list) -> dict:
         prompt = f"学生'{username}'刚注册了智能学习平台，系统中的可用科目有：{', '.join(subjects)}。请生成一个初始的学生画像模板（各维度设为null或空），并用友好的方式做自我介绍和首次提问。"
-        result = await ai_client.chat(
-            system_prompt=self.SYSTEM_PROMPT,
-            user_message=prompt,
-            temperature=0.9
-        )
-        parsed = self._parse_profile_result(result, {
+        empty_profile = {
             "knowledge_base": None,
             "cognitive_style": None,
             "learning_pace": None,
             "weak_points": [],
             "goal_orientation": None,
             "subject_interests": []
-        })
+        }
+        try:
+            result = await ai_client.structured(
+                messages=[
+                    {"role": "system", "content": self.SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ],
+                tool_name="submit_initial_profile",
+                schema=PROFILE_SCHEMA,
+                temperature=0.25,
+                max_tokens=900,
+            )
+            parsed = self._normalize_profile_data(result.data, empty_profile)
+        except Exception:
+            parsed = {
+                "updated_profile": empty_profile,
+                "response": f"你好，{username}！我会通过后续对话逐步了解你的学习情况。",
+                "next_questions": [],
+            }
         if not parsed.get("next_questions"):
             parsed["next_questions"] = [
                 "你目前主要在学什么课程？",

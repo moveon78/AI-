@@ -46,7 +46,7 @@ defineProps({
   min-height: 34px;
   padding: 0 14px;
   color: #52776b;
-  background: rgba(255, 255, 255, 0.86);
+  background: var(--surface-base);
   border: 1px solid rgba(82, 119, 107, 0.16);
   border-radius: 999px;
   box-shadow: 0 10px 24px rgba(16, 36, 64, 0.06);

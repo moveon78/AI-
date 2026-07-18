@@ -1,5 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import Landing from '../views/Landing.vue'
 import Login from '../views/Login.vue'
+import Setup from '../views/Setup.vue'
 import Home from '../views/Home.vue'
 import Practice from '../views/Practice.vue'
 import ProfileChat from '../views/ProfileChat.vue'
@@ -10,75 +12,104 @@ import LearningPlanView from '../views/LearningPlanView.vue'
 import KnowledgeGraph from '../views/KnowledgeGraph.vue'
 import ResourceManager from '../views/ResourceManager.vue'
 import LearningAnalytics from '../views/LearningAnalytics.vue'
+import { isSetupComplete } from '../config/onboarding'
 
 const routes = [
-  { path: '/', redirect: '/login' },
+  { path: '/', name: 'Landing', component: Landing, meta: { public: true, title: '智能学习' } },
+  { path: '/login', name: 'Login', component: Login, meta: { public: true, title: '登录' } },
   {
-    path: '/login', name: 'Login', component: Login
+    path: '/setup',
+    name: 'Setup',
+    component: Setup,
+    meta: { requiresAuth: true, bare: true, title: '开始学习' }
   },
   {
-    path: '/home', name: 'Home', component: Home,
-    meta: { requiresAuth: true, title: '学习首页', subtitle: '看清当前任务、进度与下一步' }
+    path: '/home',
+    name: 'Home',
+    component: Home,
+    meta: { requiresAuth: true, title: '今日' }
   },
   {
-    path: '/practice-center', name: 'PracticeCenter', component: PracticeCenter,
-    meta: { requiresAuth: true, title: '练习中心', subtitle: '做题、复盘与练习进度' }
+    path: '/practice-center',
+    name: 'PracticeCenter',
+    component: PracticeCenter,
+    meta: { requiresAuth: true, title: '练习' }
   },
   {
-    path: '/practice/:id', name: 'Practice', component: Practice,
-    meta: { requiresAuth: true, title: '答题练习', subtitle: '专注作答，提交后查看解析' }
+    path: '/practice/:id',
+    name: 'Practice',
+    component: Practice,
+    meta: { requiresAuth: true, title: '做题' }
   },
   {
-    path: '/learning-plan', name: 'LearningPlanView', component: LearningPlanView,
-    meta: { requiresAuth: true, title: '学习路径', subtitle: '当前阶段与下一步学习内容' }
+    path: '/learn',
+    name: 'Learn',
+    component: LearningPlanView,
+    meta: { requiresAuth: true, title: '学习' }
   },
   {
-    path: '/knowledge-graph', name: 'KnowledgeGraph', component: KnowledgeGraph,
-    meta: { requiresAuth: true, title: '知识图谱', subtitle: '查看知识点关联结构' }
+    path: '/learning-plan',
+    redirect: (to) => ({ path: '/learn', query: { ...to.query } })
   },
   {
-    path: '/resources/manage', name: 'ResourceManager', component: ResourceManager,
-    meta: { requiresAuth: true, title: '学习工具', subtitle: '导入资料与维护题库' }
+    path: '/knowledge-graph',
+    name: 'KnowledgeGraph',
+    component: KnowledgeGraph,
+    meta: { requiresAuth: true, title: '图谱' }
   },
   {
-    path: '/profile', name: 'ProfileChat', component: ProfileChat,
-    meta: { requiresAuth: true, title: '个人中心', subtitle: '学情诊断与学习画像' }
+    path: '/resources/manage',
+    name: 'ResourceManager',
+    component: ResourceManager,
+    meta: { requiresAuth: true, title: '上传' }
   },
   {
-    path: '/tutor', name: 'AITutor', component: AITutor,
-    meta: { requiresAuth: true, title: 'AI 辅导', subtitle: '针对当前卡点即时讲解' }
+    path: '/profile',
+    name: 'ProfileChat',
+    component: ProfileChat,
+    meta: { requiresAuth: true, title: '我的' }
   },
   {
-    path: '/resources', name: 'ResourceHub', component: ResourceHub,
-    meta: { requiresAuth: true, title: '学习资源', subtitle: '讲义、练习与代码示例' }
+    path: '/tutor',
+    name: 'AITutor',
+    component: AITutor,
+    meta: { requiresAuth: true, title: '辅导' }
   },
   {
-    path: '/analytics', name: 'LearningAnalytics', component: LearningAnalytics,
-    meta: { requiresAuth: true, title: '学习分析', subtitle: '正确率、科目进度与薄弱点' }
+    path: '/resources',
+    name: 'ResourceHub',
+    component: ResourceHub,
+    meta: { requiresAuth: true, title: '资源' }
+  },
+  {
+    path: '/analytics',
+    name: 'LearningAnalytics',
+    component: LearningAnalytics,
+    meta: { requiresAuth: true, title: '分析' }
   },
   {
     path: '/questions',
-    redirect: to => ({ path: '/practice-center', query: { ...to.query, tab: 'bank' } })
+    redirect: (to) => ({ path: '/practice-center', query: { ...to.query, tab: 'bank' } })
   },
   {
     path: '/history',
-    redirect: to => ({ path: '/practice-center', query: { ...to.query, tab: 'history' } })
+    redirect: (to) => ({ path: '/practice-center', query: { ...to.query, tab: 'history' } })
   },
   {
     path: '/progress',
-    redirect: to => ({ path: '/analytics', query: { ...to.query } })
+    redirect: (to) => ({ path: '/analytics', query: { ...to.query } })
   },
   {
     path: '/recommendations',
-    redirect: to => ({ path: '/home', query: { ...to.query } })
+    redirect: (to) => ({ path: '/home', query: { ...to.query } })
   },
   {
     path: '/learning-path',
-    redirect: to => ({ path: '/learning-plan', query: { ...to.query } })
+    redirect: (to) => ({ path: '/learn', query: { ...to.query } })
   },
   {
     path: '/import',
-    redirect: to => ({ path: '/resources/manage', query: { ...to.query } })
+    redirect: (to) => ({ path: '/resources/manage', query: { ...to.query } })
   }
 ]
 
@@ -89,11 +120,37 @@ const router = createRouter({
 
 router.beforeEach((to, from, next) => {
   const user = localStorage.getItem('user')
+
   if (to.meta.requiresAuth && !user) {
-    next('/login')
-  } else {
-    next()
+    next({ path: '/login', query: { redirect: to.fullPath } })
+    return
   }
+
+  // Logged-in users hitting landing go to home/setup
+  if (to.path === '/' && user) {
+    next(isSetupComplete() ? '/home' : '/setup')
+    return
+  }
+
+  // Soft gate: authenticated users without setup go to /setup
+  // (except setup itself, login, and public pages)
+  if (
+    user &&
+    to.meta.requiresAuth &&
+    !to.meta.bare &&
+    to.path !== '/setup' &&
+    !isSetupComplete()
+  ) {
+    // Allow users who already have paths to skip forced setup (handled in Setup via paths check)
+    // Only force setup when never completed and not explicitly skipping
+    const skipKey = 'smart-learning-setup-skipped'
+    if (!localStorage.getItem(skipKey)) {
+      next('/setup')
+      return
+    }
+  }
+
+  next()
 })
 
 export default router

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, StrictInt, StrictStr
 from typing import Optional, List
 from datetime import datetime
 
@@ -10,6 +10,13 @@ class UserCreate(BaseModel):
 class UserLogin(BaseModel):
     username: str
     password: str
+
+
+class LearningContextUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    subject: StrictStr
+    path_id: StrictInt
 
 class UserResponse(BaseModel):
     id: int

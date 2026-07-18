@@ -1,143 +1,163 @@
 <template>
-  <div class="page-stack import-page">
-    <section class="import-header">
-      <el-card class="import-overview-card">
-        <div class="header-row">
-          <div>
-            <h2>学习资料与题库工具</h2>
-            <p>在这里导入课程讲义、笔记、PDF 和题目文件，再继续搜索资料片段、生成配套讲解或维护导入历史。</p>
+  <div class="page-stack tools-page">
+    <!-- A. Hero -->
+    <section class="section-card tools-hero">
+      <div class="hero-main">
+        <div class="hero-copy">
+          <div class="hero-title-row">
+            <h2>上传</h2>
+            <span class="status-pill info">资料 · 题库</span>
           </div>
-          <el-tag type="info" size="large">当前题库：{{ totalQuestions }} 题</el-tag>
+          <p class="hero-summary">
+            导入课程讲义与题目，检索知识片段，再继续生成讲解、做练习或去辅导追问。
+          </p>
         </div>
-
-        <div class="knowledge-stats">
-          <div class="stat-box">
-            <span>课程资料</span>
-            <strong>{{ materials.length }}</strong>
-          </div>
-          <div class="stat-box">
-            <span>知识片段</span>
-            <strong>{{ totalChunks }}</strong>
-          </div>
-          <div class="stat-box">
-            <span>覆盖科目</span>
-            <strong>{{ materialSubjectCount }}</strong>
-          </div>
-          <div class="stat-box">
-            <span>最近导入</span>
-            <strong>{{ latestMaterialTime }}</strong>
-          </div>
+        <div class="hero-actions">
+          <button type="button" class="btn-secondary" @click="router.push('/resources')">资源中心</button>
+          <button type="button" class="btn-text" @click="router.push('/knowledge-graph')">图谱</button>
+          <button type="button" class="btn-text" @click="router.push('/tutor')">辅导</button>
+          <button type="button" class="btn-text" @click="router.push('/practice-center')">练习</button>
         </div>
-      </el-card>
+      </div>
+      <MetricStrip :items="summaryMetrics" />
     </section>
 
-    <section class="import-tabs">
-        <el-radio-group v-model="activeTab" size="large" class="import-tab-switcher">
-        <el-radio-button value="material">导入课程资料</el-radio-button>
-        <el-radio-button value="file">上传题目文件</el-radio-button>
-        <el-radio-button value="json">粘贴题目JSON</el-radio-button>
-        <el-radio-button value="manual">手动添加题目</el-radio-button>
-        <el-radio-button value="template">查看导入模板</el-radio-button>
-      </el-radio-group>
+    <!-- B. Primary workspace tabs -->
+    <section class="section-card workspace-nav">
+      <div class="workspace-tabs" role="tablist" aria-label="上传分区">
+        <button
+          v-for="tab in primaryTabs"
+          :key="tab.value"
+          type="button"
+          role="tab"
+          class="workspace-tab"
+          :class="{ active: activeTab === tab.value }"
+          :aria-selected="activeTab === tab.value"
+          @click="activeTab = tab.value"
+        >
+          <strong>{{ tab.label }}</strong>
+          <span>{{ tab.hint }}</span>
+        </button>
+      </div>
     </section>
 
-    <section v-if="activeTab === 'material'" class="import-section">
-      <el-card class="import-main-card">
-        <div class="knowledge-layout">
-          <div class="knowledge-form import-form-panel">
-            <h3>导入课程资料</h3>
-            <p class="muted">支持 Markdown、TXT、PDF。系统会自动识别章节、抽取知识点并切分为可搜索片段，方便后续继续讲解、整理资源和做练习。</p>
-            <el-form label-position="top">
-              <el-form-item label="课程科目 *">
-                <el-select v-model="materialForm.subject" filterable allow-create placeholder="例如：人工智能导论">
-                  <el-option v-for="s in allSubjects" :key="s" :label="s" :value="s" />
-                </el-select>
-              </el-form-item>
-              <el-form-item label="资料标题">
-                <el-input v-model="materialForm.title" placeholder="不填则使用文件名" />
-              </el-form-item>
-              <el-form-item label="来源链接 / 资料出处">
-                <el-input v-model="materialForm.sourceUrl" placeholder="可选，用于文档说明和引用追溯" />
-              </el-form-item>
-              <el-upload
-                ref="materialUpload"
-                drag
-                :auto-upload="false"
-                :limit="1"
-                accept=".md,.markdown,.txt,.pdf"
-                :on-change="handleMaterialFileChange"
-                :on-remove="() => { materialFile = null }"
-              >
-                <el-icon :size="44" color="#c0c4cc"><UploadFilled /></el-icon>
-                <div class="upload-text">
-                  <p>拖入课程资料，或 <em>点击选择文件</em></p>
-                  <p class="upload-hint">建议导入一门完整课程的讲义、章节笔记或教材摘要</p>
-                </div>
-              </el-upload>
-              <div class="action-row">
-                <el-button type="primary" @click="doMaterialImport" :loading="materialImporting" :disabled="!materialFile || !materialForm.subject">
-                  导入知识库
-                </el-button>
-                <el-button plain @click="loadMaterials" :loading="loadingMaterials">刷新列表</el-button>
+    <!-- C1. Course materials -->
+    <template v-if="activeTab === 'material'">
+      <section class="material-layout">
+        <section class="section-card form-panel">
+          <header class="block-head">
+            <div>
+              <h3>导入课程资料</h3>
+              <p class="sub">支持 Markdown、TXT、PDF。自动识别章节并切分为可搜索片段。</p>
+            </div>
+          </header>
+          <el-form label-position="top" class="import-form">
+            <el-form-item label="课程科目 *">
+              <el-select v-model="materialForm.subject" filterable allow-create placeholder="例如：人工智能导论" class="field-full">
+                <el-option v-for="s in allSubjects" :key="s" :label="s" :value="s" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="资料标题">
+              <el-input v-model="materialForm.title" placeholder="不填则使用文件名" />
+            </el-form-item>
+            <el-form-item label="来源链接 / 资料出处">
+              <el-input v-model="materialForm.sourceUrl" placeholder="可选，用于文档说明和引用追溯" />
+            </el-form-item>
+            <el-upload
+              ref="materialUpload"
+              drag
+              :auto-upload="false"
+              :limit="1"
+              accept=".md,.markdown,.txt,.pdf"
+              :on-change="handleMaterialFileChange"
+              :on-remove="() => { materialFile = null }"
+            >
+              <el-icon :size="40" color="var(--ink-faint)"><UploadFilled /></el-icon>
+              <div class="upload-text">
+                <p>拖入课程资料，或 <em>点击选择文件</em></p>
+                <p class="upload-hint">讲义、章节笔记或教材摘要</p>
               </div>
-            </el-form>
-          </div>
-
-          <div class="knowledge-list import-result-panel">
-            <div class="section-head">
-              <h3>已导入课程资料</h3>
-              <el-tag type="primary" effect="plain">{{ materials.length }} 份</el-tag>
+            </el-upload>
+            <div class="action-row">
+              <button
+                type="button"
+                class="btn-primary"
+                :disabled="!materialFile || !materialForm.subject || materialImporting"
+                @click="doMaterialImport"
+              >
+                {{ materialImporting ? '导入中…' : '导入知识库' }}
+              </button>
+              <button type="button" class="btn-text" :disabled="loadingMaterials" @click="loadMaterials">
+                刷新列表
+              </button>
             </div>
-            <el-empty v-if="materials.length === 0 && !loadingMaterials" description="暂无课程资料" :image-size="70" />
-            <div v-else class="material-list" v-loading="loadingMaterials">
-              <article v-for="item in materials" :key="item.id" class="material-card">
-                <div class="material-title">
-                  <strong>{{ item.title }}</strong>
-                  <el-tag size="small" type="info">{{ item.source_type }}</el-tag>
-                </div>
-                <div class="material-meta">
-                  <span>{{ item.subject }}</span>
-                  <span>{{ item.chunk_count }} 个知识片段</span>
-                  <span>{{ formatTime(item.created_at) }}</span>
-                </div>
-                <div class="tag-wrap">
-                  <el-tag v-for="point in (item.knowledge_points || []).slice(0, 8)" :key="point" size="small" effect="plain">
-                    {{ point }}
-                  </el-tag>
-                </div>
-                <div class="material-actions">
-                  <el-button plain type="primary" @click="showMaterialDetail(item)">查看片段</el-button>
-                  <el-button text type="primary" @click="openTutorWithMaterial(item)">去 AI 辅导</el-button>
-                  <el-button text type="danger" @click="removeMaterial(item)">删除</el-button>
-                </div>
-              </article>
-            </div>
-          </div>
-        </div>
-      </el-card>
+          </el-form>
+        </section>
 
-      <el-card class="import-main-card">
-        <div class="section-head">
+        <section class="section-card list-panel">
+          <header class="block-head">
+            <div>
+              <h3>已导入资料</h3>
+              <p class="sub">{{ materials.length }} 份课程资料</p>
+            </div>
+          </header>
+          <el-empty v-if="materials.length === 0 && !loadingMaterials" description="暂无课程资料" :image-size="64" />
+          <div v-else class="material-list" v-loading="loadingMaterials">
+            <article v-for="item in materials" :key="item.id" class="material-card">
+              <div class="material-title">
+                <strong>{{ item.title }}</strong>
+                <el-tag size="small" type="info" effect="plain">{{ item.source_type }}</el-tag>
+              </div>
+              <div class="material-meta">
+                <span>{{ item.subject }}</span>
+                <span>{{ item.chunk_count }} 个知识片段</span>
+                <span>{{ formatTime(item.created_at) }}</span>
+              </div>
+              <div class="tag-wrap">
+                <el-tag
+                  v-for="point in (item.knowledge_points || []).slice(0, 8)"
+                  :key="point"
+                  size="small"
+                  effect="plain"
+                >
+                  {{ point }}
+                </el-tag>
+              </div>
+              <div class="material-actions">
+                <button type="button" class="btn-secondary" @click="showMaterialDetail(item)">查看片段</button>
+                <button type="button" class="btn-text" @click="openTutorWithMaterial(item)">去辅导</button>
+                <button type="button" class="btn-text danger" @click="removeMaterial(item)">删除</button>
+              </div>
+            </article>
+          </div>
+        </section>
+      </section>
+
+      <section class="section-card search-panel">
+        <header class="block-head">
           <div>
-            <h3>知识库检索演示</h3>
-            <p>这里可以直接搜索你已经导入的资料片段，再继续去讲解、去生成配套资源或核对内容来源。</p>
+            <h3>知识库检索</h3>
+            <p class="sub">搜索已导入片段，再去辅导讲解或生成配套资源</p>
           </div>
-          <el-tag effect="plain" type="success">资料片段搜索</el-tag>
-        </div>
-
+        </header>
         <div class="search-bar">
           <el-select v-model="knowledgeSearch.subject" placeholder="科目（可选）" clearable>
             <el-option v-for="s in allSubjects" :key="s" :label="s" :value="s" />
           </el-select>
           <el-input
             v-model="knowledgeSearch.query"
-            placeholder="例如：递归终止条件、Huffman 编码、洛必达法则、氧化还原"
-            @keyup.enter="runKnowledgeSearch"
+            placeholder="例如：递归终止条件、Huffman 编码"
             clearable
+            @keyup.enter="runKnowledgeSearch"
           />
-          <el-button type="primary" @click="runKnowledgeSearch" :loading="searchingKnowledge" :disabled="!knowledgeSearch.query.trim()">
-            检索知识库
-          </el-button>
+          <button
+            type="button"
+            class="btn-primary"
+            :disabled="!knowledgeSearch.query.trim() || searchingKnowledge"
+            @click="runKnowledgeSearch"
+          >
+            {{ searchingKnowledge ? '检索中…' : '检索' }}
+          </button>
         </div>
 
         <div v-if="knowledgeResults.length" class="knowledge-result-list">
@@ -148,8 +168,8 @@
                 <p>{{ item.subject }} · {{ item.chapter || '未分章' }}</p>
               </div>
               <div class="result-actions">
-                <el-button size="small" type="primary" plain @click="openTutorWithChunk(item)">去 AI 辅导</el-button>
-                <el-button size="small" text @click="openResourceWithChunk(item)">生成配套资源</el-button>
+                <button type="button" class="btn-secondary" @click="openTutorWithChunk(item)">去辅导</button>
+                <button type="button" class="btn-text" @click="openResourceWithChunk(item)">生成资源</button>
               </div>
             </div>
             <p class="chunk-text">{{ item.content }}</p>
@@ -158,221 +178,293 @@
             </div>
           </article>
         </div>
-        <el-empty v-else-if="knowledgeSearched && !searchingKnowledge" description="没有检索到匹配片段，换个关键词再试试" />
-      </el-card>
-    </section>
+        <p v-else-if="knowledgeSearched && !searchingKnowledge" class="empty-note">
+          没有检索到匹配片段，换个关键词再试试。
+        </p>
+      </section>
+    </template>
 
-    <section v-if="activeTab === 'file'" class="import-section">
-      <el-card class="import-main-card">
-        <el-upload
-          ref="fileUpload"
-          drag
-          :auto-upload="false"
-          :limit="1"
-          accept=".json,.csv"
-          :on-change="handleFileChange"
-          :on-remove="() => { selectedFile = null; previewData = [] }"
-        >
-          <el-icon :size="48" color="#c0c4cc"><UploadFilled /></el-icon>
-          <div class="upload-text">
-            <p>将文件拖到此处，或 <em>点击上传</em></p>
-            <p class="upload-hint">支持 .json 和 .csv 格式，单次最多500道题</p>
+    <!-- C2. Question import -->
+    <template v-else-if="activeTab === 'questions'">
+      <section class="section-card question-panel">
+        <header class="block-head with-switch">
+          <div>
+            <h3>题目导入</h3>
+            <p class="sub">当前题库共 {{ totalQuestions }} 题 · 单次文件导入最多 500 道</p>
           </div>
-        </el-upload>
+          <div class="sub-tabs" role="tablist" aria-label="题目导入方式">
+            <button
+              v-for="sub in questionSubTabs"
+              :key="sub.value"
+              type="button"
+              class="sub-tab"
+              :class="{ active: questionMode === sub.value }"
+              @click="questionMode = sub.value"
+            >
+              {{ sub.label }}
+            </button>
+          </div>
+        </header>
 
-        <div v-if="previewData.length > 0" class="preview-area">
-          <div class="preview-header">
-            <span><strong>预览：</strong>{{ selectedFile?.name }} — 共 {{ previewData.length }} 道题</span>
-            <el-button type="primary" size="default" @click="doFileImport" :loading="importing">确认导入</el-button>
+        <!-- File -->
+        <div v-if="questionMode === 'file'" class="mode-body">
+          <el-upload
+            ref="fileUpload"
+            drag
+            :auto-upload="false"
+            :limit="1"
+            accept=".json,.csv"
+            :on-change="handleFileChange"
+            :on-remove="() => { selectedFile = null; previewData = [] }"
+          >
+            <el-icon :size="40" color="var(--ink-faint)"><UploadFilled /></el-icon>
+            <div class="upload-text">
+              <p>将文件拖到此处，或 <em>点击上传</em></p>
+              <p class="upload-hint">支持 .json 和 .csv</p>
+            </div>
+          </el-upload>
+
+          <div v-if="previewData.length > 0" class="preview-area">
+            <div class="preview-header">
+              <span><strong>预览：</strong>{{ selectedFile?.name }} — 共 {{ previewData.length }} 道题</span>
+              <button type="button" class="btn-primary" :disabled="importing" @click="doFileImport">
+                {{ importing ? '导入中…' : '确认导入' }}
+              </button>
+            </div>
+            <el-table :data="previewData.slice(0, 10)" stripe size="small" max-height="300">
+              <el-table-column prop="title" label="标题" show-overflow-tooltip />
+              <el-table-column prop="subject" label="科目" width="90" />
+              <el-table-column prop="difficulty" label="难度" width="80">
+                <template #default="{ row }">
+                  <el-tag :type="diffTag(row.difficulty)" size="small">{{ diffText[row.difficulty] }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column prop="question_type" label="题型" width="110" />
+            </el-table>
+            <p v-if="previewData.length > 10" class="more-hint">… 还有 {{ previewData.length - 10 }} 道题</p>
           </div>
-          <el-table :data="previewData.slice(0, 10)" stripe size="small" max-height="300">
-            <el-table-column prop="title" label="标题" show-overflow-tooltip />
-            <el-table-column prop="subject" label="科目" width="90" />
-            <el-table-column prop="difficulty" label="难度" width="80">
-              <template #default="{ row }">
-                <el-tag :type="diffTag(row.difficulty)" size="small">{{ diffText[row.difficulty] }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column prop="question_type" label="题型" width="110" />
-          </el-table>
-          <p v-if="previewData.length > 10" class="more-hint">... 还有 {{ previewData.length - 10 }} 道题</p>
         </div>
-      </el-card>
-    </section>
 
-    <section v-if="activeTab === 'json'" class="import-section">
-      <el-card class="import-main-card">
-        <div class="json-editor-area">
+        <!-- JSON -->
+        <div v-else-if="questionMode === 'json'" class="mode-body">
           <div class="editor-toolbar">
-            <span>粘贴JSON格式的题目数据</span>
-            <div>
-              <el-button size="small" plain @click="loadTemplateToEditor">加载模板</el-button>
-              <el-button size="small" type="primary" @click="doJsonImport" :loading="importing">导入</el-button>
+            <span class="sub">粘贴 JSON 格式的题目数据</span>
+            <div class="action-row tight">
+              <button type="button" class="btn-text" @click="loadTemplateToEditor">加载模板</button>
+              <button type="button" class="btn-primary" :disabled="importing" @click="doJsonImport">
+                {{ importing ? '导入中…' : '导入' }}
+              </button>
             </div>
           </div>
           <el-input
             v-model="jsonText"
             type="textarea"
             :rows="14"
-            placeholder='[{"title":"题目标题","content":"题目内容","question_type":"single_choice","difficulty":"medium","subject":"科目","options":["A.选项","B.选项","C.选项","D.选项"],"correct_answer":"B","explanation":"解析"}]'
+            placeholder='[{"title":"题目标题","content":"题目内容","question_type":"single_choice","difficulty":"medium","subject":"科目","options":["A.选项","B.选项"],"correct_answer":"B","explanation":"解析"}]'
             class="json-textarea"
           />
-          <div v-if="jsonParseError" class="parse-error">{{ jsonParseError }}</div>
-          <div v-else-if="jsonText.trim()" class="parse-success">已识别 {{ jsonQuestionCount }} 道有效题目</div>
+          <p v-if="jsonParseError" class="parse-error">{{ jsonParseError }}</p>
+          <p v-else-if="jsonText.trim()" class="parse-success">已识别 {{ jsonQuestionCount }} 道有效题目</p>
         </div>
-      </el-card>
-    </section>
 
-    <section v-if="activeTab === 'manual'" class="import-section">
-      <el-card class="import-main-card">
-        <el-form :model="manualForm" label-width="100px" label-position="top">
-          <el-row :gutter="16">
-            <el-col :span="12">
-              <el-form-item label="题目标题 *">
-                <el-input v-model="manualForm.title" placeholder="如：Python基础：列表操作" />
-              </el-form-item>
-            </el-col>
-            <el-col :span="6">
-              <el-form-item label="科目 *">
-                <el-select v-model="manualForm.subject" placeholder="选择/输入科目" filterable allow-create>
-                  <el-option v-for="s in allSubjects" :key="s" :label="s" :value="s" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="6">
-              <el-form-item label="难度 *">
-                <el-select v-model="manualForm.difficulty">
-                  <el-option label="简单 (easy)" value="easy" />
-                  <el-option label="中等 (medium)" value="medium" />
-                  <el-option label="困难 (hard)" value="hard" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-          </el-row>
+        <!-- Manual -->
+        <div v-else class="mode-body">
+          <el-form :model="manualForm" label-position="top">
+            <el-row :gutter="16">
+              <el-col :xs="24" :sm="12">
+                <el-form-item label="题目标题 *">
+                  <el-input v-model="manualForm.title" placeholder="如：Python基础：列表操作" />
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="6">
+                <el-form-item label="科目 *">
+                  <el-select v-model="manualForm.subject" placeholder="选择/输入科目" filterable allow-create class="field-full">
+                    <el-option v-for="s in allSubjects" :key="s" :label="s" :value="s" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="6">
+                <el-form-item label="难度 *">
+                  <el-select v-model="manualForm.difficulty" class="field-full">
+                    <el-option label="简单 (easy)" value="easy" />
+                    <el-option label="中等 (medium)" value="medium" />
+                    <el-option label="困难 (hard)" value="hard" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+            </el-row>
 
-          <el-form-item label="题目内容 *">
-            <el-input v-model="manualForm.content" type="textarea" :rows="3" placeholder="输入完整的题目内容..." />
-          </el-form-item>
+            <el-form-item label="题目内容 *">
+              <el-input v-model="manualForm.content" type="textarea" :rows="3" placeholder="输入完整的题目内容..." />
+            </el-form-item>
 
-          <el-row :gutter="16">
-            <el-col :span="8">
-              <el-form-item label="题型 *">
-                <el-select v-model="manualForm.question_type">
-                  <el-option label="单选题" value="single_choice" />
-                  <el-option label="多选题" value="multiple_choice" />
-                  <el-option label="填空题" value="fill_blank" />
-                  <el-option label="简答题" value="essay" />
-                </el-select>
-              </el-form-item>
-            </el-col>
-            <el-col :span="16">
-              <el-form-item label="正确答案 *">
-                <el-input v-model="manualForm.correct_answer" placeholder="单选填字母(如B)，多选用逗号分隔(如A,C)，填空填答案" />
-              </el-form-item>
-            </el-col>
-          </el-row>
+            <el-row :gutter="16">
+              <el-col :xs="24" :sm="8">
+                <el-form-item label="题型 *">
+                  <el-select v-model="manualForm.question_type" class="field-full">
+                    <el-option label="单选题" value="single_choice" />
+                    <el-option label="多选题" value="multiple_choice" />
+                    <el-option label="填空题" value="fill_blank" />
+                    <el-option label="简答题" value="essay" />
+                  </el-select>
+                </el-form-item>
+              </el-col>
+              <el-col :xs="24" :sm="16">
+                <el-form-item label="正确答案 *">
+                  <el-input v-model="manualForm.correct_answer" placeholder="单选填字母(如B)，多选用逗号分隔(如A,C)" />
+                </el-form-item>
+              </el-col>
+            </el-row>
 
-          <el-form-item label="选项（选择题必填，每行一个）">
-            <el-input v-model="manualForm.optionsRaw" type="textarea" :rows="2" placeholder="A. 选项一&#10;B. 选项二&#10;C. 选项三&#10;D. 选项四" />
-          </el-form-item>
+            <el-form-item label="选项（选择题必填，每行一个）">
+              <el-input
+                v-model="manualForm.optionsRaw"
+                type="textarea"
+                :rows="2"
+                placeholder="A. 选项一&#10;B. 选项二&#10;C. 选项三&#10;D. 选项四"
+              />
+            </el-form-item>
 
-          <el-form-item label="答案解析">
-            <el-input v-model="manualForm.explanation" type="textarea" :rows="2" placeholder="可选，填写答案解析..." />
-          </el-form-item>
+            <el-form-item label="答案解析">
+              <el-input v-model="manualForm.explanation" type="textarea" :rows="2" placeholder="可选" />
+            </el-form-item>
 
-          <el-form-item>
-            <el-button type="primary" @click="addManualQuestion" :disabled="!validateManual">添加到待导入列表</el-button>
-            <el-tag v-if="pendingQuestions.length > 0" type="info" size="large">待导入：{{ pendingQuestions.length }} 题</el-tag>
-            <el-button v-if="pendingQuestions.length > 0" plain @click="doBatchImport" :loading="importing">批量导入全部</el-button>
-            <el-button v-if="pendingQuestions.length > 0" text @click="pendingQuestions = []">清空列表</el-button>
-          </el-form-item>
-        </el-form>
+            <div class="action-row">
+              <button type="button" class="btn-primary" :disabled="!validateManual" @click="addManualQuestion">
+                添加到待导入列表
+              </button>
+              <span v-if="pendingQuestions.length" class="status-pill info">待导入 {{ pendingQuestions.length }} 题</span>
+              <button
+                v-if="pendingQuestions.length"
+                type="button"
+                class="btn-secondary"
+                :disabled="importing"
+                @click="doBatchImport"
+              >
+                {{ importing ? '导入中…' : '批量导入全部' }}
+              </button>
+              <button
+                v-if="pendingQuestions.length"
+                type="button"
+                class="btn-text"
+                @click="pendingQuestions = []"
+              >
+                清空列表
+              </button>
+            </div>
+          </el-form>
 
-        <div v-if="pendingQuestions.length > 0" class="pending-list">
-          <el-table :data="pendingQuestions" stripe size="small" max-height="280">
-            <el-table-column prop="title" label="标题" show-overflow-tooltip />
-            <el-table-column prop="subject" label="科目" width="90" />
-            <el-table-column prop="difficulty" label="难度" width="80">
-              <template #default="{ row }">
-                <el-tag :type="diffTag(row.difficulty)" size="small">{{ diffText[row.difficulty] }}</el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="70" fixed="right">
-              <template #default="{ $index }">
-                <el-button text type="danger" size="small" @click="pendingQuestions.splice($index, 1)">删除</el-button>
-              </template>
-            </el-table-column>
-          </el-table>
+          <div v-if="pendingQuestions.length" class="pending-list">
+            <el-table :data="pendingQuestions" stripe size="small" max-height="280">
+              <el-table-column prop="title" label="标题" show-overflow-tooltip />
+              <el-table-column prop="subject" label="科目" width="90" />
+              <el-table-column prop="difficulty" label="难度" width="80">
+                <template #default="{ row }">
+                  <el-tag :type="diffTag(row.difficulty)" size="small">{{ diffText[row.difficulty] }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="70" fixed="right">
+                <template #default="{ $index }">
+                  <el-button text type="danger" size="small" @click="pendingQuestions.splice($index, 1)">删除</el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
         </div>
-      </el-card>
-    </section>
+      </section>
+    </template>
 
-    <section v-if="activeTab === 'template'" class="import-section">
-      <el-card class="import-main-card">
-        <h3>导入格式说明</h3>
-        <el-descriptions :column="1" border size="small" class="field-desc">
-          <el-descriptions-item label="title"><code>题目标题</code> 必填，最长200字</el-descriptions-item>
-          <el-descriptions-item label="content"><code>题目内容</code> 必填</el-descriptions-item>
-          <el-descriptions-item label="question_type"><code>题型</code> single_choice / multiple_choice / fill_blank / essay</el-descriptions-item>
-          <el-descriptions-item label="difficulty"><code>难度</code> easy / medium / hard</el-descriptions-item>
-          <el-descriptions-item label="subject"><code>科目</code> 必填，如 Python、数学、英语</el-descriptions-item>
-          <el-descriptions-item label="options"><code>选项</code> 数组格式 ["A.xxx","B.xxx","C.xxx","D.xxx"]，填空题可不填</el-descriptions-item>
-          <el-descriptions-item label="correct_answer"><code>正确答案</code> 必填</el-descriptions-item>
-          <el-descriptions-item label="explanation"><code>解析</code> 可选</el-descriptions-item>
-        </el-descriptions>
-
-        <h4 style="margin-top:20px;">JSON 示例</h4>
-        <pre class="code-block">{{ templateExample }}</pre>
-
-        <h4 style="margin-top:16px;">CSV 表头示例</h4>
-        <pre class="code-block">title,content,question_type,difficulty,subject,options,correct_answer,explanation
-Python基础,以下哪个方法可以在列表末尾添加元素？,single_choice,easy,Python,"A.insert();B.append();C.extend();D.add()",B,append()</pre>
-
-        <div style="margin-top:16px;">
-          <el-button type="primary" @click="downloadTemplate('json')">下载JSON模板</el-button>
-          <el-button plain @click="downloadTemplate('csv')">下载CSV模板</el-button>
-        </div>
-      </el-card>
-    </section>
-
-    <section class="history-section">
-      <el-card class="import-main-card">
-        <div class="section-head">
+    <!-- C3. History -->
+    <section v-else-if="activeTab === 'history'" class="section-card history-panel">
+      <header class="block-head">
+        <div>
           <h3>导入历史</h3>
-          <el-button text size="small" @click="loadHistory" :loading="loadingHistory">刷新</el-button>
+          <p class="sub">课程资料与题目导入记录</p>
         </div>
-        <el-empty v-if="importHistory.length === 0 && !loadingHistory" description="暂无导入记录" :image-size="60" />
-        <el-timeline v-else>
-          <el-timeline-item
-            v-for="record in importHistory"
-            :key="record.id"
-            :timestamp="formatTime(record.created_at)"
-            placement="top"
-            :type="record.status === 'completed' ? 'primary' : 'danger'"
-          >
-            <el-card shadow="never" class="history-card">
-              <div class="history-info">
-                <strong>{{ record.file_name || 'JSON批量导入' }}</strong>
-                <el-tag size="small" :type="record.source === 'csv_file' ? 'success' : ''">
-                  {{ record.source === 'json_file' ? 'JSON' : record.source === 'csv_file' ? 'CSV' : record.source === 'materials' ? '课程资料' : '手动' }}
-                </el-tag>
-                <span class="stat">
-                  共{{ record.total_count }}项 · 成功<em class="ok">{{ record.success_count }}</em> · 失败<em class="err">{{ record.failed_count }}</em>
-                </span>
-                <span v-if="record.subjects_covered && record.subjects_covered.length" class="subjects">
-                  科目：<el-tag v-for="s in record.subjects_covered" :key="s" size="small" effect="plain">{{ s }}</el-tag>
-                </span>
-              </div>
-            </el-card>
-          </el-timeline-item>
-        </el-timeline>
-      </el-card>
+        <button type="button" class="btn-text" :disabled="loadingHistory" @click="loadHistory">刷新</button>
+      </header>
+      <el-empty v-if="importHistory.length === 0 && !loadingHistory" description="暂无导入记录" :image-size="64" />
+      <el-timeline v-else v-loading="loadingHistory">
+        <el-timeline-item
+          v-for="record in importHistory"
+          :key="record.id"
+          :timestamp="formatTime(record.created_at)"
+          placement="top"
+          :type="record.status === 'completed' ? 'primary' : 'danger'"
+        >
+          <div class="history-card">
+            <div class="history-info">
+              <strong>{{ record.file_name || 'JSON批量导入' }}</strong>
+              <el-tag size="small" effect="plain">
+                {{
+                  record.source === 'json_file'
+                    ? 'JSON'
+                    : record.source === 'csv_file'
+                      ? 'CSV'
+                      : record.source === 'materials'
+                        ? '课程资料'
+                        : '手动'
+                }}
+              </el-tag>
+              <span class="stat">
+                共 {{ record.total_count }} 项 ·
+                成功 <em class="ok">{{ record.success_count }}</em> ·
+                失败 <em class="err">{{ record.failed_count }}</em>
+              </span>
+              <span v-if="record.subjects_covered?.length" class="subjects">
+                科目：
+                <el-tag v-for="s in record.subjects_covered" :key="s" size="small" effect="plain">{{ s }}</el-tag>
+              </span>
+            </div>
+          </div>
+        </el-timeline-item>
+      </el-timeline>
+    </section>
+
+    <!-- C4. Template -->
+    <section v-else-if="activeTab === 'template'" class="section-card template-panel">
+      <header class="block-head">
+        <div>
+          <h3>导入格式说明</h3>
+          <p class="sub">题目文件与 JSON 字段约定</p>
+        </div>
+        <div class="action-row tight">
+          <button type="button" class="btn-primary" @click="downloadTemplate('json')">下载 JSON 模板</button>
+          <button type="button" class="btn-secondary" @click="downloadTemplate('csv')">下载 CSV 模板</button>
+        </div>
+      </header>
+
+      <el-descriptions :column="1" border size="small" class="field-desc">
+        <el-descriptions-item label="title"><code>题目标题</code> 必填，最长 200 字</el-descriptions-item>
+        <el-descriptions-item label="content"><code>题目内容</code> 必填</el-descriptions-item>
+        <el-descriptions-item label="question_type">
+          <code>题型</code> single_choice / multiple_choice / fill_blank / essay
+        </el-descriptions-item>
+        <el-descriptions-item label="difficulty"><code>难度</code> easy / medium / hard</el-descriptions-item>
+        <el-descriptions-item label="subject"><code>科目</code> 必填，如 Python、数学、英语</el-descriptions-item>
+        <el-descriptions-item label="options">
+          <code>选项</code> 数组格式 ["A.xxx","B.xxx"]，填空题可不填
+        </el-descriptions-item>
+        <el-descriptions-item label="correct_answer"><code>正确答案</code> 必填</el-descriptions-item>
+        <el-descriptions-item label="explanation"><code>解析</code> 可选</el-descriptions-item>
+      </el-descriptions>
+
+      <h4 class="sample-title">JSON 示例</h4>
+      <pre class="code-block">{{ templateExample }}</pre>
+
+      <h4 class="sample-title">CSV 表头示例</h4>
+      <pre class="code-block">title,content,question_type,difficulty,subject,options,correct_answer,explanation
+Python基础,以下哪个方法可以在列表末尾添加元素？,single_choice,easy,Python,"A.insert();B.append();C.extend();D.add()",B,append()</pre>
     </section>
 
     <el-dialog v-model="materialDetailVisible" :title="selectedMaterial?.title" width="820px" top="6vh">
       <div v-if="selectedMaterial" class="material-detail">
         <div class="tag-wrap detail-tags">
-          <el-tag v-for="chapter in (selectedMaterial.chapters || []).slice(0, 12)" :key="chapter.title" effect="plain">
+          <el-tag
+            v-for="chapter in (selectedMaterial.chapters || []).slice(0, 12)"
+            :key="chapter.title"
+            effect="plain"
+          >
             {{ chapter.title }}
           </el-tag>
         </div>
@@ -394,14 +486,16 @@ Python基础,以下哪个方法可以在列表末尾添加元素？,single_choic
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
+import MetricStrip from '../components/ui/MetricStrip.vue'
 
 const router = useRouter()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const activeTab = ref('material')
+const questionMode = ref('file')
 const totalQuestions = ref(0)
 const importing = ref(false)
 const loadingHistory = ref(false)
@@ -423,11 +517,16 @@ const knowledgeSearch = ref({ subject: '', query: '' })
 const jsonText = ref('')
 const jsonParseError = ref('')
 const jsonQuestionCount = computed(() => {
-  if (!jsonText.value.trim()) return 0
+  if (!jsonText.value.trim()) {
+    jsonParseError.value = ''
+    return 0
+  }
   try {
     const data = JSON.parse(jsonText.value)
+    jsonParseError.value = ''
     return Array.isArray(data) ? data.length : (Array.isArray(data.questions) ? data.questions.length : 0)
-  } catch {
+  } catch (e) {
+    jsonParseError.value = `JSON 格式错误：${e.message}`
     return 0
   }
 })
@@ -441,12 +540,28 @@ const pendingQuestions = ref([])
 const allSubjects = ref([])
 const importHistory = ref([])
 
+const primaryTabs = [
+  { value: 'material', label: '课程资料', hint: '导入讲义与检索片段' },
+  { value: 'questions', label: '题目导入', hint: '文件 / JSON / 手动' },
+  { value: 'history', label: '导入历史', hint: '查看最近操作' },
+  { value: 'template', label: '格式模板', hint: '字段说明与示例' }
+]
+
+const questionSubTabs = [
+  { value: 'file', label: '上传文件' },
+  { value: 'json', label: '粘贴 JSON' },
+  { value: 'manual', label: '手动添加' }
+]
+
 const totalChunks = computed(() => materials.value.reduce((sum, item) => sum + Number(item.chunk_count || 0), 0))
 const materialSubjectCount = computed(() => new Set(materials.value.map(item => item.subject).filter(Boolean)).size)
-const latestMaterialTime = computed(() => {
-  if (!materials.value.length) return '暂无'
-  return formatDateOnly(materials.value[0].created_at)
-})
+
+const summaryMetrics = computed(() => [
+  { label: '课程资料', value: materials.value.length, unit: '份' },
+  { label: '知识片段', value: totalChunks.value, unit: '' },
+  { label: '覆盖科目', value: materialSubjectCount.value, unit: '' },
+  { label: '题库', value: totalQuestions.value, unit: '题' }
+])
 
 const diffTag = (d) => ({ easy: 'success', medium: 'warning', hard: 'danger' }[d] || 'info')
 const diffText = { easy: '简单', medium: '中等', hard: '困难' }
@@ -457,6 +572,10 @@ const validateManual = computed(() =>
   manualForm.value.title && manualForm.value.content &&
   manualForm.value.subject && manualForm.value.correct_answer
 )
+
+watch(activeTab, (tab) => {
+  if (tab === 'history' && !importHistory.value.length) loadHistory()
+})
 
 onMounted(async () => {
   await Promise.all([loadTotalQuestions(), loadSubjects(), loadHistory(), loadMaterials()])
@@ -745,165 +864,457 @@ function formatTime(dateStr) {
   if (!dateStr) return ''
   return new Date(dateStr).toLocaleString('zh-CN')
 }
-
-function formatDateOnly(dateStr) {
-  if (!dateStr) return '暂无'
-  return new Date(dateStr).toLocaleDateString('zh-CN')
-}
 </script>
 
 <style scoped>
-.import-page {
+.tools-hero {
+  display: grid;
   gap: 16px;
 }
 
-.header-row { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-.header-row h2 { margin: 0; font-size: 20px; }
-.header-row p { margin: 4px 0 0; color: var(--color-muted); line-height: 1.65; max-width: 64ch; }
-.knowledge-stats {
+.hero-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: start;
+}
+
+.hero-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.hero-copy h2 {
+  margin: 0;
+  font-size: 1.35rem;
+  letter-spacing: -0.02em;
+  color: var(--ink-strong);
+}
+
+.hero-summary {
+  margin: 8px 0 0;
+  color: var(--color-muted);
+  line-height: 1.7;
+  max-width: 62ch;
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.workspace-nav {
+  padding: 12px !important;
+}
+
+.workspace-tabs {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 14px;
+  gap: 8px;
 }
-.stat-box {
-  min-height: 82px;
-  padding: 14px;
-  background: rgba(248, 250, 255, 0.82);
-  border: 1px solid rgba(214, 221, 234, 0.62);
-  border-radius: 18px;
+
+.workspace-tab {
+  display: grid;
+  gap: 2px;
+  padding: 12px 14px;
+  text-align: left;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  cursor: pointer;
+  font: inherit;
+  transition: border-color 0.16s ease, background 0.16s ease;
 }
-.stat-box span {
-  display: block;
+
+.workspace-tab:hover {
+  border-color: var(--line-strong);
+  background: var(--brand-tint);
+}
+
+.workspace-tab.active {
+  border-color: var(--line-strong);
+  background: var(--brand-soft);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.workspace-tab strong {
+  color: var(--ink-strong);
+  font-size: 14px;
+}
+
+.workspace-tab span {
   color: var(--color-muted);
   font-size: 12px;
 }
-.stat-box strong {
-  display: block;
-  margin-top: 6px;
-  font-size: 21px;
+
+.block-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
 }
-.import-tabs { margin-bottom: 2px; }
-.import-tab-switcher {
+
+.block-head h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--ink-strong);
+}
+
+.sub {
+  margin: 4px 0 0;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.material-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.9fr) minmax(0, 1.1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.field-full {
   width: 100%;
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
 }
-.import-tab-switcher::-webkit-scrollbar {
-  display: none;
+
+.upload-text p {
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  font-size: 14px;
 }
-.upload-text p { margin: 6px 0 0; color: #666; font-size: 14px; }
-.upload-text em { color: #2563eb; font-style: normal; }
-.upload-hint { font-size: 12px !important; color: #999 !important; margin-top: 4px !important; }
-.preview-area { margin-top: 16px; border-top: 1px solid var(--color-border); padding-top: 14px; }
-.preview-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-.more-hint { text-align: center; color: var(--color-muted); font-size: 13px; margin-top: 8px; }
-.json-editor-area .editor-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-.json-textarea :deep(textarea) { font-family: monospace; font-size: 13px; line-height: 1.6; }
-.parse-error { color: #f56c6c; font-size: 13px; margin-top: 6px; }
-.parse-success { color: #67c23a; font-size: 13px; margin-top: 6px; }
-.pending-list { margin-top: 16px; border-top: 1px solid var(--color-border); padding-top: 12px; }
-.field-desc { margin-top: 12px; }
-.field-desc code { background: #f0f0f0; padding: 2px 6px; border-radius: 4px; font-size: 13px; }
-.code-block { background: #1e1e2e; color: #cdd6f4; padding: 16px; border-radius: 8px; font-family: monospace; font-size: 13px; overflow-x: auto; white-space: pre-wrap; line-height: 1.7; }
-.section-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-.section-head h3 { margin: 0; }
-.section-head p { margin: 4px 0 0; color: var(--color-muted); line-height: 1.7; }
-.history-card { padding: 8px 12px; }
-.history-info { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.history-info strong { font-size: 14px; }
-.stat { font-size: 13px; color: #666; }
-.stat em.ok { color: #67c23a; font-style: normal; font-weight: bold; }
-.stat em.err { color: #f56c6c; font-style: normal; font-weight: bold; }
-.subjects { display: flex; gap: 4px; align-items: center; }
-.muted { color: var(--color-muted); line-height: 1.7; margin: 0 0 14px; }
-.knowledge-layout { display: grid; grid-template-columns: minmax(320px, 0.78fr) minmax(0, 1fr); gap: 14px; align-items: start; }
-.knowledge-form h3, .knowledge-list h3 { margin: 0 0 8px; }
-.import-form-panel,
-.import-result-panel {
-  min-width: 0;
+
+.upload-text em {
+  color: var(--brand-600);
+  font-style: normal;
 }
-.action-row { display: flex; gap: 10px; margin-top: 14px; align-items: center; flex-wrap: wrap; }
-.material-list { display: grid; gap: 12px; }
+
+.upload-hint {
+  font-size: 12px !important;
+  color: var(--ink-faint) !important;
+}
+
+.action-row {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.action-row.tight {
+  margin-top: 0;
+}
+
+.material-list,
+.knowledge-result-list {
+  display: grid;
+  gap: 10px;
+}
+
 .material-card,
-.knowledge-result-card {
+.knowledge-result-card,
+.history-card {
   padding: 14px;
-  border: 1px solid rgba(214, 221, 234, 0.62);
-  border-radius: 18px;
-  background: rgba(248, 250, 255, 0.82);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
 }
-.material-title, .material-meta, .material-actions {
+
+.material-title,
+.material-meta,
+.material-actions {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
 }
-.material-title { justify-content: space-between; }
-.material-meta { margin: 8px 0; color: var(--color-muted); font-size: 13px; }
-.material-actions { justify-content: flex-end; margin-top: 8px; }
-.tag-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
-.detail-tags { margin-bottom: 14px; }
-.chunk-text { white-space: pre-wrap; line-height: 1.8; color: #374151; }
+
+.material-title {
+  justify-content: space-between;
+}
+
+.material-title strong {
+  color: var(--ink-strong);
+}
+
+.material-meta {
+  margin: 8px 0;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+.material-actions {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.btn-text.danger {
+  color: var(--danger-500);
+}
+
+.tag-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .search-bar {
   display: flex;
   gap: 10px;
   align-items: center;
-  margin: 14px 0;
   flex-wrap: wrap;
+  margin-bottom: 12px;
 }
+
 .search-bar .el-select {
   width: 160px;
 }
+
 .search-bar .el-input {
-  flex: 1 1 300px;
+  flex: 1 1 280px;
 }
-.knowledge-result-list {
-  display: grid;
-  gap: 12px;
-}
+
 .knowledge-result-head {
   display: flex;
   justify-content: space-between;
   gap: 12px;
   align-items: flex-start;
 }
+
 .knowledge-result-head strong {
   display: block;
+  color: var(--ink-strong);
 }
+
 .knowledge-result-head p {
   margin: 6px 0 0;
   color: var(--color-muted);
   font-size: 13px;
 }
+
 .result-actions {
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
-@media (max-width: 980px) {
-  .knowledge-stats {
+
+.chunk-text {
+  white-space: pre-wrap;
+  line-height: 1.75;
+  color: var(--ink-default);
+  font-size: 13px;
+  margin: 10px 0 0;
+}
+
+.empty-note {
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.6;
+  margin: 8px 0 0;
+}
+
+.sub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sub-tab {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sub-tab.active {
+  color: var(--ink-strong);
+  border-color: var(--line-strong);
+  background: var(--brand-soft);
+}
+
+.mode-body {
+  margin-top: 4px;
+}
+
+.preview-area {
+  margin-top: 16px;
+  border-top: 1px solid var(--color-border);
+  padding-top: 14px;
+}
+
+.preview-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.more-hint {
+  text-align: center;
+  color: var(--color-muted);
+  font-size: 13px;
+  margin-top: 8px;
+}
+
+.editor-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.json-textarea :deep(textarea) {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.parse-error {
+  color: var(--danger-500);
+  font-size: 13px;
+  margin: 8px 0 0;
+}
+
+.parse-success {
+  color: var(--success-500);
+  font-size: 13px;
+  margin: 8px 0 0;
+}
+
+.pending-list {
+  margin-top: 16px;
+  border-top: 1px solid var(--color-border);
+  padding-top: 12px;
+}
+
+.history-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.history-info strong {
+  font-size: 14px;
+  color: var(--ink-strong);
+}
+
+.stat {
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.stat em.ok {
+  color: var(--success-500);
+  font-style: normal;
+  font-weight: 700;
+}
+
+.stat em.err {
+  color: var(--danger-500);
+  font-style: normal;
+  font-weight: 700;
+}
+
+.subjects {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.field-desc {
+  margin-top: 4px;
+}
+
+.field-desc code {
+  background: var(--surface-muted);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+.sample-title {
+  margin: 18px 0 8px;
+  font-size: 14px;
+  color: var(--ink-strong);
+}
+
+.code-block {
+  margin: 0;
+  background: #1e1e2e;
+  color: #cdd6f4;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  line-height: 1.7;
+}
+
+.detail-tags {
+  margin-bottom: 14px;
+}
+
+@media (max-width: 1100px) {
+  .hero-main {
+    grid-template-columns: 1fr;
+  }
+
+  .hero-actions {
+    justify-content: flex-start;
+  }
+
+  .workspace-tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .knowledge-layout {
+
+  .material-layout {
     grid-template-columns: 1fr;
   }
 }
+
 @media (max-width: 760px) {
-  .header-row,
+  .workspace-tabs {
+    grid-template-columns: 1fr;
+  }
+
+  .search-bar,
   .preview-header,
   .knowledge-result-head,
-  .search-bar,
-  .result-actions,
-  .action-row {
+  .editor-toolbar,
+  .block-head.with-switch {
     flex-direction: column;
     align-items: stretch;
   }
-  .knowledge-layout { grid-template-columns: 1fr; }
-  .knowledge-stats { grid-template-columns: 1fr; }
+
   .search-bar .el-select,
-  .search-bar .el-input,
-  .search-bar .el-button {
+  .search-bar .el-input {
+    width: 100%;
+  }
+
+  .result-actions {
     width: 100%;
   }
 }

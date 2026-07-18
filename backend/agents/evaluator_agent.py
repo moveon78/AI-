@@ -1,4 +1,5 @@
 from .base import ai_client
+from .contracts import PROFILE_NARRATIVE_SCHEMA
 import json
 import re
 
@@ -98,32 +99,75 @@ class EvaluatorAgent:
 
     async def evaluate(self, practice_history: list, profile: dict,
                        subject: str = None) -> dict:
-        history_str = json.dumps(practice_history, ensure_ascii=False) if practice_history else "[]"
+        records = [item for item in (practice_history or []) if isinstance(item, dict)]
+        if subject:
+            records = [
+                item for item in records
+                if not item.get("subject") or str(item.get("subject")) == subject
+            ]
+        total = len(records)
+        correct = sum(1 for item in records if bool(item.get("is_correct")))
+        grouped: dict[str, dict] = {}
+        for item in records:
+            key = str(item.get("subject") or subject or "综合")
+            bucket = grouped.setdefault(key, {"total": 0, "correct": 0, "accuracy": 0})
+            bucket["total"] += 1
+            bucket["correct"] += int(bool(item.get("is_correct")))
+        for bucket in grouped.values():
+            bucket["accuracy"] = round(100 * bucket["correct"] / bucket["total"], 1)
+        quick = self.quick_evaluate(
+            {
+                "total_questions": total,
+                "correct_count": correct,
+                "subject_stats": grouped,
+            }
+        )
+        ground_truth = {
+            "total_questions": total,
+            "correct_count": correct,
+            "accuracy_percent": round(100 * correct / total, 1) if total else 0,
+            "subject_stats": grouped,
+        }
         profile_str = json.dumps(profile, ensure_ascii=False) if profile else "{}"
         user_input = f"""请对以下学生学习数据进行综合评估：
-- 练习历史记录：{history_str}
+- 系统已计算的事实统计（不得改写数字）：{json.dumps(ground_truth, ensure_ascii=False)}
 - 学生画像：{profile_str}
 - {'评估科目：' + subject if subject else '全科评估'}
 
-请给出详细的、有建设性的评估结果。"""
-        result = await ai_client.chat(
-            system_prompt=self.SYSTEM_PROMPT,
-            user_message=user_input,
-            temperature=0.4
-        )
-        parsed = self._extract_json_payload(result)
-        if parsed:
-            return self._normalize_result(parsed, result)
+只基于这些数字写反馈，不得声称未提供的具体知识点“表现出色”或“已经掌握”。"""
+        narrative = {}
+        try:
+            result = await ai_client.structured(
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "你只负责把系统统计转成克制、可执行的学习反馈，不计算或猜测分数。",
+                    },
+                    {"role": "user", "content": user_input},
+                ],
+                tool_name="submit_evaluation_narrative",
+                schema=PROFILE_NARRATIVE_SCHEMA,
+                temperature=0.15,
+                max_tokens=1100,
+            )
+            narrative = result.data
+        except Exception:
+            narrative = {}
 
-        return self._normalize_result({
-            "overall_score": 0,
-            "dimensions": {},
-            "strengths": [],
-            "weaknesses_to_address": [],
-            "specific_feedback": self._clean_json_text(result),
-            "next_focus_recommendations": [],
-            "motivational_message": "继续努力！"
-        }, result)
+        merged = {**quick, **narrative}
+        merged["overall_score"] = quick["overall_score"]
+        merged["dimensions"] = quick["dimensions"]
+        accuracy = ground_truth["accuracy_percent"]
+        if total == 0:
+            merged["strengths"] = ["尚无足够练习证据"]
+            merged["weaknesses_to_address"] = ["先完成一组练习以建立评估依据"]
+        elif accuracy < 70:
+            merged["strengths"] = [f"已完成 {total} 道练习并留下可分析记录"]
+            merged["weaknesses_to_address"] = [f"当前正确率为 {accuracy:.1f}%，需要继续巩固"]
+        merged.setdefault("specific_feedback", quick["specific_feedback"])
+        merged.setdefault("next_focus_recommendations", [])
+        merged.setdefault("motivational_message", "继续努力！")
+        return self._normalize_result(merged)
 
     def quick_evaluate(self, stats: dict) -> dict:
         """快速统计评估（不调用AI，用于实时反馈）"""

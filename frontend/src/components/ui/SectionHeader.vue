@@ -1,10 +1,8 @@
 <template>
   <div class="section-header" :class="{ compact }">
     <div class="section-header-copy">
-      <span v-if="kicker" class="section-kicker">{{ kicker }}</span>
       <h2 v-if="title" class="section-header-title">{{ title }}</h2>
       <h3 v-else-if="subtitleAsTitle" class="section-header-title sm">{{ subtitleAsTitle }}</h3>
-      <p v-if="description">{{ description }}</p>
     </div>
     <div v-if="$slots.action" class="section-header-action">
       <slot name="action" />
@@ -28,11 +26,11 @@ defineProps({
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .section-header.compact {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .section-header-copy {
@@ -40,21 +38,21 @@ defineProps({
 }
 
 .section-header-title {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   font-size: var(--text-title);
   line-height: 1.25;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
 }
 
 .section-header-title.sm {
-  font-size: 1.05rem;
+  font-size: 1rem;
 }
 
 .section-header-copy p {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   color: var(--ink-soft);
-  font-size: 0.88rem;
-  line-height: 1.55;
+  font-size: 0.84rem;
+  line-height: 1.5;
 }
 
 .section-header-action {

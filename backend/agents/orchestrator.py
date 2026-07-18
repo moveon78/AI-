@@ -32,7 +32,12 @@ class AgentOrchestrator:
         resource = await self.resource_agent.generate(resource_type, topic, profile, context, difficulty)
         content_str = str(resource.get("content", ""))
         safety = await self.safety_agent.check_content_safety(content_str)
-        resource["safety_status"] = safety["action"]
+        existing_status = str(resource.get("safety_status") or "").strip()
+        resource["safety_status"] = (
+            existing_status
+            if existing_status and existing_status != "passed"
+            else safety["action"]
+        )
         if not safety["is_safe"]:
             resource["content"] = "资源内容需要调整，请稍后重试或更换主题。"
         return resource

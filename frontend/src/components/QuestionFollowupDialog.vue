@@ -236,7 +236,7 @@ function scrollToBottom() {
 
 .segment-panel {
   padding: 14px;
-  background: #f9fafb;
+  background: var(--surface-muted);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
 }
@@ -285,7 +285,7 @@ function scrollToBottom() {
   place-items: center;
   flex-shrink: 0;
   background: #eef2ff;
-  color: #2563eb;
+  color: var(--brand-600);
   font-size: 11px;
   font-weight: 700;
 }
@@ -305,9 +305,9 @@ function scrollToBottom() {
 }
 
 .message-row.user .bubble {
-  background: #2563eb;
+  background: var(--brand-600);
   color: #fff;
-  border-color: #2563eb;
+  border-color: var(--brand-600);
 }
 
 .bubble :deep(pre) {

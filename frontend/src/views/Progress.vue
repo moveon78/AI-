@@ -125,8 +125,8 @@ const parseWeakPoints = (points) => {
   display: grid;
   gap: 12px;
   padding: 16px;
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(84, 88, 96, 0.08);
+  background: var(--surface-base);
+  border: 1px solid var(--line-default);
   border-radius: 18px;
 }
 
@@ -156,8 +156,8 @@ const parseWeakPoints = (points) => {
 
 .progress-stats div {
   padding: 10px 12px;
-  background: rgba(255, 255, 255, 0.7);
-  border: 1px solid rgba(84, 88, 96, 0.08);
+  background: var(--surface-base);
+  border: 1px solid var(--line-default);
   border-radius: 14px;
 }
 

@@ -1,43 +1,64 @@
 <template>
   <div class="page-stack knowledge-graph-page">
-    <section class="graph-hero">
-      <div class="hero-copy">
-        <h2>课程知识图谱</h2>
-        <p>点击课程后查看知识结构，点开任一知识点都能继续看解释、相关片段，以及下一步该去资源、练习还是辅导。</p>
+    <!-- A. Hero -->
+    <section class="section-card graph-hero">
+      <div class="hero-main">
+        <div class="hero-copy">
+          <div class="hero-title-row">
+            <h2>图谱</h2>
+            <span v-if="selectedCourse" class="status-pill info">{{ selectedCourse.subject || '综合' }}</span>
+            <span
+              v-if="selectedCourse"
+              class="status-pill"
+              :class="selectedProgressMeta.status === 'strong' ? 'success' : selectedProgressMeta.status === 'weak' ? 'warning' : 'info'"
+            >
+              {{ selectedProgressMeta.masteryLabel }}
+            </span>
+            <span v-else class="status-pill warning">待选择课程</span>
+          </div>
+          <p class="hero-summary">{{ heroSummary }}</p>
+        </div>
+        <div class="hero-actions">
+          <button type="button" class="btn-primary" :disabled="!selectedCourse" @click="goToResources(true)">
+            生成资源
+          </button>
+          <button type="button" class="btn-secondary" :disabled="!selectedCourse" @click="goToPath(true)">
+            查看阶段
+          </button>
+          <button type="button" class="btn-text" :disabled="!selectedCourse" @click="goToQuestions">题库</button>
+          <button type="button" class="btn-text" :disabled="!selectedCourse" @click="goToTutor">辅导</button>
+        </div>
       </div>
-      <div class="hero-stats">
+      <MetricStrip :items="summaryMetrics" />
+    </section>
+
+    <!-- B. Course strip -->
+    <section v-if="courseCards.length" class="section-card course-section">
+      <header class="block-head">
         <div>
-          <span>课程数</span>
-          <strong>{{ courseCards.length }}</strong>
+          <h3>选择课程</h3>
+          <p class="sub">导入资料或系统专题都会映射成可点击的知识结构</p>
         </div>
-        <div>
-          <span>当前节点</span>
-          <strong>{{ graphNodes.length }}</strong>
-        </div>
-        <div>
-          <span>知识片段</span>
-          <strong>{{ selectedCourse?.chunk_count || activeMaterialDetail?.chunk_count || 0 }}</strong>
-        </div>
+      </header>
+      <div class="course-strip">
+        <button
+          v-for="course in courseCards"
+          :key="course.id"
+          type="button"
+          class="course-chip"
+          :class="{ active: selectedCourse?.id === course.id }"
+          @click="selectCourse(course)"
+        >
+          <strong>{{ course.title }}</strong>
+          <span>{{ course.subject }}</span>
+          <small>{{ course.summary }}</small>
+        </button>
       </div>
     </section>
 
-    <section class="course-strip">
-      <button
-        v-for="course in courseCards"
-        :key="course.id"
-        type="button"
-        class="course-chip"
-        :class="{ active: selectedCourse?.id === course.id }"
-        @click="selectCourse(course)"
-      >
-        <strong>{{ course.title }}</strong>
-        <span>{{ course.subject }}</span>
-        <small>{{ course.summary }}</small>
-      </button>
-    </section>
-
-    <section class="graph-layout">
-      <div class="graph-stage">
+    <!-- C. Graph + insight -->
+    <section v-if="selectedCourse || loading" class="graph-layout">
+      <div class="graph-stage section-card">
         <KnowledgeSphere
           :nodes="graphNodes"
           :links="graphLinks"
@@ -48,104 +69,124 @@
         />
       </div>
 
-      <aside class="graph-side">
-        <div class="side-card">
-          <span class="side-label">当前课程</span>
-          <h3>{{ selectedCourse?.title || '请选择课程' }}</h3>
-          <p>{{ selectedCourseDescription }}</p>
-          <div class="side-tags">
+      <aside class="insight-panel section-card">
+        <div class="panel-block">
+          <h3>当前课程</h3>
+          <strong class="course-title">{{ selectedCourse?.title || '请选择课程' }}</strong>
+          <p class="insight-copy">{{ selectedCourseDescription }}</p>
+          <div class="tag-wrap">
             <el-tag effect="plain">{{ selectedCourse?.subject || '综合' }}</el-tag>
             <el-tag v-if="selectedCourse?.kind === 'material'" type="success" effect="plain">导入资料</el-tag>
-            <el-tag v-else type="warning" effect="plain">系统专题图谱</el-tag>
+            <el-tag v-else-if="selectedCourse" type="warning" effect="plain">系统专题</el-tag>
           </div>
         </div>
 
-        <div class="side-card">
-          <span class="side-label">图谱结构</span>
-          <div class="structure-list">
+        <div class="panel-block">
+          <h3>图谱结构</h3>
+          <div class="structure-grid">
             <div class="structure-item">
-              <span>章节节点</span>
+              <span>章节</span>
               <strong>{{ nodeCountByType('chapter') }}</strong>
             </div>
             <div class="structure-item">
-              <span>知识点节点</span>
+              <span>知识点</span>
               <strong>{{ nodeCountByType('topic') }}</strong>
             </div>
             <div class="structure-item">
-              <span>练习专题</span>
+              <span>练习</span>
               <strong>{{ nodeCountByType('practice') }}</strong>
             </div>
             <div class="structure-item">
-              <span>学习阶段</span>
+              <span>阶段</span>
               <strong>{{ nodeCountByType('path') }}</strong>
             </div>
           </div>
         </div>
 
-        <div class="side-card">
-          <span class="side-label">掌握状态</span>
-          <div class="mastery-panel">
-            <div class="mastery-head">
-              <strong>{{ selectedProgressMeta.masteryLabel }}</strong>
-              <span>{{ selectedProgressMeta.summary }}</span>
-            </div>
-            <div class="progress-legend">
-              <span v-for="item in progressLegend" :key="item.key" class="progress-pill">
-                <i :style="{ background: item.color }"></i>{{ item.label }}
-              </span>
-            </div>
+        <div class="panel-block">
+          <h3>掌握状态</h3>
+          <div class="mastery-head">
+            <strong>{{ selectedProgressMeta.masteryLabel }}</strong>
+            <span>{{ selectedProgressMeta.summary }}</span>
+          </div>
+          <div class="progress-legend">
+            <span v-for="item in progressLegend" :key="item.key" class="progress-pill">
+              <i :style="{ background: item.color }"></i>{{ item.label }}
+            </span>
           </div>
         </div>
 
-        <div class="side-card">
-          <span class="side-label">优先关注</span>
-          <div class="side-tags">
-            <el-tag
+        <div class="panel-block">
+          <h3>优先关注</h3>
+          <div class="tag-wrap">
+            <button
               v-for="node in hotNodes"
               :key="node.id"
-              type="primary"
-              effect="plain"
-              size="small"
+              type="button"
+              class="hot-chip"
               @click="handleNodeSelect(node)"
             >
               {{ node.label }}
-            </el-tag>
+            </button>
+            <span v-if="!hotNodes.length" class="empty-note">选择课程后会列出需优先关注的知识点。</span>
           </div>
         </div>
 
-        <div class="side-card action-card">
-          <span class="side-label">下一步</span>
-          <el-button type="primary" @click="goToResources(true)">生成这部分的学习资源</el-button>
-          <el-button type="success" plain @click="goToPath(true)">查看对应学习阶段</el-button>
-          <el-button @click="goToQuestions">去题库做同专题题目</el-button>
-          <el-button @click="goToTutor">去 AI 辅导继续追问</el-button>
+        <div class="panel-block">
+          <h3>下一步</h3>
+          <div class="soft-links">
+            <button type="button" class="soft-link" :disabled="!selectedCourse" @click="goToResources(true)">
+              <strong>生成这部分的学习资源</strong>
+              <span>围绕当前主题生成讲解</span>
+            </button>
+            <button type="button" class="soft-link" :disabled="!selectedCourse" @click="goToPath(true)">
+              <strong>查看对应学习阶段</strong>
+              <span>回到路线页看阶段详情</span>
+            </button>
+            <button type="button" class="soft-link" :disabled="!selectedCourse" @click="goToQuestions">
+              <strong>去题库做同专题题目</strong>
+              <span>用练习检验掌握情况</span>
+            </button>
+            <button type="button" class="soft-link" :disabled="!selectedCourse" @click="goToTutor">
+              <strong>去 AI 辅导继续追问</strong>
+              <span>带着节点上下文讲解</span>
+            </button>
+          </div>
         </div>
       </aside>
     </section>
 
-    <el-empty v-if="!courseCards.length && !loading" description="还没有课程资料或专题数据，先导入资料或生成学习路径吧" />
+    <section v-if="!courseCards.length && !loading" class="section-card empty-card">
+      <el-empty description="还没有课程资料或专题数据，先导入资料或生成学习路径吧">
+        <div class="empty-actions">
+          <button type="button" class="btn-primary" @click="$router.push('/resources/manage')">导入资料</button>
+          <button type="button" class="btn-secondary" @click="$router.push('/home')">生成学习计划</button>
+        </div>
+      </el-empty>
+    </section>
 
     <el-drawer
       v-model="drawerVisible"
       :title="activeNode?.label || '知识点详情'"
       size="460px"
       destroy-on-close
+      class="graph-drawer"
     >
       <template v-if="activeNode">
         <div class="drawer-header">
-          <div>
+          <div class="tag-wrap">
             <el-tag :type="nodeTagType(activeNode.type)" effect="plain">{{ nodeTypeText(activeNode.type) }}</el-tag>
-            <el-tag class="progress-tag" effect="plain" :type="progressTagType(activeNode.status)">
+            <el-tag effect="plain" :type="progressTagType(activeNode.status)">
               {{ progressText(activeNode.status) }}
             </el-tag>
-            <h3>{{ activeNode.label }}</h3>
-            <p>{{ activeNode.description }}</p>
           </div>
+          <h3>{{ activeNode.label }}</h3>
+          <p>{{ activeNode.description }}</p>
         </div>
 
         <div class="drawer-section">
           <span class="section-label">关联主题</span>
-          <div class="side-tags">
+          <div class="tag-wrap">
             <el-tag
               v-for="item in (activeNode.related || []).slice(0, 8)"
               :key="item"
@@ -154,13 +195,14 @@
             >
               {{ item }}
             </el-tag>
+            <span v-if="!(activeNode.related || []).length" class="empty-note">暂无关联主题</span>
           </div>
         </div>
 
         <div class="drawer-section">
-          <span class="section-label">学习建议</span>
+          <span class="section-label">动作建议</span>
           <div class="insight-card">
-            <strong>{{ activeNode.recommendation || '建议先理解该知识点的定义，再结合例题完成一次练习。' }}</strong>
+            <strong>{{ activeNode.recommendation || '—' }}</strong>
             <p>{{ activeNode.goal || '把这个节点和相邻章节、专题练习连起来理解，会更容易形成完整结构。' }}</p>
             <div v-if="activeNode.progress_note" class="progress-note">
               <el-tag size="small" effect="plain" :type="progressTagType(activeNode.status)">
@@ -176,7 +218,7 @@
             <article v-for="item in nodeInsights" :key="item.chunk_id" class="insight-card">
               <strong>{{ item.chapter || item.title }}</strong>
               <p>{{ item.content }}</p>
-              <div class="side-tags">
+              <div class="tag-wrap">
                 <el-tag
                   v-for="keyword in (item.keywords || []).slice(0, 4)"
                   :key="keyword"
@@ -189,15 +231,16 @@
               </div>
             </article>
           </div>
-          <el-empty v-else description="当前节点暂无更多知识片段" :image-size="70" />
+          <p v-else class="empty-note">当前节点暂无更多知识片段</p>
         </div>
 
         <div class="drawer-actions">
-          <el-button plain @click="goToResources(false)">查看已有资源</el-button>
-          <el-button plain type="success" @click="goToPath(false)">查看相关阶段</el-button>
-          <el-button type="primary" @click="goToResources(true)">生成讲解资源</el-button>
-          <el-button type="success" plain @click="goToPath(true)">进入路线详情</el-button>
-          <el-button @click="goToQuestions">去题库练习</el-button>
+          <button type="button" class="btn-secondary" @click="goToResources(false)">查看已有资源</button>
+          <button type="button" class="btn-secondary" @click="goToPath(false)">查看相关阶段</button>
+          <button type="button" class="btn-primary" @click="goToResources(true)">生成讲解资源</button>
+          <button type="button" class="btn-secondary" @click="goToPath(true)">进入路线详情</button>
+          <button type="button" class="btn-text" @click="goToQuestions">去题库练习</button>
+          <button type="button" class="btn-text" @click="goToTutor">去 AI 辅导</button>
         </div>
       </template>
     </el-drawer>
@@ -206,16 +249,19 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import KnowledgeSphere from '../components/KnowledgeSphere.vue'
+import MetricStrip from '../components/ui/MetricStrip.vue'
 import { buildResourceRoute } from '../utils/learningContext'
 
 const router = useRouter()
+const route = useRoute()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const loading = ref(false)
 const materials = ref([])
+const knowledgeDocuments = ref([])
 const questionCategories = ref([])
 const resources = ref([])
 const paths = ref([])
@@ -236,6 +282,16 @@ const progressLegend = [
 ]
 
 const courseCards = computed(() => {
+  const knowledgeCards = knowledgeDocuments.value
+    .filter(item => item.status === 'ready')
+    .map((item) => ({
+      id: `knowledge-${item.id}`,
+      kind: 'knowledge',
+      documentId: item.id,
+      title: item.file_name,
+      subject: item.subject,
+      summary: `${item.graph_counts?.nodes || 0} 个 AI 图谱节点 / 讯飞知识库`
+    }))
   const materialCards = materials.value.map((item) => ({
     id: `material-${item.id}`,
     kind: 'material',
@@ -253,11 +309,12 @@ const courseCards = computed(() => {
     summary: `${item.specializations?.length || 0} 个专题 / ${item.total || 0} 道题`
   }))
 
-  return [...materialCards, ...subjectCards]
+  return [...knowledgeCards, ...materialCards, ...subjectCards]
 })
 
 const graphSubtitle = computed(() => {
   if (!selectedCourse.value) return '选择课程后会在这里生成立体知识图谱'
+  if (selectedCourse.value.kind === 'knowledge') return '来自讯飞文档分析的概念、先修与方法关系，可直接追溯到上传资料'
   if (selectedCourse.value.kind === 'material') {
     return '章节、知识点、练习专题和学习阶段会被映射到同一个知识球体中'
   }
@@ -265,11 +322,12 @@ const graphSubtitle = computed(() => {
 })
 
 const selectedCourseDescription = computed(() => {
-  if (!selectedCourse.value) return '左侧课程卡片会触发对应图谱生成。'
+  if (!selectedCourse.value) return '选择课程后会在这里生成对应图谱。'
+  if (selectedCourse.value.kind === 'knowledge') return '优先展示 AI 从上传文档中抽取并校验的真实节点与关系。'
   if (selectedCourse.value.kind === 'material') {
     return '优先使用你导入的课程资料来构建章节和知识点，再叠加题库专题与学习路径。'
   }
-  return '当前图谱由题库专题、学习路径和练习方向共同组成，适合在没有导入资料时快速查看结构。'
+  return '题库专题 + 路径阶段，可作为尚未导入资料时的起步结构。'
 })
 
 const selectedProgressMeta = computed(() => subjectProgressMeta(selectedCourse.value?.subject))
@@ -284,6 +342,29 @@ const hotNodes = computed(() => {
     })
     .slice(0, 8)
 })
+
+const heroSummary = computed(() => {
+  if (!selectedCourse.value) {
+    return '点选课程查看知识结构；点开任一知识点，可继续看解释、相关片段，以及下一步去资源、练习或辅导。'
+  }
+  return graphSubtitle.value
+})
+
+const summaryMetrics = computed(() => [
+  { label: '课程', value: courseCards.value.length, unit: '' },
+  { label: '节点', value: graphNodes.value.length, unit: '' },
+  {
+    label: '片段',
+    value: selectedCourse.value?.chunk_count || activeMaterialDetail.value?.chunk_count || 0,
+    unit: ''
+  },
+  {
+    label: '掌握',
+    value: selectedCourse.value ? selectedProgressMeta.value.masteryLabel : '—',
+    unit: ''
+  }
+])
+
 const graphFeedbackMeta = computed(() => {
   if (activeNode.value) return activeNode.value
   const rootNode = graphNodes.value.find(item => item.type === 'root')
@@ -301,8 +382,9 @@ const graphFeedbackMeta = computed(() => {
 onMounted(async () => {
   loading.value = true
   try {
-    const [materialRes, categoryRes, resourceRes, pathRes, statsRes, progressRes] = await Promise.all([
+    const [materialRes, knowledgeRes, categoryRes, resourceRes, pathRes, statsRes, progressRes] = await Promise.all([
       api.getMaterials(user.value.id, {}),
+      api.getKnowledgeDocuments(user.value.id),
       api.getQuestionCategories(),
       api.getUserResources(user.value.id, { limit: 200 }),
       api.getPaths(user.value.id),
@@ -310,6 +392,7 @@ onMounted(async () => {
       api.getLearningProgress(user.value.id)
     ])
     materials.value = materialRes.materials || []
+    knowledgeDocuments.value = knowledgeRes.documents || []
     questionCategories.value = categoryRes.categories || []
     resources.value = resourceRes.resources || []
     paths.value = pathRes.paths || []
@@ -317,7 +400,15 @@ onMounted(async () => {
     progresses.value = progressRes || []
 
     if (courseCards.value.length) {
-      await selectCourse(courseCards.value[0])
+      const requestedDocumentId = Number(route.query.document_id)
+      const requestedSubject = typeof route.query.subject === 'string' ? route.query.subject : ''
+      const documentCourse = route.query.document_id
+        ? courseCards.value.find(item => item.documentId === requestedDocumentId)
+        : null
+      const subjectCourse = requestedSubject
+        ? courseCards.value.find(item => item.subject === requestedSubject)
+        : null
+      await selectCourse(documentCourse || subjectCourse || courseCards.value[0])
     }
   } catch (error) {
     console.error(error)
@@ -333,6 +424,21 @@ async function selectCourse(course) {
   drawerVisible.value = false
   nodeInsights.value = []
 
+  if (course.kind === 'knowledge') {
+    try {
+      const [detail, graph] = await Promise.all([
+        api.getKnowledgeDocument(course.documentId, user.value.id),
+        api.getKnowledgeGraph(course.documentId, user.value.id)
+      ])
+      activeMaterialDetail.value = detail
+      buildKnowledgeDocumentGraph(detail, graph)
+    } catch (error) {
+      console.error(error)
+      ElMessage.error('AI 知识图谱加载失败')
+    }
+    return
+  }
+
   if (course.kind === 'material') {
     try {
       const detail = await api.getMaterialDetail(course.materialId, user.value.id)
@@ -347,6 +453,50 @@ async function selectCourse(course) {
 
   activeMaterialDetail.value = null
   buildSubjectGraph(course.subject)
+}
+
+function buildKnowledgeDocumentGraph(detail, graph) {
+  const progressMeta = subjectProgressMeta(detail.subject)
+  const rootId = `knowledge-root-${detail.id}`
+  const nodes = [attachNodeFeedback({
+    id: rootId,
+    label: detail.analysis?.title || detail.file_name,
+    type: 'root',
+    description: detail.summary || '由讯飞知识库分析生成的文档知识结构。',
+    related: detail.analysis?.concepts || [],
+    recommendation: '从核心概念出发，沿关系逐层学习并回到原文分段核对。',
+    goal: detail.analysis?.learning_objectives?.join('；') || '掌握文档中的核心知识结构。',
+    status: progressMeta.status,
+    strength: progressMeta.strength,
+    progress_note: progressMeta.summary
+  }, detail.subject)]
+  const links = []
+  const incoming = new Set((graph.edges || []).map(edge => edge.target))
+  ;(graph.nodes || []).forEach((item, index) => {
+    const node = attachNodeFeedback({
+      id: `knowledge-${detail.id}-${item.key}`,
+      sourceKey: item.key,
+      label: item.label,
+      type: index < 5 ? 'topic' : 'chapter',
+      description: item.description || `${item.type || 'concept'} · 来自上传资料`,
+      related: [detail.subject, item.type || 'concept'],
+      recommendation: '查看关联概念，再到 AI 辅导中追问原文依据。',
+      goal: item.description || '理解该概念与上下游节点的关系。',
+      status: nodeStatusByIndex(progressMeta, index),
+      strength: Math.max(.35, Number(item.importance || .5)),
+      progress_note: `讯飞知识图谱节点 · ${item.type || 'concept'}`
+    }, detail.subject)
+    nodes.push(node)
+    if (!incoming.has(item.key)) links.push({ source: rootId, target: node.id, color: '#8b6b4a' })
+  })
+  const byKey = new Map(nodes.filter(node => node.sourceKey).map(node => [node.sourceKey, node.id]))
+  ;(graph.edges || []).forEach(edge => {
+    if (byKey.has(edge.source) && byKey.has(edge.target)) {
+      links.push({ source: byKey.get(edge.source), target: byKey.get(edge.target), color: '#3d6b4f', label: edge.label || edge.relation })
+    }
+  })
+  graphNodes.value = nodes
+  graphLinks.value = links
 }
 
 function buildMaterialGraph(detail) {
@@ -374,13 +524,13 @@ function buildMaterialGraph(detail) {
     id: `chapter-${detail.id}-${index}`,
     label: chapter.title || `章节 ${index + 1}`,
     type: 'chapter',
-    description: chapter.summary || '该章节承载一组相邻知识点，适合顺序展开学习。',
+    description: chapter.summary || chapter.title || '—',
     related: (detail.knowledge_points || []).slice(index * 3, index * 3 + 4),
     recommendation: '先读章节，再用右侧知识点和资源入口补充。',
     goal: '完成一个章节后，再进入对应练习专题检验理解。',
     status: nodeStatusByIndex(progressMeta, index),
     strength: nodeStrengthByIndex(progressMeta, index),
-    progress_note: `${progressMeta.summary} · 建议从本章节开始建立结构感`
+    progress_note: progressMeta.summary
   }, detail.subject))
 
   chapterNodes.forEach((node) => {
@@ -397,7 +547,7 @@ function buildMaterialGraph(detail) {
       type: 'topic',
       description: chunk?.chapter_title ? `来自 ${chunk.chapter_title} 的重点知识点。` : '当前课程中的重点知识点。',
       related: chunk?.keywords || detail.knowledge_points || [],
-      recommendation: '建议结合知识片段与题库专题一起理解这个知识点。',
+      recommendation: '查看片段或去练习',
       goal: chunk?.content ? chunk.content.slice(0, 120) : '打开知识片段后继续阅读上下文。',
       status: nodeStatusByIndex(progressMeta, index + 1),
       strength: nodeStrengthByIndex(progressMeta, index + 1),
@@ -458,7 +608,7 @@ function buildSubjectGraph(subject) {
     id: rootId,
     label: `${subject} 核心知识`,
     type: 'root',
-    description: `${subject} 的知识核心节点，适合快速查看专题与学习阶段的结构关系。`,
+    description: subject,
     related: (categoryMeta?.specializations || []).map(item => item.name),
     recommendation: '先按专题了解知识分布，再到题库或资源中心深挖。',
     goal: '如果你还没有导入课程资料，这个图谱可以作为起步结构。',
@@ -506,7 +656,7 @@ function buildSubjectGraph(subject) {
       id: `practice-${subject}-${index}`,
       label: `${spec.name} 专题练习`,
       type: 'practice',
-      description: `适合在掌握 ${spec.name} 后立刻进入的专题练习。`,
+      description: spec.name,
       related: [spec.name, `${spec.total} 道题`, '专项训练'],
       recommendation: specMeta.recommendation,
       goal: '把知识点理解和做题反馈真正串起来。',
@@ -793,7 +943,7 @@ function goToResources(autoGenerate = false) {
 
 function goToPath(autoGenerate = false) {
   router.push({
-    path: '/learning-plan',
+    path: '/learn',
     query: {
       source: 'knowledge-graph',
       subject: selectedCourse.value?.subject || '',
@@ -806,7 +956,7 @@ function goToPath(autoGenerate = false) {
 function goToPathStage(stageRef) {
   if (!stageRef) return
   router.push({
-    path: '/learning-plan',
+    path: '/learn',
     query: {
       source: 'knowledge-graph',
       subject: selectedCourse.value?.subject || '',
@@ -903,7 +1053,7 @@ function subjectProgressMeta(subject) {
       strength = 0.72
     } else {
       status = 'weak'
-      masteryLabel = '优先回补'
+      masteryLabel = '需补'
       strength = 0.46
     }
   }
@@ -929,27 +1079,27 @@ function specializationProgressMeta(subject, spec, index) {
   const matchedWeak = spec?.name && weakPool.includes(spec.name)
   let status = meta.status
   let strength = Math.max(0.24, meta.strength - index * 0.05)
-  let recommendation = '先理解知识结构，再做一轮专题练习，反馈会更明显。'
+  let recommendation = '练此专题'
   let note = meta.summary
   if (!meta.hasPractice) {
     status = index < 2 ? 'building' : 'unstarted'
     strength = index < 2 ? 0.58 : 0.28
-    recommendation = '你还没开始做题，建议先从这个专题入手建立第一轮感觉。'
-    note = `暂无做题记录，建议优先从 ${spec.name} 开始`
+    recommendation = '尚未练习，可先练此专题'
+    note = `未练习 · ${spec.name}`
   } else if (matchedWeak || meta.accuracy < 60) {
     status = 'weak'
     strength = Math.min(strength, 0.48)
-    recommendation = `当前更适合优先补 ${spec.name}，做完一轮后再回来看知识图谱会更清晰。`
-    note = `该专题建议优先回补，当前整体正确率 ${meta.accuracy.toFixed(1)}%`
+    recommendation = `优先练：${spec.name}`
+    note = `正确率 ${meta.accuracy.toFixed(0)}% · 需补`
   } else if (meta.accuracy >= 80 && index < 2) {
     status = 'strong'
     strength = Math.max(strength, 0.88)
-    recommendation = `这个专题已经具备进阶空间，可以把练习难度逐步提高。`
+    recommendation = `提高难度 · ${spec.name}`
     note = `已具备较好基础，可继续进阶训练`
   } else {
     status = 'building'
-    recommendation = `这个专题适合继续保持练习频率，逐步把正确率往上推。`
-    note = `处于稳定练习阶段，建议保持专题刷题节奏`
+    recommendation = `继续练：${spec.name}`
+    note = `正确率稳定`
   }
   return { status, strength, recommendation, note }
 }
@@ -967,160 +1117,203 @@ function nodeStrengthByIndex(meta, index) {
 }
 
 function topicProgressNote(meta, point) {
-  if (!meta.hasPractice) return `还没开始做题，建议先用 ${point} 打开第一轮学习`
-  if (meta.accuracy < 60) return `当前整体正确率偏低，建议优先围绕 ${point} 做一次回补`
+  if (!meta.hasPractice) return `未练习 · ${point}`
+  if (meta.accuracy < 60) return `正确率偏低 · ${point}`
   if (meta.accuracy >= 80) return `你在该科目已有较好基础，可以把 ${point} 往综合应用延伸`
-  return `建议围绕 ${point} 保持练习，继续把正确率往上提`
+  return `继续练 · ${point}`
 }
 </script>
 
 <style scoped>
 .graph-hero {
   display: grid;
+  gap: 16px;
+}
+
+.hero-main {
+  display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 22px;
+  gap: 16px;
   align-items: start;
 }
 
-.hero-copy h2 {
-  margin: 14px 0 0;
-  font-size: clamp(2rem, 1.6rem + 0.7vw, 3rem);
-  line-height: 1.02;
-  letter-spacing: -0.04em;
-}
-
-.hero-copy p {
-  margin: 8px 0 0;
-  color: var(--ink-soft);
-  line-height: 1.8;
-  max-width: 720px;
-}
-
-.hero-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(110px, 1fr));
+.hero-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
 }
 
-.hero-stats div {
-  padding: 16px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(244, 248, 255, 0.84));
-  border: 1px solid rgba(255, 255, 255, 0.72);
-  border-radius: 22px;
-  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.05);
+.hero-copy h2 {
+  margin: 0;
+  font-size: 1.35rem;
+  letter-spacing: -0.02em;
+  color: var(--ink-strong);
 }
 
-.hero-stats span,
-.section-label,
-.side-label {
-  display: block;
-  color: var(--ink-soft);
-  font-size: 12px;
+.hero-summary {
+  margin: 8px 0 0;
+  color: var(--color-muted);
+  line-height: 1.7;
+  max-width: 64ch;
 }
 
-.hero-stats strong {
-  display: block;
-  margin-top: 6px;
-  font-size: 24px;
-  letter-spacing: -0.03em;
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  align-items: center;
+}
+
+.block-head {
+  margin-bottom: 14px;
+}
+
+.block-head h3,
+.panel-block h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--ink-strong);
+}
+
+.sub {
+  margin: 4px 0 0;
+  color: var(--color-muted);
+  font-size: 13px;
 }
 
 .course-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
 }
 
 .course-chip {
-  padding: 18px;
+  padding: 14px 14px 16px;
   text-align: left;
   cursor: pointer;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(245, 248, 255, 0.82));
-  border: 1px solid rgba(255, 255, 255, 0.72);
-  border-radius: 24px;
-  box-shadow: 0 18px 34px rgba(15, 23, 42, 0.05);
-  transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
+  background: var(--surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font: inherit;
+  transition: border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
 }
 
 .course-chip:hover,
 .course-chip.active {
-  border-color: rgba(91, 140, 255, 0.34);
-  transform: translateY(-2px);
-  box-shadow: 0 20px 40px rgba(15, 23, 42, 0.08);
+  border-color: var(--line-strong);
+  background: var(--brand-tint);
+  transform: translateY(-1px);
+}
+
+.course-chip.active {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 
 .course-chip strong {
   display: block;
-  font-size: 16px;
+  font-size: 14px;
+  color: var(--ink-strong);
+  line-height: 1.4;
 }
 
 .course-chip span {
   display: block;
-  margin-top: 8px;
-  color: var(--brand-700);
-  font-size: 13px;
+  margin-top: 6px;
+  color: var(--accent-600);
+  font-size: 12px;
 }
 
 .course-chip small {
   display: block;
   margin-top: 6px;
-  color: var(--ink-soft);
-  line-height: 1.7;
+  color: var(--color-muted);
+  line-height: 1.55;
+  font-size: 12px;
 }
 
 .graph-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 320px;
-  gap: 18px;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 300px);
+  gap: 16px;
+  align-items: start;
 }
 
 .graph-stage {
   min-height: 620px;
+  padding: 0 !important;
+  overflow: hidden;
 }
 
-.graph-side {
+.insight-panel {
   display: grid;
-  gap: 12px;
+  gap: 18px;
   align-content: start;
 }
 
-.side-card {
-  padding: 18px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(246, 249, 255, 0.82));
-  border: 1px solid rgba(255, 255, 255, 0.72);
-  border-radius: 24px;
-  box-shadow: 0 18px 36px rgba(15, 23, 42, 0.05);
+.panel-block .course-title {
+  display: block;
+  margin: 8px 0 6px;
+  font-size: 15px;
+  color: var(--ink-strong);
+  line-height: 1.45;
 }
 
-.side-card h3 {
-  margin: 10px 0 8px;
-  font-size: 18px;
+.insight-copy {
+  margin: 0 0 10px;
+  color: var(--color-muted);
+  line-height: 1.7;
+  font-size: 13px;
 }
 
-.side-card p {
-  margin: 0;
-  color: var(--ink-soft);
-  line-height: 1.8;
+.tag-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.mastery-panel {
+.structure-grid {
   display: grid;
-  gap: 12px;
-  margin-top: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.structure-item {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  background: var(--surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.structure-item span {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.structure-item strong {
+  font-size: 1.15rem;
+  color: var(--ink-strong);
+  font-variant-numeric: tabular-nums;
 }
 
 .mastery-head {
   display: grid;
   gap: 4px;
+  margin-bottom: 10px;
 }
 
 .mastery-head strong {
-  font-size: 18px;
+  font-size: 15px;
+  color: var(--ink-strong);
 }
 
 .mastery-head span {
-  color: var(--ink-soft);
-  line-height: 1.7;
+  color: var(--color-muted);
+  line-height: 1.6;
+  font-size: 13px;
 }
 
 .progress-legend {
@@ -1133,12 +1326,12 @@ function topicProgressNote(meta, point) {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 10px;
-  border-radius: 999px;
-  background: rgba(248, 250, 255, 0.86);
-  border: 1px solid rgba(214, 221, 234, 0.62);
+  padding: 6px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  border: 1px solid var(--color-border);
   font-size: 12px;
-  color: var(--ink-soft);
+  color: var(--color-muted);
 }
 
 .progress-pill i {
@@ -1148,194 +1341,189 @@ function topicProgressNote(meta, point) {
   border-radius: 50%;
 }
 
-.side-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.clickable-tag {
-  cursor: pointer;
-}
-
-.structure-list {
-  display: grid;
-  gap: 10px;
-  margin-top: 12px;
-}
-
-.structure-item {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
+.hot-chip {
+  display: inline-flex;
   align-items: center;
-  padding: 12px;
-  background: rgba(248, 250, 255, 0.82);
-  border: 1px solid rgba(214, 221, 234, 0.56);
-  border-radius: 18px;
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: var(--surface-muted);
+  color: var(--ink-default);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
 }
 
-.structure-item span {
-  color: var(--ink-soft);
+.hot-chip:hover {
+  border-color: var(--line-strong);
+  background: var(--brand-tint);
+}
+
+.empty-note {
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.soft-links {
+  display: grid;
+  gap: 8px;
+}
+
+.soft-link {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--surface-muted);
+  cursor: pointer;
+  font: inherit;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.soft-link:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--brand-tint);
+}
+
+.soft-link:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.soft-link strong {
+  color: var(--ink-strong);
   font-size: 13px;
 }
 
-.structure-item strong {
-  font-size: 18px;
-}
-
-.feedback-list {
-  margin-bottom: 12px;
-}
-
-.feedback-summary {
-  margin: 0;
-  color: var(--ink-soft);
-  line-height: 1.7;
-}
-
-.feedback-event-card {
-  margin-top: 12px;
-  padding: 14px;
-  border-radius: 20px;
-  background: linear-gradient(135deg, rgba(242, 247, 255, 0.96), rgba(247, 252, 248, 0.92));
-  border: 1px solid rgba(176, 195, 226, 0.24);
-}
-
-.feedback-event-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  align-items: center;
-}
-
-.feedback-event-head span {
+.soft-link span {
+  color: var(--color-muted);
   font-size: 12px;
-  color: var(--ink-soft);
 }
 
-.feedback-event-card strong {
-  display: block;
-  margin-top: 10px;
-  font-size: 15px;
-  color: var(--color-text);
+.empty-card {
+  padding: 28px 20px;
 }
 
-.feedback-event-card p {
-  margin-top: 6px;
-}
-
-.action-card {
-  display: grid;
-  gap: 10px;
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 8px;
 }
 
 .drawer-header {
-  padding: 20px;
-  margin-bottom: 18px;
-  background: linear-gradient(135deg, rgba(240, 245, 255, 0.96), rgba(248, 250, 255, 0.88));
-  border: 1px solid rgba(191, 219, 254, 0.82);
-  border-radius: 24px;
+  padding: 16px;
+  margin-bottom: 16px;
+  background: var(--surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
 }
 
 .drawer-header h3 {
   margin: 12px 0 8px;
-  font-size: 22px;
-}
-
-.progress-tag {
-  margin-left: 8px;
+  font-size: 1.15rem;
+  color: var(--ink-strong);
 }
 
 .drawer-header p {
   margin: 0;
   color: var(--ink-default);
-  line-height: 1.8;
+  line-height: 1.7;
+  font-size: 13px;
+}
+
+.section-label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--color-muted);
+  font-size: 12px;
 }
 
 .drawer-section {
   display: grid;
-  gap: 10px;
-  margin-bottom: 18px;
+  gap: 8px;
+  margin-bottom: 16px;
 }
 
 .insight-list {
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
 
 .insight-card {
-  padding: 16px;
-  background: linear-gradient(180deg, rgba(250, 252, 255, 0.92), rgba(244, 247, 253, 0.82));
-  border: 1px solid rgba(214, 221, 234, 0.62);
-  border-radius: 20px;
+  padding: 14px;
+  background: var(--surface-muted);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
 }
 
 .insight-card strong {
   display: block;
-  font-size: 15px;
+  font-size: 14px;
+  color: var(--ink-strong);
 }
 
 .insight-card p {
   margin: 8px 0 0;
   color: var(--ink-default);
-  line-height: 1.8;
-}
-
-.feedback-card {
-  display: grid;
-  gap: 14px;
-}
-
-.feedback-metrics {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.feedback-metrics div {
-  padding: 12px 14px;
-  border-radius: 18px;
-  background: rgba(241, 246, 255, 0.88);
-  border: 1px solid rgba(168, 191, 232, 0.22);
-}
-
-.feedback-metrics span {
-  display: block;
-  font-size: 12px;
-  color: var(--ink-soft);
-}
-
-.feedback-metrics strong {
-  display: block;
-  margin-top: 6px;
-  font-size: 20px;
-  color: var(--color-text);
+  line-height: 1.7;
+  font-size: 13px;
 }
 
 .progress-note {
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 .drawer-actions {
   display: flex;
-  gap: 10px;
-  margin-top: 6px;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 @media (max-width: 1100px) {
-  .graph-layout,
-  .graph-hero {
+  .hero-main {
     grid-template-columns: 1fr;
+  }
+
+  .hero-actions {
+    justify-content: flex-start;
+  }
+
+  .graph-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .graph-stage {
+    min-height: 480px;
+    order: -1;
   }
 }
 
 @media (max-width: 760px) {
-  .hero-stats,
-  .drawer-actions {
+  .course-strip {
     grid-template-columns: 1fr;
+  }
+
+  .structure-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .drawer-actions {
     flex-direction: column;
+  }
+
+  .drawer-actions .btn-primary,
+  .drawer-actions .btn-secondary,
+  .drawer-actions .btn-text {
+    width: 100%;
   }
 }
 </style>

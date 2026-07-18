@@ -1,204 +1,194 @@
 <template>
-  <div class="page-stack">
-    <section class="profile-hero">
-      <el-card>
-        <div class="profile-info">
-          <div class="avatar-ring">
-            <span>{{ (user.username || '学')[0] }}</span>
-          </div>
-          <div class="hero-copy">
-            <h2>AI 学情诊断</h2>
-            <p>通过连续对话补全你的学习画像，后续推荐、路径和辅导都会参考这份画像。</p>
-          </div>
-          <div class="hero-side">
-            <div class="hero-progress">
-              <span>画像完整度</span>
-              <strong>{{ (completeness * 100).toFixed(0) }}%</strong>
-            </div>
-            <el-progress :percentage="completeness * 100" :stroke-width="8" :color="'#2563eb'" />
-          </div>
+  <div class="page-stack profile-page">
+    <!-- A. Identity Hero -->
+    <section class="section-card profile-hero">
+      <div class="hero-main">
+        <div class="avatar-ring" aria-hidden="true">
+          <span>{{ userInitial }}</span>
         </div>
-      </el-card>
+        <div class="hero-copy">
+          <div class="hero-title-row">
+            <h2>{{ displayName }}</h2>
+            <span class="status-pill" :class="completenessPillClass">
+              完整度 {{ completenessPercent }}%
+            </span>
+          </div>
+          <p class="hero-summary">{{ diagnosisSummary }}</p>
+        </div>
+        <div class="hero-actions">
+          <button type="button" class="btn-secondary" :disabled="loading" @click="restartProfile">
+            {{ loading ? '处理中…' : '重新初始化' }}
+          </button>
+          <button type="button" class="btn-text" @click="$router.push('/home')">今日任务</button>
+          <button type="button" class="btn-text" @click="$router.push('/analytics')">学习分析</button>
+          <button type="button" class="btn-text" @click="$router.push('/resources/manage')">上传资料</button>
+        </div>
+      </div>
+      <MetricStrip :items="summaryMetrics" />
     </section>
 
+    <!-- B. Six-dimension portrait -->
+    <section class="section-card portrait-section">
+      <header class="block-head">
+        <div>
+          <h3>学习画像</h3>
+          <p class="sub">六维速览 · 已识别 {{ resolvedDimensionCount }}/6</p>
+        </div>
+      </header>
+      <div class="dim-grid">
+        <article
+          v-for="item in portraitCards"
+          :key="item.label"
+          class="dim-item"
+          :class="[item.tone, { filled: item.filled }]"
+        >
+          <div class="dim-icon">
+            <el-icon><component :is="item.icon" /></el-icon>
+          </div>
+          <span class="dim-label">{{ item.label }}</span>
+          <strong>{{ item.value }}</strong>
+          <small>{{ item.hint }}</small>
+        </article>
+      </div>
+    </section>
+
+    <!-- C + D. Insight rail + diagnosis chat -->
     <section class="profile-layout">
-      <aside class="profile-side">
-        <el-card>
-          <div class="side-section">
-            <h3>学习画像</h3>
-            <div class="dim-grid">
-              <div
-                v-for="item in portraitCards"
-                :key="item.label"
-                class="dim-item"
-                :class="[item.tone, { filled: item.filled }]"
+      <aside class="insight-panel section-card">
+        <div class="insight-block">
+          <h3>系统总结</h3>
+          <p class="insight-copy">{{ diagnosisSummary }}</p>
+        </div>
+
+        <div class="insight-block">
+          <h3>下一步</h3>
+          <div class="tag-wrap">
+            <el-tag v-for="item in nextActions" :key="item" type="info" effect="plain">
+              {{ item }}
+            </el-tag>
+          </div>
+        </div>
+
+        <div class="insight-block">
+          <h3>诊断线索</h3>
+          <div class="metric-row">
+            <span>已练习题数</span>
+            <strong>{{ stats.total_questions || 0 }}</strong>
+          </div>
+          <div class="metric-row">
+            <span>总体正确率</span>
+            <strong>{{ formatPercent(stats.accuracy || 0) }}</strong>
+          </div>
+          <div class="tag-panel">
+            <span class="dim-label">薄弱环节</span>
+            <div class="tag-wrap">
+              <el-tag
+                v-for="(wp, i) in weakPointList.slice(0, 6)"
+                :key="'w' + i"
+                type="danger"
+                effect="plain"
               >
-                <div class="dim-icon">
-                  <el-icon><component :is="item.icon" /></el-icon>
-                </div>
-                <span class="dim-label">{{ item.label }}</span>
-                <strong>{{ item.value }}</strong>
-                <small>{{ item.hint }}</small>
-              </div>
+                {{ wp }}
+              </el-tag>
+              <span v-if="!weakPointList.length" class="empty-note">先聊聊你的难点，系统会慢慢补全。</span>
             </div>
           </div>
-        </el-card>
+          <div class="tag-panel">
+            <span class="dim-label">感兴趣科目</span>
+            <div class="tag-wrap">
+              <el-tag
+                v-for="(interest, i) in subjectInterestList.slice(0, 6)"
+                :key="'i' + i"
+                effect="plain"
+                type="primary"
+              >
+                {{ interest }}
+              </el-tag>
+              <span v-if="!subjectInterestList.length" class="empty-note">未填写</span>
+            </div>
+          </div>
+        </div>
 
-        <el-card>
-          <div class="side-section">
-            <h3>画像提炼</h3>
-            <div class="metric-row">
-              <span>已识别维度</span>
-              <strong>{{ resolvedDimensionCount }}/6</strong>
-            </div>
-            <div class="metric-row">
-              <span>累计对话轮次</span>
-              <strong>{{ dialogueTurns }}</strong>
-            </div>
-            <div class="metric-row">
-              <span>最近更新</span>
-              <strong>{{ lastUpdatedText }}</strong>
-            </div>
-            <div class="summary-panel">
-              <span class="dim-label">系统总结</span>
-              <p>{{ diagnosisSummary }}</p>
-            </div>
-            <div class="next-panel">
-              <span class="dim-label">下一步建议</span>
-              <div class="tag-wrap">
-                <el-tag
-                  v-for="item in nextActions"
-                  :key="item"
-                  type="success"
-                  effect="plain"
-                >
-                  {{ item }}
-                </el-tag>
-              </div>
-            </div>
-          </div>
-        </el-card>
-
-        <el-card>
-          <div class="side-section">
-            <h3>诊断线索</h3>
-            <div class="metric-row">
-              <span>已练习题数</span>
-              <strong>{{ stats.total_questions || 0 }}</strong>
-            </div>
-            <div class="metric-row">
-              <span>总体正确率</span>
-              <strong>{{ formatPercent(stats.accuracy || 0) }}</strong>
-            </div>
-            <div class="tag-panel">
-              <span class="dim-label">薄弱环节</span>
-              <div class="tag-wrap">
-                <el-tag
-                  v-for="(wp, i) in weakPointList.slice(0, 6)"
-                  :key="i"
-                  type="danger"
-                  effect="plain"
-                >
-                  {{ wp }}
-                </el-tag>
-                <span v-if="!weakPointList.length" class="empty-note">先聊聊你的难点，系统会慢慢补全。</span>
-              </div>
-            </div>
-            <div class="tag-panel">
-              <span class="dim-label">感兴趣科目</span>
-              <div class="tag-wrap">
-                <el-tag
-                  v-for="(interest, i) in subjectInterestList.slice(0, 6)"
-                  :key="i"
-                  effect="plain"
-                  type="primary"
-                >
-                  {{ interest }}
-                </el-tag>
-                <span v-if="!subjectInterestList.length" class="empty-note">你告诉我正在学什么，我会把它记录进画像。</span>
-              </div>
-            </div>
-          </div>
-        </el-card>
-
-        <el-card>
-          <div class="side-section">
-            <h3>推荐切入点</h3>
-            <button
-              v-for="(prompt, i) in starterPrompts"
-              :key="i"
-              type="button"
-              class="prompt-chip"
-              @click="usePrompt(prompt)"
-            >
-              {{ prompt }}
-            </button>
-          </div>
-        </el-card>
+        <div class="insight-block">
+          <h3>推荐切入点</h3>
+          <button
+            v-for="(prompt, i) in starterPrompts"
+            :key="i"
+            type="button"
+            class="prompt-chip"
+            @click="usePrompt(prompt)"
+          >
+            {{ prompt }}
+          </button>
+        </div>
       </aside>
 
-      <section class="chat-section">
-        <el-card class="chat-card">
-          <div class="chat-topbar">
-            <div>
-              <strong>连续诊断对话</strong>
-              <p>系统会保留最近对话，不会每次都从头开始。</p>
-            </div>
-            <el-button text type="primary" @click="restartProfile" :loading="loading">
-              重新初始化画像
-            </el-button>
+      <section class="section-card chat-card">
+        <div class="chat-topbar">
+          <div>
+            <strong>连续诊断对话</strong>
+            <p>系统会保留最近对话，不会每次都从头开始。</p>
           </div>
-
-          <div class="chat-messages" ref="msgContainer">
-            <div
-              v-for="(msg, i) in messages"
-              :key="i"
-              class="chat-msg"
-              :class="msg.role"
-            >
-              <div class="msg-avatar">
-                <span v-if="msg.role === 'assistant'">AI</span>
-                <span v-else>我</span>
-              </div>
-              <div class="msg-bubble" v-html="renderMarkdown(msg.content)"></div>
-            </div>
-
-            <div v-if="loading" class="chat-msg assistant">
-              <div class="msg-avatar"><span>AI</span></div>
-              <div class="msg-bubble typing">
-                <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-              </div>
-            </div>
-          </div>
-
-          <div class="chat-input-row">
-            <el-input
-              v-model="inputMsg"
-              placeholder="例如：我最近在学 Python，函数和列表题错得比较多。"
-              @keyup.enter="sendMessage"
-              :disabled="loading"
-              size="large"
-              type="textarea"
-              :autosize="{ minRows: 1, maxRows: 4 }"
+          <div class="chat-topbar-side">
+            <span class="completeness-mini">完整度 {{ completenessPercent }}%</span>
+            <el-progress
+              :percentage="completenessPercent"
+              :stroke-width="6"
+              color="#1c1b19"
+              :show-text="false"
             />
-            <el-button type="primary" @click="sendMessage" :loading="loading" size="large">
-              发送
-            </el-button>
+          </div>
+        </div>
+
+        <div class="chat-messages" ref="msgContainer">
+          <div
+            v-for="(msg, i) in messages"
+            :key="i"
+            class="chat-msg"
+            :class="msg.role"
+          >
+            <div class="msg-avatar">
+              <span v-if="msg.role === 'assistant'">AI</span>
+              <span v-else>我</span>
+            </div>
+            <div class="msg-bubble" v-html="renderMarkdown(msg.content)"></div>
           </div>
 
-          <div v-if="suggestedQuestions.length" class="quick-questions">
-            <span class="dim-label">建议继续补充：</span>
-            <el-button
-              v-for="(q, i) in suggestedQuestions"
-              :key="i"
-              size="small"
-              round
-              @click="usePrompt(q)"
-            >
-              {{ q }}
-            </el-button>
+          <div v-if="loading" class="chat-msg assistant">
+            <div class="msg-avatar"><span>AI</span></div>
+            <div class="msg-bubble typing">
+              <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+            </div>
           </div>
-        </el-card>
+        </div>
+
+        <div class="chat-input-row">
+          <el-input
+            v-model="inputMsg"
+            placeholder="例如：我最近在学 Python，函数和列表题错得比较多。"
+            @keyup.enter="sendMessage"
+            :disabled="loading"
+            size="large"
+            type="textarea"
+            :autosize="{ minRows: 1, maxRows: 4 }"
+          />
+          <el-button type="primary" @click="sendMessage" :loading="loading" size="large">
+            发送
+          </el-button>
+        </div>
+
+        <div v-if="suggestedQuestions.length" class="quick-questions">
+          <span class="dim-label">建议继续补充：</span>
+          <el-button
+            v-for="(q, i) in suggestedQuestions"
+            :key="i"
+            size="small"
+            round
+            @click="usePrompt(q)"
+          >
+            {{ q }}
+          </el-button>
+        </div>
       </section>
     </section>
   </div>
@@ -209,6 +199,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
+import MetricStrip from '../components/ui/MetricStrip.vue'
 
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const messages = ref([])
@@ -219,6 +210,16 @@ const completeness = ref(0)
 const suggestedQuestions = ref([])
 const msgContainer = ref(null)
 const stats = ref({ total_questions: 0, accuracy: 0 })
+
+const displayName = computed(() => user.value.username || '学习者')
+const userInitial = computed(() => (displayName.value || '学')[0])
+const completenessPercent = computed(() => Math.round((completeness.value || 0) * 100))
+const completenessPillClass = computed(() => {
+  const p = completenessPercent.value
+  if (p >= 70) return 'success'
+  if (p >= 35) return 'warning'
+  return 'info'
+})
 
 const weakPointList = computed(() => normalizeList(currentProfile.value?.weak_points))
 const subjectInterestList = computed(() => normalizeList(currentProfile.value?.subject_interests))
@@ -283,12 +284,19 @@ const portraitCards = computed(() => [
 
 const resolvedDimensionCount = computed(() => portraitCards.value.filter(item => item.filled).length)
 const dialogueTurns = computed(() => messages.value.filter(item => item.role === 'user').length)
-const lastUpdatedText = computed(() => formatDateTime(currentProfile.value?.updated_at || currentProfile.value?.created_at))
+
+const summaryMetrics = computed(() => [
+  { label: '完整度', value: completenessPercent.value, unit: '%' },
+  { label: '已识别', value: `${resolvedDimensionCount.value}/6`, unit: '' },
+  { label: '对话', value: dialogueTurns.value, unit: '轮' },
+  { label: '练习', value: stats.value.total_questions || 0, unit: '题' },
+])
+
 const diagnosisSummary = computed(() => {
   const parts = []
   if (subjectInterestList.value.length) parts.push(`当前更关注 ${subjectInterestList.value.join('、')}`)
   if (weakPointList.value.length) parts.push(`主要薄弱点集中在 ${weakPointList.value.join('、')}`)
-  if (profileSummary.value.learningPace !== '待了解') parts.push(`适合采用「${profileSummary.value.learningPace}」节奏推进`)
+  if (profileSummary.value.learningPace !== '待了解') parts.push(`节奏：${profileSummary.value.learningPace}`)
   if (profileSummary.value.goalOrientation !== '待了解') parts.push(`当前目标偏向「${profileSummary.value.goalOrientation}」`)
   return parts.length
     ? `${parts.join('；')}。`
@@ -331,7 +339,7 @@ async function loadProfileAndHistory() {
       completeness.value = res.profile.profile_completeness || 0
       messages.value = res.profile.chat_history?.length
         ? res.profile.chat_history.map(normalizeAssistantMessage)
-        : [{ role: 'assistant', content: '欢迎回来，我们继续完善你的学习画像。你最近学得最吃力的是哪一块？' }]
+        : [{ role: 'assistant', content: '继续补充画像：最近哪里最吃力？' }]
       suggestedQuestions.value = inferSuggestedQuestions()
     } else {
       const initRes = await api.initProfile(user.value.id)
@@ -342,7 +350,7 @@ async function loadProfileAndHistory() {
       await loadProfileOnly()
     }
   } catch {
-    messages.value = [{ role: 'assistant', content: '你好！我是你的 AI 学情诊断助手。告诉我你正在学什么、哪里最吃力，我会帮你整理学习画像。' }]
+    messages.value = [{ role: 'assistant', content: '正在学什么？哪里最吃力？' }]
     suggestedQuestions.value = inferSuggestedQuestions()
   } finally {
     loading.value = false
@@ -476,95 +484,103 @@ function normalizeList(value) {
   return []
 }
 
-function formatDateTime(value) {
-  if (!value) return '刚刚'
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '刚刚'
-  return date.toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
 </script>
 
 <style scoped>
-.profile-info {
+.profile-hero {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 240px;
   gap: 16px;
-  align-items: center;
+}
+
+.hero-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: start;
 }
 
 .avatar-ring {
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  background: linear-gradient(135deg, #2563eb, #14b8a6);
+  background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
   display: grid;
   place-items: center;
   color: #fff;
   font-size: 22px;
   font-weight: 800;
+  flex-shrink: 0;
+}
+
+.hero-copy {
+  min-width: 0;
+}
+
+.hero-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
 }
 
 .hero-copy h2 {
   margin: 0;
-  font-size: 22px;
+  font-size: 1.35rem;
+  letter-spacing: -0.02em;
+  color: var(--ink-strong);
 }
 
-.hero-copy p {
-  margin: 6px 0 0;
+.hero-summary {
+  margin: 8px 0 0;
   color: var(--color-muted);
   line-height: 1.7;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
-.hero-side {
-  display: grid;
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+  justify-content: flex-end;
+  align-items: center;
 }
 
-.hero-progress {
+.portrait-section .block-head {
   display: flex;
   justify-content: space-between;
-  font-size: 13px;
+  align-items: flex-start;
+  margin-bottom: 14px;
+}
+
+.portrait-section h3,
+.insight-block h3 {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--ink-strong);
+}
+
+.sub {
+  margin: 4px 0 0;
   color: var(--color-muted);
-}
-
-.hero-progress strong {
-  color: var(--color-text);
-}
-
-.profile-layout {
-  display: grid;
-  grid-template-columns: 360px minmax(0, 1fr);
-  gap: 18px;
-}
-
-.profile-side {
-  display: grid;
-  gap: 14px;
-  align-content: start;
-}
-
-.side-section h3 {
-  margin: 0 0 14px;
+  font-size: 13px;
 }
 
 .dim-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 10px;
 }
 
 .dim-item {
   position: relative;
-  min-height: 112px;
+  min-height: 118px;
   padding: 12px 12px 14px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.9), rgba(246, 249, 255, 0.8));
+  background: var(--surface-base);
   border: 1px solid rgba(214, 221, 234, 0.66);
-  border-radius: 18px;
+  border-radius: 16px;
   overflow: hidden;
 }
 
@@ -576,8 +592,8 @@ function formatDateTime(value) {
   content: "";
   position: absolute;
   inset: auto -16px -20px auto;
-  width: 64px;
-  height: 64px;
+  width: 56px;
+  height: 56px;
   border-radius: 50%;
   opacity: 0.5;
   pointer-events: none;
@@ -585,13 +601,13 @@ function formatDateTime(value) {
 
 .dim-icon {
   display: grid;
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   place-items: center;
-  margin-bottom: 10px;
-  border-radius: 12px;
-  background: rgba(255, 255, 255, 0.88);
-  border: 1px solid rgba(255, 255, 255, 0.88);
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: var(--surface-base);
+  border: 1px solid var(--line-soft);
 }
 
 .tone-blue .dim-icon { color: #3f72df; }
@@ -616,44 +632,67 @@ function formatDateTime(value) {
 
 .dim-label {
   display: block;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
   color: var(--color-muted);
   font-size: 12px;
 }
 
 .dim-item strong {
-  display: block;
-  line-height: 1.6;
+  line-height: 1.5;
+  font-size: 13px;
+  color: var(--ink-strong);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .dim-item small {
   display: block;
   margin-top: 6px;
   color: var(--color-muted);
-  line-height: 1.6;
+  line-height: 1.5;
+  font-size: 11px;
+}
+
+.profile-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 300px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.insight-panel {
+  display: grid;
+  gap: 18px;
+  align-content: start;
+}
+
+.insight-block h3 {
+  margin-bottom: 10px;
+}
+
+.insight-copy {
+  margin: 0;
+  color: var(--ink-default);
+  line-height: 1.75;
+  font-size: 13px;
 }
 
 .metric-row {
   display: flex;
   justify-content: space-between;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   color: var(--color-muted);
+  font-size: 13px;
 }
 
 .metric-row strong {
   color: var(--color-text);
 }
 
-.summary-panel,
-.next-panel,
 .tag-panel {
-  margin-top: 14px;
-}
-
-.summary-panel p {
-  margin: 0;
-  color: #475569;
-  line-height: 1.8;
+  margin-top: 12px;
 }
 
 .tag-wrap {
@@ -671,25 +710,35 @@ function formatDateTime(value) {
 .prompt-chip {
   width: 100%;
   margin-top: 8px;
-  padding: 12px;
+  padding: 11px 12px;
   text-align: left;
-  background: #f9fafb;
+  background: var(--surface-muted);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
   cursor: pointer;
+  color: var(--ink-default);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
   transition: border-color 0.2s ease, background 0.2s ease;
 }
 
+.prompt-chip:first-of-type {
+  margin-top: 0;
+}
+
 .prompt-chip:hover {
-  border-color: #93c5fd;
-  background: #eff6ff;
+  border-color: var(--line-strong);
+  background: var(--brand-tint);
 }
 
 .chat-card {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 280px);
-  min-height: 560px;
+  height: min(70vh, calc(100vh - 320px));
+  min-height: 480px;
+  padding: 0 !important;
+  overflow: hidden;
 }
 
 .chat-topbar {
@@ -697,24 +746,38 @@ function formatDateTime(value) {
   justify-content: space-between;
   gap: 16px;
   align-items: center;
-  padding: 0 16px 12px;
+  padding: 16px 18px 12px;
   border-bottom: 1px solid var(--color-border);
 }
 
 .chat-topbar strong {
   display: block;
+  color: var(--ink-strong);
 }
 
 .chat-topbar p {
-  margin: 6px 0 0;
+  margin: 4px 0 0;
   color: var(--color-muted);
   font-size: 13px;
+}
+
+.chat-topbar-side {
+  width: 140px;
+  display: grid;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.completeness-mini {
+  font-size: 12px;
+  color: var(--color-muted);
+  text-align: right;
 }
 
 .chat-messages {
   flex: 1;
   overflow-y: auto;
-  padding: 16px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -735,7 +798,7 @@ function formatDateTime(value) {
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: #f0f0f0;
+  background: var(--surface-tint);
   display: grid;
   place-items: center;
   font-size: 12px;
@@ -745,7 +808,7 @@ function formatDateTime(value) {
 }
 
 .chat-msg.assistant .msg-avatar {
-  background: #2563eb;
+  background: var(--brand-600);
   color: #fff;
 }
 
@@ -754,7 +817,7 @@ function formatDateTime(value) {
   border-radius: 12px;
   line-height: 1.8;
   font-size: 14px;
-  background: #f3f4f6;
+  background: var(--surface-muted);
   word-break: break-word;
 }
 
@@ -762,8 +825,12 @@ function formatDateTime(value) {
   margin: 0;
 }
 
+.msg-bubble :deep(p + p) {
+  margin-top: 0.6em;
+}
+
 .chat-msg.user .msg-bubble {
-  background: #2563eb;
+  background: var(--brand-600);
   color: #fff;
 }
 
@@ -819,31 +886,68 @@ function formatDateTime(value) {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 16px;
+  padding: 10px 16px 14px;
   border-top: 1px solid var(--color-border);
   flex-wrap: wrap;
 }
 
+@media (max-width: 1200px) {
+  .dim-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 1100px) {
-  .profile-layout,
-  .profile-info {
+  .hero-main {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .hero-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+
+  .profile-layout {
     grid-template-columns: 1fr;
   }
 
-  .hero-side {
-    width: 100%;
+  .chat-card {
+    order: -1;
+    height: min(62vh, calc(100vh - 280px));
+    min-height: 420px;
   }
 }
 
 @media (max-width: 760px) {
   .dim-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .hero-actions {
+    width: 100%;
+  }
+
+  .hero-actions .btn-secondary,
+  .hero-actions .btn-text {
+    flex: 1 1 auto;
   }
 
   .chat-topbar,
   .chat-input-row {
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .chat-topbar-side {
+    width: 100%;
+  }
+
+  .completeness-mini {
+    text-align: left;
+  }
+
+  .chat-msg {
+    max-width: 94%;
   }
 }
 </style>

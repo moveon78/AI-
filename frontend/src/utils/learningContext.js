@@ -9,6 +9,7 @@ export function buildResourceRoute({
   topic = '',
   stageName = '',
   pathId = '',
+  stageIndex = '',
   pathTitle = '',
   type = 'lecture_doc',
   autoGenerate = false
@@ -21,9 +22,70 @@ export function buildResourceRoute({
       topic,
       stage_name: stageName,
       path_id: String(pathId || ''),
+      stage_index: String(stageIndex || ''),
       path_title: pathTitle,
       type,
       auto_generate: autoGenerate ? '1' : '0'
+    }
+  }
+}
+
+export function buildPracticeRoute({
+  source = '',
+  subject = '',
+  topic = '',
+  stageName = '',
+  tab = 'bank',
+  mode = ''
+} = {}) {
+  const query = {
+    tab,
+    source,
+    subject,
+    topic,
+    stage_name: stageName
+  }
+  if (mode) query.mode = mode
+  return {
+    path: '/practice-center',
+    query
+  }
+}
+
+export function buildTutorRoute({
+  source = '',
+  subject = '',
+  topic = '',
+  stageName = '',
+  pathTitle = '',
+  prompt = ''
+} = {}) {
+  return {
+    path: '/tutor',
+    query: {
+      source,
+      subject,
+      topic,
+      stage_name: stageName,
+      path_title: pathTitle,
+      prompt
+    }
+  }
+}
+
+export function buildLearnRoute({
+  pathId = '',
+  subject = '',
+  stageIndex = '',
+  source = ''
+} = {}) {
+  return {
+    path: '/learn',
+    query: {
+      path_id: String(pathId || ''),
+      subject,
+      stage_index: String(stageIndex || ''),
+      source
     }
   }
 }
@@ -49,16 +111,16 @@ export function getResourceSourceMeta(query = {}) {
       summary: `你刚从资料搜索进入这里，系统会围绕 ${subject} 继续整理能直接拿来学习的内容${topicCopy}。`
     }
   }
-  if (source === 'learning-plan') {
+  if (source === 'learning-plan' || source === 'learn' || source === 'home') {
     return {
-      label: '来自学习规划',
-      summary: `你是从学习规划进入这里的，这里会优先收拢 ${subject} 当前阶段最该看的资源${stageCopy}${topicCopy}。`
+      label: '来自学习主线',
+      summary: `你是从学习主线进入这里的，这里会优先收拢 ${subject} 当前阶段最该看的资源${stageCopy}${topicCopy}。`
     }
   }
   if (source === 'material') {
     return {
       label: '来自课程资料',
-      summary: `你是从课程资料工具页进入这里的，可以继续围绕 ${subject} 生成讲解、代码或练习材料${topicCopy}。`
+      summary: `你是从资料上传页进入这里的，可以继续围绕 ${subject} 生成讲解、代码或练习材料${topicCopy}。`
     }
   }
   if (source === 'recommendation') {
@@ -67,8 +129,42 @@ export function getResourceSourceMeta(query = {}) {
       summary: `这里已经按推荐结果带入 ${subject} 的当前重点，你可以直接开始查看或生成资源${topicCopy}。`
     }
   }
+  if (source === 'practice') {
+    return {
+      label: '来自练习',
+      summary: `你刚做完相关题目，这里可以继续看讲解巩固${topicCopy}。`
+    }
+  }
   return {
     label: '',
     summary: ''
   }
+}
+
+/** Shared helper: plan a path using profile + stats. */
+export async function planLearningPathForUser(api, userId, subject, { onProgress } = {}) {
+  let profileData = null
+  let statsData = {}
+  onProgress?.({ phase: 'profile', progress: 15 })
+  try {
+    const profileRes = await api.getProfile(userId)
+    if (profileRes.exists) profileData = profileRes.profile
+  } catch (error) {
+    console.error(error)
+  }
+  onProgress?.({ phase: 'stats', progress: 30 })
+  try {
+    statsData = await api.getPracticeStatistics(userId)
+  } catch (error) {
+    console.error(error)
+  }
+  onProgress?.({ phase: 'planning', progress: 60 })
+  const path = await api.planPath({
+    user_id: userId,
+    subject,
+    profile: profileData,
+    progress_data: statsData
+  })
+  onProgress?.({ phase: 'planning', progress: 75 })
+  return path
 }

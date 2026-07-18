@@ -1,5 +1,7 @@
 import re
 from .base import ai_client
+from .contracts import SAFETY_SCHEMA
+from .model_policy import x2_client_or_none
 
 class SafetyAgent:
     """安全Agent — 防幻觉检测 + 内容安全过滤"""
@@ -16,7 +18,7 @@ class SafetyAgent:
 只需返回JSON：{"is_safe": true/false, "issues": ["问题列表"], "confidence": 0.0-1.0}
 如果内容是教学性质的且基本正确，应判定为safe。"""
 
-    async def check_content_safety(self, content: str) -> dict:
+    async def check_content_safety(self, content: str, *, deep_check: bool = False) -> dict:
         """检查内容安全性"""
         issues = []
         for pattern in self.SENSITIVE_PATTERNS:
@@ -26,31 +28,59 @@ class SafetyAgent:
 
         if issues:
             return {"is_safe": False, "issues": issues, "confidence": 0.95, "action": "blocked"}
-        return await self._check_hallucination(content)
+        if deep_check:
+            return await self._check_hallucination(content)
+        return {"is_safe": True, "issues": [], "confidence": 0.9, "action": "passed"}
 
     async def _check_hallucination(self, content: str) -> dict:
         """调用LLM做幻觉检测"""
         try:
             truncated = content[:2000] if len(content) > 2000 else content
-            result = await ai_client.chat(
-                system_prompt=self.HALLUCINATION_CHECK_PROMPT,
-                user_message=f"请核查以下内容的真实性：\n{truncated}",
-                temperature=0.1
+            reviewer = x2_client_or_none() or ai_client
+            result = await reviewer.structured(
+                messages=[
+                    {"role": "system", "content": self.HALLUCINATION_CHECK_PROMPT},
+                    {"role": "user", "content": f"请核查以下内容的真实性：\n{truncated}"},
+                ],
+                tool_name="submit_content_review",
+                schema=SAFETY_SCHEMA,
+                temperature=0,
+                max_tokens=500,
             )
-            import json as j
-            match = re.search(r'\{[\s\S]*\}', result)
-            if match:
-                check_result = j.loads(match.group())
-                if not check_result.get("is_safe", True):
-                    return {
-                        "is_safe": False,
-                        "issues": check_result.get("issues", ["可能存在不准确信息"]),
-                        "confidence": check_result.get("confidence", 0.5),
-                        "action": "warning"
-                    }
+            check_result = result.data
+            if not check_result.get("is_safe", True):
+                return {
+                    "is_safe": False,
+                    "issues": check_result.get("issues", ["可能存在不准确信息"]),
+                    "confidence": check_result.get("confidence", 0.5),
+                    "action": "warning"
+                }
+            if getattr(reviewer, "model_id", None) == "spark-x":
+                return {
+                    "is_safe": True,
+                    "issues": [],
+                    "confidence": check_result.get("confidence", 0.8),
+                    "action": "passed_x2",
+                }
+            return {
+                "is_safe": False,
+                "issues": ["Lite 未发现明显错误，但该模型的事实核查结果不足以自动放行"],
+                "confidence": check_result.get("confidence", 0.5),
+                "action": "review_required",
+            }
         except Exception:
-            pass
-        return {"is_safe": True, "issues": [], "confidence": 0.9, "action": "passed"}
+            return {
+                "is_safe": False,
+                "issues": ["事实核查服务暂不可用，内容尚未完成核验"],
+                "confidence": 0,
+                "action": "review_required",
+            }
+        return {
+            "is_safe": False,
+            "issues": ["内容尚未完成可靠事实核验"],
+            "confidence": 0,
+            "action": "review_required",
+        }
 
     def sanitize_output(self, content: str) -> str:
         """基础文本清洗"""

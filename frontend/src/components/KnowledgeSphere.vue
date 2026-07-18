@@ -447,11 +447,11 @@ function animate() {
   position: relative;
   min-height: 620px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.78);
-  border-radius: 30px;
+  border: 1px solid var(--surface-base);
+  border-radius: var(--radius-lg);
   background:
     radial-gradient(circle at top left, rgba(138, 174, 255, 0.26), transparent 26%),
-    radial-gradient(circle at top right, rgba(255, 255, 255, 0.92), transparent 24%),
+    radial-gradient(circle at top right, var(--surface-base), transparent 24%),
     radial-gradient(circle at bottom right, rgba(191, 212, 255, 0.28), transparent 26%),
     linear-gradient(180deg, #f4f8ff 0%, #ebf1f9 100%);
   box-shadow: 0 24px 54px rgba(15, 23, 42, 0.08);
@@ -512,11 +512,11 @@ function animate() {
   align-items: center;
   gap: 6px;
   padding: 8px 10px;
-  background: rgba(255, 255, 255, 0.68);
-  border: 1px solid rgba(255, 255, 255, 0.82);
+  background: var(--surface-base);
+  border: 1px solid var(--surface-base);
   border-radius: 999px;
   box-shadow: 0 12px 24px rgba(15, 23, 42, 0.05);
-  backdrop-filter: blur(10px);
+  backdrop-filter: none;
 }
 
 .status-legend span {
@@ -534,11 +534,11 @@ function animate() {
   padding: 8px 10px;
   color: rgba(35, 54, 79, 0.72);
   font-size: 12px;
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.82);
+  background: var(--surface-base);
+  border: 1px solid var(--surface-base);
   border-radius: 999px;
   box-shadow: 0 12px 24px rgba(15, 23, 42, 0.05);
-  backdrop-filter: blur(10px);
+  backdrop-filter: none;
 }
 
 @media (max-width: 760px) {

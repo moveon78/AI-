@@ -232,7 +232,7 @@ function simplifyAgentName(name = '') {
 
 .workflow-stats div {
   padding: 12px;
-  background: rgba(255, 255, 255, 0.72);
+  background: var(--surface-base);
   border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 14px;
 }
@@ -288,7 +288,7 @@ function simplifyAgentName(name = '') {
   height: 32px;
   place-items: center;
   border-radius: 50%;
-  background: #2563eb;
+  background: var(--brand-600);
   color: #fff;
   font-weight: 800;
 }
@@ -324,8 +324,8 @@ function simplifyAgentName(name = '') {
   height: 42px;
   place-items: center;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.8);
-  color: #2563eb;
+  background: var(--surface-base);
+  color: var(--brand-600);
   border: 1px solid rgba(191, 219, 254, 0.9);
   font-size: 18px;
 }
@@ -357,7 +357,7 @@ function simplifyAgentName(name = '') {
 
 .stage-evidence div {
   padding: 12px;
-  background: rgba(255, 255, 255, 0.78);
+  background: var(--surface-base);
   border: 1px solid rgba(148, 163, 184, 0.18);
   border-radius: 14px;
 }
