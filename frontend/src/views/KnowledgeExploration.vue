@@ -62,7 +62,7 @@
             </el-collapse-item>
           </el-collapse>
 
-          <div ref="messageBox" class="messages">
+          <div ref="messageBox" class="messages" @scroll="handleMessageScroll">
             <div v-for="message in messages" :key="message.id || message.sequence" class="message-row" :class="message.role">
               <div class="avatar">{{ message.role === 'assistant' ? 'AI' : '我' }}</div>
               <div class="message-body">
@@ -76,6 +76,7 @@
               </div>
             </div>
           </div>
+          <el-button v-if="!followLatest" text type="primary" size="small" @click="scrollToLatest">回到最新</el-button>
 
           <div class="history-scroll-controls" aria-label="聊天记录滚动">
             <span>聊天记录</span>
@@ -114,6 +115,7 @@ const selectedCardId = ref(null)
 const collapsedIds = ref([])
 const loading = ref(false)
 const streaming = ref(false)
+const followLatest = ref(true)
 const summaryLoading = ref(false)
 const showTreeOnly = ref(false)
 const questionInput = ref('')
@@ -196,7 +198,12 @@ function scrollMessages(position = 'bottom') {
     })
   })
 }
-function scrollToBottom() { scrollMessages('bottom') }
+function scrollToBottom() { if (followLatest.value) scrollMessages('bottom') }
+function handleMessageScroll() {
+  const box = messageBox.value
+  if (box) followLatest.value = box.scrollHeight - box.scrollTop - box.clientHeight <= 72
+}
+function scrollToLatest() { followLatest.value = true; scrollMessages('bottom') }
 
 async function sendQuestion(retryText = null) {
   const prompt = (typeof retryText === 'string' ? retryText : questionInput.value).trim()

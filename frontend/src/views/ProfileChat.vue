@@ -149,7 +149,7 @@
             </el-button>
           </div>
 
-          <div class="chat-messages" ref="msgContainer">
+          <div class="chat-messages" ref="msgContainer" @scroll="handleMessageScroll">
             <div
               v-for="(msg, i) in messages"
               :key="i"
@@ -170,6 +170,7 @@
               </div>
             </div>
           </div>
+          <el-button v-if="!followLatest" text type="primary" size="small" @click="scrollToLatest">回到最新</el-button>
 
           <div class="chat-input-row">
             <el-input
@@ -218,6 +219,7 @@ const currentProfile = ref(null)
 const completeness = ref(0)
 const suggestedQuestions = ref([])
 const msgContainer = ref(null)
+const followLatest = ref(true)
 const stats = ref({ total_questions: 0, accuracy: 0 })
 
 const weakPointList = computed(() => normalizeList(currentProfile.value?.weak_points))
@@ -423,11 +425,16 @@ function usePrompt(prompt) {
 
 function scrollToBottom() {
   nextTick(() => {
-    if (msgContainer.value) {
+    if (msgContainer.value && followLatest.value) {
       msgContainer.value.scrollTop = msgContainer.value.scrollHeight
     }
   })
 }
+function handleMessageScroll() {
+  const box = msgContainer.value
+  if (box) followLatest.value = box.scrollHeight - box.scrollTop - box.clientHeight <= 72
+}
+function scrollToLatest() { followLatest.value = true; nextTick(() => { if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight }) }
 
 function renderMarkdown(text) {
   if (!text) return ''

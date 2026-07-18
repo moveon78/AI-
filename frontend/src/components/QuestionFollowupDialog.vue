@@ -21,7 +21,7 @@
         </el-checkbox-group>
       </div>
 
-      <div class="messages" ref="messageContainer">
+      <div class="messages" ref="messageContainer" @scroll="handleMessageScroll">
         <div v-for="(msg, index) in messages" :key="index" class="message-row" :class="msg.role">
           <div class="avatar">{{ msg.role === 'assistant' ? 'AI' : '我' }}</div>
           <div class="bubble" @mouseup="captureSelectedText(msg.content, index)">
@@ -39,6 +39,7 @@
           </div>
         </div>
       </div>
+      <el-button v-if="!followLatest" text type="primary" size="small" @click="scrollToLatest">回到最新</el-button>
       <button
         v-if="selectionBranch"
         class="selection-branch-button"
@@ -107,6 +108,7 @@ const selectedSegments = ref([])
 const streaming = ref(false)
 const initialized = ref(false)
 const messageContainer = ref(null)
+const followLatest = ref(true)
 const selectedAssistantText = ref('')
 const selectionBranch = ref(null)
 
@@ -308,11 +310,16 @@ function renderMarkdown(content) {
 
 function scrollToBottom() {
   nextTick(() => {
-    if (messageContainer.value) {
+    if (messageContainer.value && followLatest.value) {
       messageContainer.value.scrollTop = messageContainer.value.scrollHeight
     }
   })
 }
+function handleMessageScroll() {
+  const box = messageContainer.value
+  if (box) followLatest.value = box.scrollHeight - box.scrollTop - box.clientHeight <= 72
+}
+function scrollToLatest() { followLatest.value = true; nextTick(() => { if (messageContainer.value) messageContainer.value.scrollTop = messageContainer.value.scrollHeight }) }
 </script>
 
 <style scoped>

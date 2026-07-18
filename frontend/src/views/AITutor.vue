@@ -37,7 +37,7 @@
           <span v-if="linkedHint" class="linked-hint">{{ linkedHint }}</span>
         </div>
 
-        <div ref="msgContainer" class="chat-scroll-area">
+        <div ref="msgContainer" class="chat-scroll-area" @scroll="handleChatScroll">
           <div v-if="!hasUserMessages" class="chat-empty">
             <p>从一个问题开始，我会结合当前学习上下文一步步陪你梳理。</p>
             <div class="suggestion-list">
@@ -139,6 +139,7 @@
           </div>
           <button type="button" class="context-close" :disabled="streaming" @click="toggleContext">收起</button>
         </div>
+        <button v-if="!followLatest" type="button" class="latest-message-button" @click="scrollToLatest">回到最新</button>
         <el-input
           v-model="contextNote"
           type="textarea"
@@ -243,6 +244,7 @@ const activeConversationKey = ref(localStorage.getItem('activeTutorConversationK
 const conversationList = ref([])
 const subjects = ref([])
 const retryPrompt = ref('')
+const followLatest = ref(true)
 const learningSnapshot = ref({ analytics: null, diagnosis: null, reviews: [], path: null, ready: false })
 const snapshotSubjectReady = ref(false)
 const learningSnapshotRequestId = ref(0)
@@ -800,8 +802,19 @@ function openKnowledgeGraph() {
 
 function scrollToBottom() {
   nextTick(() => {
-    if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight
+    if (msgContainer.value && followLatest.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight
   })
+}
+
+function handleChatScroll() {
+  const box = msgContainer.value
+  if (!box) return
+  followLatest.value = box.scrollHeight - box.scrollTop - box.clientHeight <= 72
+}
+
+function scrollToLatest() {
+  followLatest.value = true
+  nextTick(() => { if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight })
 }
 
 function renderContent(text) {
@@ -1252,6 +1265,8 @@ function renderContent(text) {
 .dot:nth-child(3) {
   animation-delay: 0.24s;
 }
+
+.latest-message-button { align-self:center; margin:6px 0 0; padding:6px 11px; border:1px solid #c8d9f5; border-radius:999px; color:var(--brand-700); background:#fff; font-size:.76rem; cursor:pointer; }
 
 .history-caption { margin: 0 0 12px; color: var(--ink-faint); font-size: .78rem; font-weight: 700; letter-spacing: .08em; }
 .history-list { display: grid; gap: 8px; max-height: calc(100vh - 150px); overflow-y: auto; padding-right: 4px; }
