@@ -306,6 +306,7 @@ export default {
   },
   ensureConversation: (userId, data) => api.post(`/conversations/${userId}/ensure`, data),
   getConversation: (userId, params) => api.get(`/conversations/${userId}`, { params }),
+  getConversationList: (userId, params) => api.get(`/conversations/${userId}/list`, { params }),
   clearConversationHistory: (userId, params) => api.delete(`/conversations/${userId}`, withSilentError({ params })),
 
   generateResource: (data) => api.post('/resources/generate', data),

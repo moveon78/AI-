@@ -10,9 +10,17 @@
           <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
         </el-select>
         <button type="button" @click="newConversation">新建对话</button>
+        <button type="button" @click="historyOpen = true">历史</button>
         <button type="button" @click="toggleContext">上下文</button>
       </div>
     </section>
+
+    <el-drawer v-model="historyOpen" direction="ltr" title="历史对话" size="min(88vw, 340px)">
+      <el-empty v-if="!conversationList.length" description="暂无历史对话" />
+      <button v-for="item in conversationList" :key="item.id" type="button" class="history-item" @click="openConversation(item.conversation_key)">
+        <strong>{{ item.title }}</strong><span>{{ item.subject || '未设置科目' }} · {{ item.preview || '空对话' }}</span>
+      </button>
+    </el-drawer>
 
     <section class="tutor-workspace">
       <section class="section-card tutor-chat-card">
@@ -208,6 +216,9 @@ const msgContainer = ref(null)
 const selectedSubject = ref('')
 const contextNote = ref('')
 const contextOpen = ref(localStorage.getItem('tutorContextOpen') !== 'false')
+const historyOpen = ref(false)
+const activeConversationKey = ref(localStorage.getItem('activeTutorConversationKey') || '')
+const conversationList = ref([])
 const subjects = ref([])
 const retryPrompt = ref('')
 
@@ -255,7 +266,7 @@ onMounted(async () => {
   if (typeof route.query.subject === 'string' && route.query.subject) selectedSubject.value = route.query.subject
   if (typeof route.query.context === 'string' && route.query.context) contextNote.value = route.query.context
   if (typeof route.query.prompt === 'string' && route.query.prompt) inputMsg.value = route.query.prompt
-  await Promise.all([loadSubjects(), loadConversation()])
+  await Promise.all([loadSubjects(), loadConversation(), loadConversationList()])
 })
 
 async function loadSubjects() {
@@ -268,7 +279,7 @@ async function loadSubjects() {
 
 async function loadConversation() {
   try {
-    const res = await api.getConversation(user.value.id, { scenario: 'tutor' })
+    const res = await api.getConversation(user.value.id, { scenario: 'tutor', conversation_key: activeConversationKey.value || undefined })
     if (res.exists && res.conversation?.messages?.length) {
       messages.value = res.conversation.messages
       if (res.conversation.subject && !selectedSubject.value) selectedSubject.value = res.conversation.subject
@@ -286,6 +297,7 @@ async function loadConversation() {
   try {
     await api.ensureConversation(user.value.id, {
       scenario: 'tutor',
+      conversation_key: activeConversationKey.value || null,
       title: 'AI 智能辅导',
       subject: selectedSubject.value || null,
       context_summary: contextNote.value || '',
@@ -399,7 +411,26 @@ function toggleContext() {
 }
 
 function newConversation() {
-  clearConversation()
+  activeConversationKey.value = `tutor_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+  localStorage.setItem('activeTutorConversationKey', activeConversationKey.value)
+  messages.value = [{ role: 'assistant', content: '你好，我是你的 AI 学习导师。你可以直接问概念、贴题目或告诉我卡住的步骤。' }]
+  inputMsg.value = ''
+  retryPrompt.value = ''
+  persistConversation()
+  loadConversationList()
+}
+
+async function loadConversationList() {
+  if (!user.value.id) return
+  try { conversationList.value = (await api.getConversationList(user.value.id, { scenario: 'tutor' })).conversations || [] } catch {}
+}
+
+async function openConversation(conversationKey) {
+  activeConversationKey.value = conversationKey || ''
+  if (activeConversationKey.value) localStorage.setItem('activeTutorConversationKey', activeConversationKey.value)
+  else localStorage.removeItem('activeTutorConversationKey')
+  historyOpen.value = false
+  await loadConversation()
 }
 
 async function copyMessage(message) {
@@ -474,14 +505,17 @@ function clearConversation() {
   }]
   messages.value = initialMessages
   retryPrompt.value = ''
-  api.clearConversationHistory(user.value.id, { scenario: 'tutor' }).catch(() => {})
+  api.clearConversationHistory(user.value.id, { scenario: 'tutor', conversation_key: activeConversationKey.value || undefined }).catch(() => {})
   api.ensureConversation(user.value.id, {
     scenario: 'tutor',
+    conversation_key: activeConversationKey.value || null,
+    conversation_key: activeConversationKey.value || null,
     title: 'AI 智能辅导',
     subject: selectedSubject.value || null,
     context_summary: contextNote.value || '',
     initial_messages: initialMessages
   }).catch(() => {})
+  loadConversationList()
 }
 
 function openLearningPlan() {

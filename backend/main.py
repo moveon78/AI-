@@ -2567,6 +2567,22 @@ def get_conversations(user_id: int, scenario: str, conversation_key: Optional[st
     }
 
 
+@app.get("/api/conversations/{user_id}/list")
+def list_conversations(user_id: int, scenario: str = "tutor", db: Session = Depends(get_db)):
+    conversations = db.query(ChatConversation).filter(
+        ChatConversation.user_id == user_id,
+        ChatConversation.scenario == scenario
+    ).order_by(ChatConversation.updated_at.desc()).limit(30).all()
+    return {"conversations": [{
+        "id": item.id,
+        "conversation_key": item.conversation_key,
+        "title": item.title or "AI 辅导",
+        "subject": item.subject,
+        "preview": next((str(message.get("content") or "")[:60] for message in reversed(item.messages or []) if message.get("content")), ""),
+        "updated_at": str(item.updated_at)
+    } for item in conversations]}
+
+
 @app.delete("/api/conversations/{user_id}")
 def clear_conversation(user_id: int, scenario: str, conversation_key: Optional[str] = None,
                        db: Session = Depends(get_db)):
