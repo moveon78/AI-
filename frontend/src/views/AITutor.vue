@@ -27,7 +27,7 @@
       </div>
     </el-drawer>
 
-    <section class="tutor-workspace">
+    <section class="tutor-workspace" :class="{ 'without-collaboration': !contextOpen || !hasCollaborationContent }">
       <section class="section-card tutor-chat-card">
         <div class="chat-head">
           <div>
@@ -1345,6 +1345,12 @@ function renderContent(text) {
   grid-template-columns: minmax(0, 3.15fr) minmax(248px, 1fr);
   gap: 14px;
   align-items: start;
+}
+
+@media (min-width: 901px) {
+  .tutor-workspace.without-collaboration {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .tutor-chat-card {

@@ -68,6 +68,24 @@ test('AI 辅导学习协同遵守动态快照、动态建议和内容门控契�
   )
 })
 
+test('AI 辅导在协同面板隐藏时将桌面工作区扩展为单列', () => {
+  assert.match(
+    source,
+    /<section\b(?=[^>]*class="tutor-workspace")(?=[^>]*:class="\{\s*'without-collaboration'\s*:\s*!contextOpen\s*\|\|\s*!hasCollaborationContent\s*\}")[^>]*>/,
+    '工作区应在协同面板关闭或没有内容时标记为无协同状态'
+  )
+  assert.match(
+    source,
+    /@media\s*\(min-width:\s*901px\)\s*\{\s*\.tutor-workspace\.without-collaboration\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\);\s*\}/,
+    '无协同状态应仅在桌面端将工作区改为单列'
+  )
+  assert.match(
+    source,
+    /@media\s*\(max-width:\s*900px\)\s*\{\s*\.tutor-workspace\s*\{\s*grid-template-columns:\s*1fr;/,
+    '900px 及以下应继续使用原有单列规则'
+  )
+})
+
 test('AI 辅导的协同入口遵守跨模块跳转契约', () => {
   assertNavigationMethod('openPracticeCenter', '/practice-center')
   assertNavigationMethod('openReviewCenter', '/practice-center')
