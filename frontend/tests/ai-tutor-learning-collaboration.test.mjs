@@ -87,7 +87,7 @@ test('AI 辅导学习协同遵守动态快照、动态建议和内容门控契�
   )
   assert.match(
     source,
-    /<aside\b(?=[^>]*class="[^"]*\btutor-context-panel\b[^"]*")(?=[^>]*v-if="collaborationPanelVisible")[^>]*>[\s\S]*?v-model="contextNote"/,
+    /<aside\b(?=[^>]*class="[^"]*\btutor-context-panel\b[^"]*")(?=[^>]*v-if="collaborationPanelVisible[^\"]*")[^>]*>[\s\S]*?v-model="contextNote"/,
     '显式打开的桌面协同面板应提供上下文编辑入口'
   )
   const contextToggle = methodBody('toggleContext')
@@ -112,6 +112,35 @@ test('AI 辅导在协同面板隐藏时将桌面工作区扩展为单列', () =>
   )
 })
 
+test('AI 辅导仅在移动端挂载协同抽屉，并在卸载时清理媒体监听', () => {
+  assert.match(source, /import\s*\{[^}]*\bonBeforeUnmount\b[^}]*\}\s*from\s*'vue'/, '应注册卸载钩子')
+  assert.match(source, /const isMobile\s*=\s*ref\(false\)/, '应维护响应式移动端状态')
+  assert.match(source, /function updateMobileState\(\)\s*\{[\s\S]*?window\.matchMedia\('\(max-width:\s*900px\)'\)\.matches/, '挂载时应通过 matchMedia 计算移动端状态')
+  assert.match(source, /onMounted\(async\s*\(\)\s*=>\s*\{[\s\S]*?updateMobileState\(\)[\s\S]*?window\.addEventListener\('resize',\s*updateMobileState\)/, '挂载时应注册 resize 监听')
+  assert.match(source, /onBeforeUnmount\(\(\)\s*=>\s*\{[\s\S]*?window\.removeEventListener\('resize',\s*updateMobileState\)/, '卸载时应清理 resize 监听')
+  assert.match(source, /<aside\b(?=[^>]*v-if="collaborationPanelVisible\s*&&\s*!isMobile")[^>]*class="tutor-context-panel section-card"/, '桌面只挂载 aside')
+  assert.match(source, /<el-drawer\b(?=[^>]*v-if="collaborationPanelVisible\s*&&\s*isMobile")[^>]*class="context-drawer"/, '移动端才挂载 Element Plus drawer')
+})
+
+test('AI 辅导流式回答隔离会话、快照科目与上下文', () => {
+  assert.match(source, /const streamRequestId\s*=\s*ref\(0\)/, '应维护递增流请求令牌')
+  const streamSender = methodBody('sendTutorMessage')
+  assert.match(streamSender, /const streamRequestToken\s*=\s*\+\+streamRequestId\.value/, '每次发送应递增流请求令牌')
+  assert.match(streamSender, /const conversationKeySnapshot\s*=\s*activeConversationKey\.value/, '发送开始时应冻结会话键')
+  assert.match(streamSender, /const subjectSnapshot\s*=\s*selectedSubject\.value/, '发送开始时应冻结科目')
+  assert.match(streamSender, /const contextNoteSnapshot\s*=\s*contextNote\.value/, '发送开始时应冻结上下文')
+  assert.match(streamSender, /subject\s*:\s*subjectSnapshot/, '流请求应使用科目快照')
+  assert.match(streamSender, /context_summary\s*:\s*contextNoteSnapshot/, '持久化应使用上下文快照')
+  assert.match(streamSender, /isCurrentStream\(streamRequestToken,\s*conversationKeySnapshot\)/, 'chunk 与 finally 应验证令牌及会话键')
+  assert.match(source, /<el-select\b(?=[^>]*v-model="selectedSubject")(?=[^>]*:disabled="streaming")/, '流式期间应禁用科目选择')
+  assert.match(source, /@click="newConversation"[^>]*:disabled="streaming"/, '流式期间应禁用新建对话')
+  assert.match(source, /@click="openHistory"[^>]*:disabled="streaming"/, '流式期间应禁用历史入口')
+  assert.match(source, /@click="toggleContext"[^>]*:disabled="streaming"/, '流式期间应禁用上下文入口')
+  for (const name of ['newConversation', 'openHistory', 'openConversation']) {
+    assert.match(methodBody(name), /if\s*\(streaming\.value\)\s*\{[\s\S]*?ElMessage\.warning/, `${name} 在生成期间应拒绝操作并提示`)
+  }
+})
+
 test('AI 辅导的协同入口遵守跨模块跳转契约', () => {
   assertNavigationMethod('openPracticeCenter', '/practice-center')
   const practiceCenter = methodBody('openPracticeCenter')
@@ -120,6 +149,12 @@ test('AI 辅导的协同入口遵守跨模块跳转契约', () => {
   assertNavigationMethod('openReviewCenter', '/practice-center')
   assert.match(methodBody('openReviewCenter'), /query\s*:\s*\{\s*tab\s*:\s*'history'\s*\}/, '复盘入口应跳到历史复盘标签')
   assertNavigationMethod('openLearningPlan', '/learning-plan')
+  assert.match(source, /const currentDirectoryId\s*=\s*computed\(/, '应维护已验证的当前目录 id')
+  assert.match(source, /rawDirectoryId\s*=\s*route\.query\.bank_id\s*\|\|\s*route\.query\.directory_id/, '目录快照应从 bank_id 或 directory_id 读取')
+  assert.match(source, /key:\s*'path'[\s\S]*?show:\s*Boolean\(activeLearningStage\.value\s*&&\s*currentDirectoryId\.value\)/, '路径操作只在活动阶段和有效目录同时存在时显示')
+  const learningPlan = methodBody('openLearningPlan')
+  assert.match(learningPlan, /if\s*\(!activeLearningStage\.value\s*\|\|\s*!currentDirectoryId\.value\)[\s\S]*?ElMessage\.warning/, '无活动阶段或目录时不得跳转路径')
+  assert.match(learningPlan, /query\s*:\s*\{\s*bank_id\s*:\s*currentDirectoryId\.value\s*\}/, '学习路径跳转必须携带 bank_id')
   assertNavigationMethod('openLearningAnalytics', '/analytics')
   assertNavigationMethod('openKnowledgeGraph', '/knowledge-graph')
   assert.match(methodBody('openLearningAnalytics'), /router\.push\(\s*['"]\/analytics['"]\s*\)/, '学情分析跳转不得携带未消费的 query')

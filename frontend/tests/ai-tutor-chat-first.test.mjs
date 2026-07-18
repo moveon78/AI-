@@ -20,11 +20,15 @@ test('AI 辅导标题栏保留科目、新建对话和上下文开关', () => {
 test('上下文开关函数和面板可见性绑定一致', () => {
   assert.match(
     source,
-    /function toggleContext\(\)\s*\{\s*contextOpen\.value\s*=\s*!contextOpen\.value\s*\}/
+    /const collaborationPanelVisible\s*=\s*computed\(\(\)\s*=>\s*contextOpen\.value\s*&&\s*\(hasCollaborationContent\.value\s*\|\|\s*manualCollaborationOpen\.value\)\)/
   )
   assert.match(
     source,
-    /<(?:aside|section)\b(?=[^>]*class="[^"]*\btutor-context-panel\b[^"]*")(?=[^>]*v-show="contextOpen")[^>]*>/
+    /function toggleContext\(\)\s*\{[\s\S]*?if\s*\(streaming\.value\)[\s\S]*?if\s*\(collaborationPanelVisible\.value\)\s*\{[\s\S]*?manualCollaborationOpen\.value\s*=\s*false[\s\S]*?\}\s*else\s*\{[\s\S]*?manualCollaborationOpen\.value\s*=\s*true/
+  )
+  assert.match(
+    source,
+    /<aside\b(?=[^>]*v-if="collaborationPanelVisible\s*&&\s*!isMobile")[^>]*class="tutor-context-panel section-card"/
   )
 })
 
@@ -43,10 +47,10 @@ test('工作区提供固定聊天容器、独立滚动区和固定输入区', ()
   )
 })
 
-test('建议提问只在空会话时以最多三项显示', () => {
+test('建议提问只在空会话时以最多四项显示', () => {
   assert.match(
     source,
-    /v-if="!hasUserMessages"[^>]*>[\s\S]*?class="suggestion-list"[\s\S]*?suggestedPrompts\.slice\(0,\s*3\)[\s\S]*?@click="applyPrompt\(prompt\)"/
+    /v-if="!hasUserMessages"[^>]*>[\s\S]*?class="suggestion-list"[\s\S]*?suggestedPrompts\.slice\(0,\s*4\)[\s\S]*?@click="applyPrompt\(prompt\)"/
   )
   assert.match(
     source,

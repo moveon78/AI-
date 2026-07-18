@@ -6,12 +6,12 @@
         <h2>AI 辅导</h2>
       </div>
       <div class="titlebar-actions">
-        <el-select v-model="selectedSubject" size="small" placeholder="当前科目" class="subject-select">
+        <el-select v-model="selectedSubject" :disabled="streaming" size="small" placeholder="当前科目" class="subject-select">
           <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
         </el-select>
-        <button type="button" @click="newConversation">新建对话</button>
-        <button type="button" @click="openHistory">历史</button>
-        <button type="button" @click="toggleContext">上下文</button>
+        <button type="button" @click="newConversation" :disabled="streaming">新建对话</button>
+        <button type="button" @click="openHistory" :disabled="streaming">历史</button>
+        <button type="button" @click="toggleContext" :disabled="streaming">上下文</button>
       </div>
     </section>
 
@@ -19,7 +19,7 @@
       <p class="history-caption">最近对话</p>
       <el-empty v-if="!conversationList.length" description="暂无历史对话" />
       <div v-else class="history-list">
-        <button v-for="item in conversationList" :key="item.id" type="button" class="history-item" :class="{ active: (item.conversation_key || '') === activeConversationKey }" @click="openConversation(item.conversation_key)">
+        <button v-for="item in conversationList" :key="item.id" type="button" class="history-item" :class="{ active: (item.conversation_key || '') === activeConversationKey }" :disabled="streaming" @click="openConversation(item.conversation_key)">
           <div class="history-item-top"><strong>{{ item.title }}</strong><time>{{ formatConversationTime(item.updated_at) }}</time></div>
           <span class="history-subject">{{ item.subject || '通用辅导' }}</span>
           <p>{{ item.preview || '尚未开始提问' }}</p>
@@ -131,24 +131,25 @@
         </div>
       </section>
 
-      <aside v-if="collaborationPanelVisible" class="tutor-context-panel section-card">
+      <aside v-if="collaborationPanelVisible && !isMobile" class="tutor-context-panel section-card">
         <div class="context-panel-head">
           <div>
             <p class="eyebrow">学习协同</p>
             <h3>围绕当前进度继续</h3>
           </div>
-          <button type="button" class="context-close" @click="toggleContext">收起</button>
+          <button type="button" class="context-close" :disabled="streaming" @click="toggleContext">收起</button>
         </div>
         <el-input
           v-model="contextNote"
           type="textarea"
           :rows="4"
           placeholder="补充题目、卡点或当前目标…"
+          :disabled="streaming"
         />
         <p class="helper-copy">上下文越明确，AI 讲解越贴近你的问题。</p>
 
         <div v-if="collaborationActions.length" class="collaboration-actions">
-          <button v-for="action in collaborationActions" :key="action.key" type="button" @click="action.run">
+          <button v-for="action in collaborationActions" :key="action.key" type="button" :disabled="streaming" @click="action.run">
             {{ action.label }}
           </button>
         </div>
@@ -156,7 +157,7 @@
         <el-collapse class="context-collapse">
           <el-collapse-item v-if="relatedPathLabel" title="学习路径" name="path">
             <strong>{{ relatedPathLabel }}</strong>
-            <button type="button" class="context-link" @click="openLearningPlan">跳转学习路径</button>
+            <button type="button" class="context-link" :disabled="streaming" @click="openLearningPlan">跳转学习路径</button>
           </el-collapse-item>
           <el-collapse-item v-if="relatedStageLabel" title="当前阶段" name="stage">
             <strong>{{ relatedStageLabel }}</strong>
@@ -166,36 +167,37 @@
             <div class="tag-cloud compact">
               <span v-for="topic in relatedTopics" :key="topic" class="topic-tag">{{ topic }}</span>
             </div>
-            <button type="button" class="context-link" @click="openKnowledgeGraph">跳转知识图谱</button>
+            <button type="button" class="context-link" :disabled="streaming" @click="openKnowledgeGraph">跳转知识图谱</button>
           </el-collapse-item>
         </el-collapse>
       </aside>
 
-      <el-drawer v-if="collaborationPanelVisible" v-model="contextOpen" direction="rtl" :with-header="false" size="min(90vw, 360px)" class="context-drawer" @close="closeContext">
+      <el-drawer v-if="collaborationPanelVisible && isMobile" v-model="contextOpen" direction="rtl" :with-header="false" size="min(90vw, 360px)" class="context-drawer" @close="closeContext">
         <div class="drawer-context-content">
           <div class="context-panel-head">
             <div>
               <p class="eyebrow">学习协同</p>
               <h3>围绕当前进度继续</h3>
             </div>
-            <button type="button" class="context-close" @click="toggleContext">关闭</button>
+            <button type="button" class="context-close" :disabled="streaming" @click="toggleContext">关闭</button>
           </div>
           <el-input
             v-model="contextNote"
             type="textarea"
             :rows="4"
             placeholder="补充题目、卡点或当前目标…"
+            :disabled="streaming"
           />
           <p class="helper-copy">上下文越明确，AI 讲解越贴近你的问题。</p>
           <div v-if="collaborationActions.length" class="collaboration-actions">
-            <button v-for="action in collaborationActions" :key="action.key" type="button" @click="action.run">
+            <button v-for="action in collaborationActions" :key="action.key" type="button" :disabled="streaming" @click="action.run">
               {{ action.label }}
             </button>
           </div>
           <el-collapse class="context-collapse">
             <el-collapse-item v-if="relatedPathLabel" title="学习路径" name="mobile-path">
               <strong>{{ relatedPathLabel }}</strong>
-              <button type="button" class="context-link" @click="openLearningPlan">跳转学习路径</button>
+              <button type="button" class="context-link" :disabled="streaming" @click="openLearningPlan">跳转学习路径</button>
             </el-collapse-item>
             <el-collapse-item v-if="relatedStageLabel" title="当前阶段" name="mobile-stage">
               <strong>{{ relatedStageLabel }}</strong>
@@ -205,7 +207,7 @@
               <div class="tag-cloud compact">
                 <span v-for="topic in relatedTopics" :key="topic" class="topic-tag">{{ topic }}</span>
               </div>
-              <button type="button" class="context-link" @click="openKnowledgeGraph">跳转知识图谱</button>
+              <button type="button" class="context-link" :disabled="streaming" @click="openKnowledgeGraph">跳转知识图谱</button>
             </el-collapse-item>
           </el-collapse>
         </div>
@@ -215,7 +217,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
@@ -229,6 +231,8 @@ const inputMsg = ref('')
 const followupSource = ref('')
 const loading = ref(false)
 const streaming = ref(false)
+const streamRequestId = ref(0)
+const isMobile = ref(false)
 const msgContainer = ref(null)
 const selectedSubject = ref('')
 const contextNote = ref('')
@@ -251,7 +255,12 @@ const linkedHint = computed(() => {
   return '当前辅导上下文已根据上一个模块自动带入。'
 })
 const activeLearningStage = computed(() => firstActiveStage(learningSnapshot.value.path))
-const relatedPathLabel = computed(() => learningSnapshot.value.path?.title || '')
+const currentDirectoryId = computed(() => {
+  const rawDirectoryId = route.query.bank_id || route.query.directory_id
+  const directoryId = Number(rawDirectoryId)
+  return Number.isInteger(directoryId) && directoryId > 0 ? directoryId : null
+})
+const relatedPathLabel = computed(() => activeLearningStage.value && currentDirectoryId.value ? learningSnapshot.value.path?.title || '' : '')
 const relatedStageLabel = computed(() => activeLearningStage.value?.name || '')
 const relatedTopics = computed(() => {
   const stageTopics = activeLearningStage.value?.topics || []
@@ -262,7 +271,7 @@ const suggestedPrompts = computed(() => buildSuggestedPrompts(learningSnapshot.v
 const collaborationActions = computed(() => [
   { key: 'practice', label: '开始专项练习', show: Boolean(firstWeakTopic(learningSnapshot.value)), run: openPracticeCenter },
   { key: 'review', label: '查看今日复盘', show: learningSnapshot.value.reviews.length > 0, run: openReviewCenter },
-  { key: 'path', label: '查看当前路径', show: Boolean(activeLearningStage.value), run: openLearningPlan },
+  { key: 'path', label: '查看当前路径', show: Boolean(activeLearningStage.value && currentDirectoryId.value), run: openLearningPlan },
   { key: 'analytics', label: '查看学情分析', show: Boolean(learningSnapshot.value.analytics || learningSnapshot.value.diagnosis), run: openLearningAnalytics },
   { key: 'graph', label: '打开知识图谱', show: relatedTopics.value.length > 0, run: openKnowledgeGraph }
 ].filter((action) => action.show).slice(0, 3))
@@ -283,6 +292,8 @@ watch(selectedSubject, () => {
 })
 
 onMounted(async () => {
+  updateMobileState()
+  window.addEventListener('resize', updateMobileState)
   if (typeof route.query.subject === 'string' && route.query.subject) selectedSubject.value = route.query.subject
   if (typeof route.query.context === 'string' && route.query.context) contextNote.value = route.query.context
   if (typeof route.query.prompt === 'string' && route.query.prompt) inputMsg.value = route.query.prompt
@@ -290,6 +301,14 @@ onMounted(async () => {
   snapshotSubjectReady.value = true
   await loadLearningSnapshot()
 })
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', updateMobileState)
+})
+
+function updateMobileState() {
+  isMobile.value = window.matchMedia('(max-width: 900px)').matches
+}
 
 async function loadSubjects() {
   try {
@@ -308,8 +327,7 @@ async function loadLearningSnapshot() {
     return
   }
 
-  const rawDirectoryId = route.query.bank_id || route.query.directory_id
-  const directoryId = Number(rawDirectoryId) > 0 ? Number(rawDirectoryId) : null
+  const directoryId = currentDirectoryId.value
   const [analytics, diagnosis, reviews, path] = await Promise.allSettled([
     api.getLearningAnalytics(user.value.id, { dimension: 'subject', range_key: '30d' }),
     api.getLearningDiagnosis(user.value.id, { dimension: 'subject', range_key: '30d' }),
@@ -469,71 +487,99 @@ async function sendMessage() {
 }
 
 async function sendTutorMessage(msg, assistantIndex = null) {
+  const streamRequestToken = ++streamRequestId.value
+  const conversationKeySnapshot = activeConversationKey.value
+  const subjectSnapshot = selectedSubject.value
+  const contextNoteSnapshot = contextNote.value
+  const followupSourceSnapshot = followupSource.value
   let aiMsgIndex = assistantIndex
   if (aiMsgIndex === null) {
     messages.value.push({ role: 'user', content: msg })
     aiMsgIndex = messages.value.length
     messages.value.push({ role: 'assistant', content: '', citations: [], workflow_id: '', streaming: true })
   }
+  const messagesSnapshot = messages.value
+  const assistantMessage = messagesSnapshot[aiMsgIndex]
+  if (!assistantMessage) return
 
-  persistConversation()
   streaming.value = true
   retryPrompt.value = ''
+  void persistConversation({
+    conversationKey: conversationKeySnapshot,
+    subject: subjectSnapshot,
+    context_summary: contextNoteSnapshot,
+    messageList: messagesSnapshot
+  })
   scrollToBottom()
 
   try {
     const contextParts = []
-    if (selectedSubject.value) contextParts.push(`当前科目：${selectedSubject.value}`)
-    if (contextNote.value.trim()) contextParts.push(`补充上下文：${contextNote.value.trim()}`)
-    if (followupSource.value) contextParts.push(`本次追问针对以下 AI 回答：\n${followupSource.value.slice(0, 3000)}`)
+    if (subjectSnapshot) contextParts.push(`当前科目：${subjectSnapshot}`)
+    if (contextNoteSnapshot.trim()) contextParts.push(`补充上下文：${contextNoteSnapshot.trim()}`)
+    if (followupSourceSnapshot) contextParts.push(`本次追问针对以下 AI 回答：\n${followupSourceSnapshot.slice(0, 3000)}`)
 
     for await (const chunk of api.tutorStreamFetch({
       question: msg,
       context: contextParts.join('\n'),
       user_id: user.value.id,
-      subject: selectedSubject.value,
+      subject: subjectSnapshot,
       scenario: 'tutor',
       title: 'AI 智能辅导',
-      history: messages.value.filter(item => !item.streaming).map(item => ({
+      history: messagesSnapshot.filter(item => !item.streaming).map(item => ({
         role: item.role,
         content: item.content,
         citations: item.citations || [],
         workflow_id: item.workflow_id || null
       }))
     })) {
-      if (chunk.workflow_id && messages.value[aiMsgIndex]) {
-        messages.value[aiMsgIndex].workflow_id = chunk.workflow_id
+      if (!isCurrentStream(streamRequestToken, conversationKeySnapshot) || messages.value !== messagesSnapshot) break
+      if (chunk.workflow_id) {
+        assistantMessage.workflow_id = chunk.workflow_id
       }
-      if (chunk.citations && messages.value[aiMsgIndex]) {
-        messages.value[aiMsgIndex].citations = chunk.citations
+      if (chunk.citations) {
+        assistantMessage.citations = chunk.citations
       }
-      if (messages.value[aiMsgIndex]) {
-        messages.value[aiMsgIndex].content += chunk.content || ''
-      }
+      assistantMessage.content += chunk.content || ''
       scrollToBottom()
     }
 
-    if (messages.value[aiMsgIndex]) messages.value[aiMsgIndex].streaming = false
+    if (isCurrentStream(streamRequestToken, conversationKeySnapshot) && messages.value === messagesSnapshot) assistantMessage.streaming = false
   } catch (e) {
-    if (messages.value[aiMsgIndex]) {
+    if (isCurrentStream(streamRequestToken, conversationKeySnapshot) && messages.value === messagesSnapshot) {
       if (String(e?.message || '').includes('AI 服务暂时繁忙')) {
-        messages.value[aiMsgIndex].content = 'AI 服务暂时繁忙，请稍后重试。\n\n你可以先填写学习情况，系统会在服务恢复后继续生成画像。'
+        assistantMessage.content = 'AI 服务暂时繁忙，请稍后重试。\n\n你可以先填写学习情况，系统会在服务恢复后继续生成画像。'
         retryPrompt.value = msg
       } else {
-        messages.value[aiMsgIndex].content = '抱歉，辅导服务暂时不可用。你可以稍后重试，或者把问题拆短一些再发给我。'
+        assistantMessage.content = '抱歉，辅导服务暂时不可用。你可以稍后重试，或者把问题拆短一些再发给我。'
       }
-      messages.value[aiMsgIndex].streaming = false
+      assistantMessage.streaming = false
     }
   } finally {
+    if (!isCurrentStream(streamRequestToken, conversationKeySnapshot) || messages.value !== messagesSnapshot) return
     streaming.value = false
-    persistConversation()
+    await persistConversation({
+      conversationKey: conversationKeySnapshot,
+      subject: subjectSnapshot,
+      context_summary: contextNoteSnapshot,
+      messageList: messagesSnapshot
+    })
+    if (!isCurrentStream(streamRequestToken, conversationKeySnapshot) || messages.value !== messagesSnapshot) return
     loadLearningSnapshot()
   }
 }
 
-async function persistConversation() {
+function isCurrentStream(requestToken, conversationKey) {
+  return requestToken === streamRequestId.value && conversationKey === activeConversationKey.value
+}
+
+async function persistConversation({
+  conversationKey = activeConversationKey.value,
+  subject = selectedSubject.value,
+  context_summary = contextNote.value,
+  messageList = messages.value
+} = {}) {
   if (!user.value.id) return
-  const savedMessages = messages.value
+  const savedMessages = messageList
     .filter(item => !item.streaming)
     .map(item => ({
       role: item.role,
@@ -544,10 +590,10 @@ async function persistConversation() {
   try {
     await api.ensureConversation(user.value.id, {
       scenario: 'tutor',
-      conversation_key: activeConversationKey.value || null,
+      conversation_key: conversationKey || null,
       title: 'AI 智能辅导',
-      subject: selectedSubject.value || null,
-      context_summary: contextNote.value || '',
+      subject: subject || null,
+      context_summary: context_summary || '',
       messages: savedMessages
     })
     await loadConversationList()
@@ -567,6 +613,10 @@ function applyPrompt(prompt) {
 }
 
 function toggleContext() {
+  if (streaming.value) {
+    ElMessage.warning('AI 正在生成回答，请完成后再调整上下文')
+    return
+  }
   if (collaborationPanelVisible.value) {
     contextOpen.value = false
     manualCollaborationOpen.value = false
@@ -582,6 +632,10 @@ function closeContext() {
 }
 
 async function newConversation() {
+  if (streaming.value) {
+    ElMessage.warning('AI 正在生成回答，请完成后再新建对话')
+    return
+  }
   activeConversationKey.value = `tutor_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
   localStorage.setItem('activeTutorConversationKey', activeConversationKey.value)
   messages.value = [{ role: 'assistant', content: '你好，我是你的 AI 学习导师。你可以直接问概念、贴题目或告诉我卡住的步骤。' }]
@@ -592,6 +646,10 @@ async function newConversation() {
 }
 
 async function openHistory() {
+  if (streaming.value) {
+    ElMessage.warning('AI 正在生成回答，请完成后再查看历史')
+    return
+  }
   await loadConversationList()
   historyOpen.value = true
 }
@@ -602,6 +660,10 @@ async function loadConversationList() {
 }
 
 async function openConversation(conversationKey) {
+  if (streaming.value) {
+    ElMessage.warning('AI 正在生成回答，请完成后再切换历史对话')
+    return
+  }
   activeConversationKey.value = conversationKey || ''
   if (activeConversationKey.value) localStorage.setItem('activeTutorConversationKey', activeConversationKey.value)
   else localStorage.removeItem('activeTutorConversationKey')
@@ -721,7 +783,11 @@ function openReviewCenter() {
 }
 
 function openLearningPlan() {
-  router.push('/learning-plan')
+  if (!activeLearningStage.value || !currentDirectoryId.value) {
+    ElMessage.warning('当前没有可跳转的学习路径')
+    return
+  }
+  router.push({ path: '/learning-plan', query: { bank_id: currentDirectoryId.value } })
 }
 
 function openLearningAnalytics() {
