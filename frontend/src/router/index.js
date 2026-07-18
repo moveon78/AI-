@@ -60,7 +60,7 @@ const routes = [
   },
   {
     path: '/resources', name: 'ResourceHub', component: ResourceHub,
-    meta: { requiresAuth: true, title: '学习资源', subtitle: '讲义、练习与代码示例' }
+    meta: { requiresAuth: true, title: '学习资源', subtitle: '根据当前学习状态生成所需资源' }
   },
   {
     path: '/analytics', name: 'LearningAnalytics', component: LearningAnalytics,

@@ -2029,6 +2029,27 @@ def _review_source_payload(db: Session, user_id: int, source_type: str, source_i
             "answer_config": None,
         }
 
+    if source_type == "resource":
+        resource = db.query(GeneratedResource).filter(
+            GeneratedResource.id == numeric_id,
+            GeneratedResource.user_id == user_id,
+        ).first()
+        if not resource:
+            raise HTTPException(status_code=404, detail="学习资源不存在或无权访问")
+        knowledge_points = "、".join(resource.related_knowledge_points or [])
+        return {
+            "question_id": None,
+            "title": f"资源复盘：{resource.title or '学习资源'}",
+            "subject": resource.subject or "",
+            "source_content": resource.content or f"请回忆资源《{resource.title or '学习资源'}》的核心内容。",
+            "correct_answer": None,
+            "explanation": resource.generation_reason or (f"关联知识点：{knowledge_points}" if knowledge_points else "请用自己的话复述核心内容。"),
+            "options": None,
+            "question_type": "short_answer",
+            "type_config": None,
+            "answer_config": None,
+        }
+
     raise HTTPException(status_code=400, detail="暂不支持该复盘内容类型")
 
 
@@ -3128,19 +3149,238 @@ def delete_knowledge_card(card_id: int, user_id: int, db: Session = Depends(get_
     return {"deleted_count": len(deleting_ids), "return_card_id": parent.id if parent else tree.root_node_id}
 
 
-# --- 资源生成 ---
+# --- 学习资源工作台 ---
+
+RESOURCE_WORKBENCH_TYPES = {
+    "lecture_doc", "mind_map", "code_example", "reading_material", "animation_script",
+}
+
+
+def _resource_unique_texts(values, limit: int = 10) -> list[str]:
+    result = []
+    for value in values:
+        text_value = str(value or "").strip()
+        if text_value and text_value not in result:
+            result.append(text_value)
+        if len(result) >= limit:
+            break
+    return result
+
+
+def _resource_stage(path: LearningPath | None) -> dict:
+    if not path:
+        return {"name": "", "topics": [], "resources": [], "path_id": None, "path_title": ""}
+    stages = [normalize_stage(stage, index) for index, stage in enumerate(path.stages or [], start=1)]
+    active_stage = next((stage for stage in stages if stage.get("status") == "active"), None)
+    stage = active_stage or next((stage for stage in stages if stage.get("status") == "pending"), None) or (stages[0] if stages else {})
+    return {
+        "name": str(stage.get("name") or "当前阶段"),
+        "topics": _resource_unique_texts(stage.get("topics") or [], 6),
+        "resources": _resource_unique_texts(stage.get("resources") or [], 4),
+        "path_id": path.id,
+        "path_title": path.title or "学习路径",
+    }
+
+
+def _resource_path_label(stage: dict) -> str:
+    if not stage.get("path_title"):
+        return ""
+    return " / ".join(item for item in [stage.get("path_title"), stage.get("name")] if item)
+
+
+def _resource_recent_tutor_summary(conversation: ChatConversation | None) -> str:
+    if not conversation:
+        return ""
+    pieces = []
+    for message in normalize_chat_messages(conversation.messages)[-6:]:
+        label = "学生" if message.get("role") == "user" else "AI 导师"
+        pieces.append(f"{label}：{str(message.get('content') or '')[:240]}")
+    return "\n".join(pieces)
+
+
+def get_resource_learning_context(user_id: int, subject: Optional[str] = None, db: Session = Depends(get_db)):
+    if not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+
+    latest_tutor = db.query(ChatConversation).filter(
+        ChatConversation.user_id == user_id,
+        ChatConversation.scenario == "tutor",
+    ).order_by(ChatConversation.updated_at.desc()).first()
+    path_query = db.query(LearningPath).filter(LearningPath.user_id == user_id)
+    if subject:
+        path_query = path_query.filter(LearningPath.subject == subject)
+    path = path_query.order_by(LearningPath.updated_at.desc()).first()
+
+    resolved_subject = str(subject or "").strip() or str((latest_tutor.subject if latest_tutor else "") or "").strip() or str((path.subject if path else "") or "").strip()
+    wrong_query = db.query(PracticeRecord, Question).join(Question, PracticeRecord.question_id == Question.id).filter(
+        PracticeRecord.user_id == user_id,
+        PracticeRecord.is_correct.is_(False),
+        Question.deleted_at.is_(None),
+    )
+    if resolved_subject:
+        wrong_query = wrong_query.filter(Question.subject == resolved_subject)
+    wrong_records = wrong_query.order_by(PracticeRecord.created_at.desc()).limit(6).all()
+    if not resolved_subject and wrong_records:
+        resolved_subject = wrong_records[0][1].subject or ""
+        path = db.query(LearningPath).filter(
+            LearningPath.user_id == user_id,
+            LearningPath.subject == resolved_subject,
+        ).order_by(LearningPath.updated_at.desc()).first() or path
+
+    stage = _resource_stage(path)
+    analytics = build_learning_analytics(db, user_id, "subject", "30d")
+    weak_points = [
+        item for item in analytics.get("weak_points") or []
+        if not resolved_subject or not item.get("subject") or item.get("subject") == resolved_subject
+    ][:5]
+    wrong_questions = [{
+        "id": question.id,
+        "title": question.title or question.content[:40],
+        "topic": question.category or question.source_topic or question.title,
+        "subject": question.subject or "",
+    } for _, question in wrong_records]
+    reviews_query = db.query(ReviewTask).filter(ReviewTask.user_id == user_id, ReviewTask.status == "active")
+    if resolved_subject:
+        reviews_query = reviews_query.filter((ReviewTask.subject == resolved_subject) | (ReviewTask.subject.is_(None)))
+    reviews = [{
+        "id": task.id,
+        "title": task.title,
+        "subject": task.subject or "",
+        "source_type": task.source_type,
+    } for task in reviews_query.order_by(ReviewTask.next_review_at.asc()).limit(5).all()]
+    materials_query = db.query(CourseMaterial).filter(CourseMaterial.user_id == user_id)
+    if resolved_subject:
+        materials_query = materials_query.filter(CourseMaterial.subject == resolved_subject)
+    available_sources = [{
+        "title": material.title,
+        "subject": material.subject,
+        "source": "ChatDoc" if material.chatdoc_file_id else "课程资料",
+        "chatdoc_ready": str(material.chatdoc_status or "").lower() == "vectored",
+    } for material in materials_query.order_by(CourseMaterial.updated_at.desc()).limit(6).all()]
+    topic_options = _resource_unique_texts([
+        *stage.get("topics", []),
+        *(item.get("topic") for item in weak_points),
+        *(item.get("topic") for item in wrong_questions),
+        *(task.get("title") for task in reviews),
+    ])
+    recent_tutor_summary = _resource_recent_tutor_summary(latest_tutor)
+    return {
+        "subject": resolved_subject,
+        "current_stage": stage,
+        "source_path": _resource_path_label(stage),
+        "weak_points": weak_points,
+        "wrong_questions": wrong_questions,
+        "reviews": reviews,
+        "recent_tutor_summary": recent_tutor_summary,
+        "topic_options": topic_options,
+        "available_sources": available_sources,
+    }
+
+
+def _resource_generation_reason(context: dict, topic: str) -> str:
+    weak_topics = {str(item.get("topic") or "") for item in context.get("weak_points") or []}
+    wrong_topics = {str(item.get("topic") or "") for item in context.get("wrong_questions") or []}
+    if topic in weak_topics:
+        return f"「{topic}」是近期练习中的薄弱知识点，建议优先补足。"
+    if topic in wrong_topics:
+        return f"「{topic}」关联了最近错题，适合先梳理再练习。"
+    if topic in set(context.get("current_stage", {}).get("topics") or []):
+        return f"「{topic}」位于当前学习阶段，生成资源可帮助推进阶段目标。"
+    return f"结合当前学习路径、复盘与最近辅导记录，建议围绕「{topic}」继续学习。"
+
+
+def _resource_prompt_context(context: dict) -> str:
+    stage = context.get("current_stage") or {}
+    weak = "、".join(item.get("topic") or "" for item in context.get("weak_points") or []) or "暂无"
+    wrong = "、".join(item.get("topic") or "" for item in context.get("wrong_questions") or []) or "暂无"
+    reviews = "、".join(item.get("title") or "" for item in context.get("reviews") or []) or "暂无"
+    return "\n".join([
+        f"当前科目：{context.get('subject') or '综合'}",
+        f"当前阶段：{stage.get('name') or '未设置'}",
+        f"阶段知识点：{'、'.join(stage.get('topics') or []) or '暂无'}",
+        f"薄弱知识点：{weak}",
+        f"最近错题：{wrong}",
+        f"待复盘：{reviews}",
+        f"最近 AI 辅导：{context.get('recent_tutor_summary') or '暂无'}",
+    ])
+
+
+def _serialize_generated_resource(resource: GeneratedResource, include_content: bool = False) -> dict:
+    payload = {
+        "id": resource.id,
+        "resource_type": resource.resource_type,
+        "title": resource.title,
+        "content_preview": (resource.content or "")[:200],
+        "tags": resource.tags or [],
+        "difficulty": resource.difficulty,
+        "subject": resource.subject or "",
+        "topic": resource.topic or "",
+        "estimated_minutes": resource.estimated_minutes or 5,
+        "safety_status": resource.safety_status,
+        "source_agent": resource.source_agent,
+        "citations": resource.citations or [],
+        "workflow_id": resource.workflow_id,
+        "generation_params": resource.generation_params or {},
+        "related_knowledge_points": resource.related_knowledge_points or [],
+        "generation_reason": resource.generation_reason or "",
+        "source_path": resource.source_path or "",
+        "is_favorited": bool(resource.is_favorited),
+        "interaction_state": resource.interaction_state or {},
+        "learning_status": resource.learning_status or "active",
+        "progress_percent": resource.progress_percent or 0,
+        "last_studied_at": str(resource.last_studied_at) if resource.last_studied_at else None,
+        "completed_at": str(resource.completed_at) if resource.completed_at else None,
+        "created_at": str(resource.created_at),
+    }
+    if include_content:
+        payload["content"] = resource.content or ""
+    return payload
+
+
+@app.get("/api/resources/context/{user_id}")
+def get_resource_context_api(user_id: int, subject: Optional[str] = None, db: Session = Depends(get_db)):
+    return get_resource_learning_context(user_id, subject, db)
+
 
 @app.post("/api/resources/generate")
 async def generate_resource(body: dict, db: Session = Depends(get_db)):
-    resource_type = body.get("resource_type", "lecture_doc")
-    topic = body.get("topic", "")
-    user_id = body.get("user_id")
-    profile = body.get("profile", {})
-    context = body.get("context", "")
-    difficulty = body.get("difficulty", "medium")
-    subject = body.get("subject")
+    user_id = int(body.get("user_id") or 0)
+    if not user_id:
+        raise HTTPException(status_code=400, detail="请先登录后再生成资源")
+    resource_type = str(body.get("resource_type") or "lecture_doc").strip()
+    if resource_type not in RESOURCE_WORKBENCH_TYPES:
+        raise HTTPException(status_code=400, detail="仅支持文档、导图、代码、阅读和动画资源")
+    difficulty = str(body.get("difficulty") or "medium").strip()
+    if difficulty not in {"easy", "medium", "hard"}:
+        difficulty = "medium"
+    context_snapshot = get_resource_learning_context(user_id, str(body.get("subject") or "").strip() or None, db)
+    subject = str(body.get("subject") or context_snapshot.get("subject") or "").strip() or None
+    topic = str(body.get("topic") or "").strip() or (context_snapshot.get("topic_options") or [""])[0]
+    if not topic:
+        raise HTTPException(status_code=400, detail="请先选择或输入目标知识点")
+    requested_minutes = int(body.get("expected_minutes") or 0)
+    requested_minutes = max(3, min(90, requested_minutes)) if requested_minutes else 0
+    related_topics = _resource_unique_texts([
+        topic,
+        *(body.get("related_knowledge_points") if isinstance(body.get("related_knowledge_points"), list) else []),
+        *(context_snapshot.get("current_stage", {}).get("topics") or []),
+        *(item.get("topic") for item in context_snapshot.get("weak_points") or []),
+    ])
+    source_path = str(body.get("source_path") or context_snapshot.get("source_path") or "").strip()
+    generation_reason = _resource_generation_reason(context_snapshot, topic)
+    related_question_id = next((
+        item.get("id") for item in context_snapshot.get("wrong_questions") or []
+        if any(
+            candidate and (candidate in topic or topic in candidate)
+            for candidate in (str(item.get("topic") or ""), str(item.get("title") or ""))
+        )
+    ), None)
+    profile = body.get("profile") if isinstance(body.get("profile"), dict) else {}
     workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
-    chunks = search_knowledge_chunks(db, user_id, f"{topic}\n{context}", subject, limit=5)
+    server_context = _resource_prompt_context(context_snapshot)
+    if requested_minutes:
+        server_context += f"\n资源预计学习时长：{requested_minutes} 分钟。请让内容规模与该时长相称。"
+    chunks = search_knowledge_chunks(db, user_id, f"{topic}\n{server_context}", subject, limit=5)
     citations = serialize_citations(chunks)
     rag_context = build_rag_context(chunks)
     chatdoc_file_ids = await get_chatdoc_ready_file_ids(db, user_id, subject)
@@ -3149,7 +3389,7 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
         try:
             reference_parts = []
             async for event in ai_client.stream_document_chat(
-                [{"role": "user", "content": f"请概括与“{topic}”相关的课程资料要点，用于生成学习资源。"}],
+                [{"role": "user", "content": f"请概括与“{topic}”相关的课程资料要点，用于生成学习资源，并保留关键来源信息。"}],
                 file_ids=chatdoc_file_ids,
                 temperature=0.1,
             ):
@@ -3158,52 +3398,63 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
             chatdoc_context = "".join(reference_parts).strip()
         except XFYunServiceError:
             chatdoc_context = ""
-    merged_context = "\n\n".join(part for part in [context, rag_context, chatdoc_context] if part)
+    if chatdoc_context:
+        chatdoc_materials = db.query(CourseMaterial).filter(
+            CourseMaterial.user_id == user_id,
+            CourseMaterial.chatdoc_file_id.in_(chatdoc_file_ids),
+        ).all()
+        citations.extend({
+            "chunk_id": f"chatdoc:{material.id}",
+            "title": material.title,
+            "chapter": "ChatDoc 课程资料",
+            "subject": material.subject or "",
+            "snippet": chatdoc_context[:320],
+            "source": "ChatDoc",
+        } for material in chatdoc_materials)
+    merged_context = "\n\n".join(part for part in [server_context, str(body.get("context") or "").strip(), rag_context, chatdoc_context] if part)
 
-    add_workflow_log(db, workflow_id, user_id, "resource", "画像分析", "ProfileAgent",
-                     input_summary=topic, output_summary=f"画像维度：{', '.join(profile.keys()) if isinstance(profile, dict) else '未提供'}")
+    add_workflow_log(db, workflow_id, user_id, "resource", "学习状态", "LearningContext",
+                     input_summary=topic, output_summary=generation_reason)
     add_workflow_log(db, workflow_id, user_id, "resource", "资料检索", "KnowledgeRetriever",
                      input_summary=topic,
-                     output_summary=f"命中 {len(citations)} 条本地资料，ChatDoc 可问答文档 {len(chatdoc_file_ids)} 份",
+                     output_summary=f"命中 {len(citations)} 条资料引用，ChatDoc 可问答文档 {len(chatdoc_file_ids)} 份",
                      citations=citations)
     add_workflow_log(db, workflow_id, user_id, "resource", "资源生成", f"ResourceAgent-{resource_type}",
-                     input_summary=topic, output_summary="生成个性化学习资源")
+                     input_summary=topic, output_summary="按当前学习状态生成资源")
     resource = await orchestrator.generate_resources(resource_type, topic, profile, merged_context, difficulty)
+    estimated_minutes = requested_minutes or max(3, min(90, int(resource.get("estimated_minutes") or 5)))
     add_workflow_log(db, workflow_id, user_id, "resource", "安全校验", "SafetyAgent",
                      input_summary=resource.get("title", topic), output_summary=f"状态：{resource.get('safety_status', 'passed')}",
                      citations=citations)
-    if user_id:
-        db_resource = GeneratedResource(
-            user_id=user_id, resource_type=resource_type, title=resource.get("title", topic),
-            content=str(resource.get("content", "")), tags=resource.get("tags", []),
-            difficulty=difficulty, subject=subject, topic=topic,
-            estimated_minutes=resource.get("estimated_minutes", 5),
-            safety_status=resource.get("safety_status", "passed"),
-            source_agent=f"ResourceAgent-{resource_type}",
-            citations=citations,
-            workflow_id=workflow_id,
-            learning_status="active",
-            progress_percent=0
-        )
-        db.add(db_resource)
-        db.commit()
-        db.refresh(db_resource)
-        resource["id"] = db_resource.id
-        resource["created_at"] = str(db_resource.created_at)
-    else:
-        db.commit()
-    resource["citations"] = citations
-    resource["workflow_id"] = workflow_id
-    return resource
+    generation_params = {
+        "resource_type": resource_type,
+        "topic": topic,
+        "difficulty": difficulty,
+        "expected_minutes": estimated_minutes,
+        "current_stage": context_snapshot.get("current_stage", {}).get("name") or "",
+        "question_id": related_question_id,
+        "presentation_mode": resource.get("presentation_mode") or ("animation_plan" if resource_type == "animation_script" else "standard"),
+    }
+    db_resource = GeneratedResource(
+        user_id=user_id, resource_type=resource_type, title=resource.get("title", topic),
+        content=str(resource.get("content", "")), tags=resource.get("tags", []) or related_topics[:3],
+        difficulty=difficulty, subject=subject, topic=topic, estimated_minutes=estimated_minutes,
+        safety_status=resource.get("safety_status", "passed"), source_agent=f"ResourceAgent-{resource_type}",
+        citations=citations, workflow_id=workflow_id, generation_params=generation_params,
+        related_knowledge_points=related_topics, generation_reason=generation_reason, source_path=source_path or None,
+        is_favorited=False, interaction_state={}, learning_status="active", progress_percent=0,
+    )
+    db.add(db_resource)
+    db.commit()
+    db.refresh(db_resource)
+    return _serialize_generated_resource(db_resource, include_content=True)
+
 
 @app.get("/api/resources/{user_id}")
 def get_user_resources(user_id: int, resource_type: Optional[str] = None,
-                       subject: Optional[str] = None,
-                       difficulty: Optional[str] = None,
-                       learning_status: Optional[str] = None,
-                       keyword: Optional[str] = None,
-                       limit: int = 80,
-                       db: Session = Depends(get_db)):
+                       subject: Optional[str] = None, difficulty: Optional[str] = None,
+                       learning_status: Optional[str] = None, keyword: Optional[str] = None,
+                       limit: int = 80, db: Session = Depends(get_db)):
     query = db.query(GeneratedResource).filter(GeneratedResource.user_id == user_id)
     if resource_type:
         query = query.filter(GeneratedResource.resource_type == resource_type)
@@ -3215,92 +3466,50 @@ def get_user_resources(user_id: int, resource_type: Optional[str] = None,
         query = query.filter(GeneratedResource.learning_status == learning_status)
     if keyword:
         keyword_like = f"%{keyword}%"
-        query = query.filter(
-            (GeneratedResource.title.like(keyword_like)) |
-            (GeneratedResource.topic.like(keyword_like)) |
-            (GeneratedResource.content.like(keyword_like))
-        )
+        query = query.filter((GeneratedResource.title.like(keyword_like)) | (GeneratedResource.topic.like(keyword_like)) | (GeneratedResource.content.like(keyword_like)))
     resources = query.order_by(GeneratedResource.created_at.desc()).limit(min(limit, 200)).all()
     status_counts = {"active": 0, "in_progress": 0, "completed": 0}
     for resource in resources:
-        status_counts[resource.learning_status or "active"] = status_counts.get(resource.learning_status or "active", 0) + 1
-    return {"resources": [{"id": r.id, "resource_type": r.resource_type, "title": r.title,
-                           "content_preview": (r.content or "")[:200],
-                           "tags": r.tags, "difficulty": r.difficulty,
-                           "subject": r.subject, "topic": r.topic,
-                           "estimated_minutes": r.estimated_minutes,
-                           "safety_status": r.safety_status,
-                           "workflow_id": r.workflow_id,
-                           "learning_status": r.learning_status or "active",
-                           "progress_percent": r.progress_percent or 0,
-                           "last_studied_at": str(r.last_studied_at) if r.last_studied_at else None,
-                           "completed_at": str(r.completed_at) if r.completed_at else None,
-                           "created_at": str(r.created_at)} for r in resources],
-            "status_counts": status_counts}
+        status = resource.learning_status or "active"
+        status_counts[status] = status_counts.get(status, 0) + 1
+    return {"resources": [_serialize_generated_resource(resource) for resource in resources], "status_counts": status_counts}
+
 
 @app.get("/api/resources/detail/{resource_id}")
 def get_resource_detail(resource_id: int, user_id: int, db: Session = Depends(get_db)):
-    resource = db.query(GeneratedResource).filter(
-        GeneratedResource.id == resource_id,
-        GeneratedResource.user_id == user_id
-    ).first()
+    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == user_id).first()
     if not resource:
         raise HTTPException(status_code=404, detail="资源不存在")
-    return {
-        "id": resource.id,
-        "resource_type": resource.resource_type,
-        "title": resource.title,
-        "content": resource.content or "",
-        "tags": resource.tags,
-        "difficulty": resource.difficulty,
-        "subject": resource.subject,
-        "topic": resource.topic,
-        "estimated_minutes": resource.estimated_minutes,
-        "safety_status": resource.safety_status,
-        "source_agent": resource.source_agent,
-        "citations": resource.citations or [],
-        "workflow_id": resource.workflow_id,
-        "learning_status": resource.learning_status or "active",
-        "progress_percent": resource.progress_percent or 0,
-        "last_studied_at": str(resource.last_studied_at) if resource.last_studied_at else None,
-        "completed_at": str(resource.completed_at) if resource.completed_at else None,
-        "created_at": str(resource.created_at)
-    }
+    return _serialize_generated_resource(resource, include_content=True)
 
 
 @app.post("/api/resources/{resource_id}/progress")
-def update_resource_progress(resource_id: int, body: dict, user_id: Optional[int] = None,
-                             db: Session = Depends(get_db)):
+def update_resource_progress(resource_id: int, body: dict, user_id: Optional[int] = None, db: Session = Depends(get_db)):
     payload = body or {}
     resolved_user_id = payload.get("user_id") or user_id
-    progress_percent = int(payload.get("progress_percent", 0) or 0)
-    progress_percent = max(0, min(100, progress_percent))
-    resource = db.query(GeneratedResource).filter(
-        GeneratedResource.id == resource_id,
-        GeneratedResource.user_id == resolved_user_id
-    ).first()
+    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == resolved_user_id).first()
     if not resource:
         raise HTTPException(status_code=404, detail="资源不存在")
-
-    resource.progress_percent = progress_percent
-    resource.learning_status = derive_resource_status(progress_percent)
-    resource.last_studied_at = datetime.utcnow() if progress_percent > 0 else resource.last_studied_at
-    resource.completed_at = datetime.utcnow() if progress_percent >= 100 else None
+    if "progress_percent" in payload:
+        progress_percent = max(0, min(100, int(payload.get("progress_percent") or 0)))
+        resource.progress_percent = progress_percent
+        resource.learning_status = derive_resource_status(progress_percent)
+        resource.last_studied_at = datetime.utcnow() if progress_percent > 0 else resource.last_studied_at
+        resource.completed_at = datetime.utcnow() if progress_percent >= 100 else None
+    if "is_favorited" in payload:
+        resource.is_favorited = bool(payload.get("is_favorited"))
+    if isinstance(payload.get("interaction_state"), dict):
+        merged_state = dict(resource.interaction_state or {})
+        merged_state.update(payload["interaction_state"])
+        resource.interaction_state = merged_state
     db.commit()
-    return {
-        "id": resource.id,
-        "learning_status": resource.learning_status,
-        "progress_percent": resource.progress_percent,
-        "completed_at": str(resource.completed_at) if resource.completed_at else None
-    }
+    db.refresh(resource)
+    return _serialize_generated_resource(resource)
 
 
 @app.delete("/api/resources/{resource_id}")
 def delete_resource(resource_id: int, user_id: int, db: Session = Depends(get_db)):
-    resource = db.query(GeneratedResource).filter(
-        GeneratedResource.id == resource_id,
-        GeneratedResource.user_id == user_id
-    ).first()
+    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == user_id).first()
     if not resource:
         raise HTTPException(status_code=404, detail="资源不存在")
     db.delete(resource)

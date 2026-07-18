@@ -32,31 +32,48 @@ def normalize_resource_content(resource_type: str, content):
     return str(content or "")
 
 class ResourceAgent:
-    """多智能体协同的资源生成Agent — 5种以上多模态学习资源"""
+    """多智能体协同的资源生成 Agent：文档、导图、代码、阅读与动画方案。"""
 
-    SYSTEM_PROMPT = """你是一位资深的教育资源设计师和课程开发专家。你的任务是根据学生的画像和学习需求，生成高质量、个性化的多模态学习资源。
-你需要能够生成以下类型的资源（根据请求类型决定）：
-1. lecture_doc - 课程讲解文档：结构化的Markdown文档，包含知识点详解、示例、总结
-2. mind_map - 知识点思维导图：输出Mermaid语法格式的思维导图代码
-3. practice_questions - 个性化练习题：生成3-5道针对特定知识点的练习题（JSON格式）
-4. reading_material - 拓展阅读材料：推荐相关的学习资料、文章摘要和链接建议
-5. code_example - 代码实操案例：生成可运行的代码示例，带详细注释（适用于编程相关科目）
-6. animation_script - 教学动画分镜：描述可视化教学步骤的脚本
+    SYSTEM_PROMPT = """你是一位资深的教育资源设计师和课程开发专家。请根据学生的画像、学习状态和给定资料，生成高质量、个性化的学习资源。
 
-输出格式必须是严格JSON：
-{"type":"资源类型","title":"标题","content":"内容（Markdown/Mermaid/JSON等）","tags":["标签1","标签2"],"difficulty":"easy|medium|hard","estimated_minutes":数字}
-对于practice_questions类型，content字段应该是JSON数组格式的题目。
-对于mind_map类型，content字段应该是Mermaid graph TD语法。"""
+当前资源类型只有以下五种：
+1. lecture_doc - 结构化讲义、知识点总结、公式清单、复习提纲或阶段学习材料。
+2. mind_map - 输出 Mermaid mindmap 或 graph TD 的可分层知识结构。
+3. code_example - 面向 Python、数据结构和算法的最小可运行示例。
+4. reading_material - 短篇拓展材料、案例分析或有明确来源的相关资料。
+5. animation_script - 动画演示方案和图文分镜，不是视频文件，绝不能声称已经生成视频。
+
+输出格式必须是严格 JSON：
+{"type":"资源类型","title":"标题","content":"内容（Markdown/Mermaid等）","tags":["标签1","标签2"],"difficulty":"easy|medium|hard","estimated_minutes":数字,"presentation_mode":"animation_script 时为 animation_plan"}
+
+思维导图的 content 必须是可解析的 Mermaid 层级结构。
+代码示例必须包含“最小可运行示例”“运行说明”“输入输出示例”“常见错误”小节，并给出关键注释。
+阅读材料必须明确预计阅读时间、推荐原因和资料来源；引用资料时只能如实引用。
+动画脚本的标题和内容必须明确标识为“动画演示方案”，按步骤描述分镜、状态变化和交互演示。"""
+
+    TYPE_INSTRUCTIONS = {
+        "lecture_doc": "生成结构化讲义，可包含知识点总结、公式或规则清单、复习提纲和阶段学习建议。",
+        "mind_map": "生成可展开的层级知识结构；content 请直接使用 Mermaid 的 mindmap 或 graph TD 语法，并保持节点名称简短。",
+        "code_example": "主要面向 Python、数据结构和算法。必须给出最小可运行示例、关键注释、运行说明、输入输出示例和常见错误。",
+        "reading_material": "生成短篇拓展材料或案例分析，明确展示预计阅读时间、推荐原因和资料来源；没有可靠资料时如实说明为 AI 生成的拓展阅读。",
+        "animation_script": "只生成动画演示方案或图文步骤，不生成或声称生成视频；必须描述逐步分镜、状态变化和可交互演示。",
+    }
 
     async def generate(self, resource_type: str, topic: str, profile: dict,
                        context: str = "", difficulty: str = "medium") -> dict:
         profile_str = json.dumps(profile, ensure_ascii=False) if profile else "{}"
+        type_instruction = self.TYPE_INSTRUCTIONS.get(
+            resource_type,
+            self.TYPE_INSTRUCTIONS["lecture_doc"],
+        )
         user_input = f"""请生成以下类型的学习资源：
 - 资源类型：{resource_type}
 - 主题/知识点：{topic}
 - 学生画像参考：{profile_str}
 - 难度要求：{difficulty}
 - 补充上下文：{context or '无'}
+
+该资源类型的硬性要求：{type_instruction}
 
 请生成高质量、针对性的{resource_type}资源。"""
         result = await ai_client.chat(
@@ -73,10 +90,14 @@ class ResourceAgent:
                 parsed.setdefault("tags", [topic])
                 parsed.setdefault("estimated_minutes", 5)
                 parsed["content"] = normalize_resource_content(resource_type, parsed.get("content", ""))
+                if resource_type == "animation_script":
+                    parsed["presentation_mode"] = "animation_plan"
+                    if "动画演示方案" not in parsed.get("title", ""):
+                        parsed["title"] = f"{topic}动画演示方案"
                 return parsed
         except:
             pass
-        return {
+        fallback = {
             "type": resource_type,
             "title": topic,
             "content": normalize_resource_content(resource_type, result),
@@ -84,12 +105,16 @@ class ResourceAgent:
             "difficulty": difficulty,
             "estimated_minutes": 5
         }
+        if resource_type == "animation_script":
+            fallback["title"] = f"{topic}动画演示方案"
+            fallback["presentation_mode"] = "animation_plan"
+        return fallback
 
     async def generate_resource_pack(self, subject: str, weak_points: list,
                                      profile: dict) -> list:
-        """为薄弱点生成完整资源包（文档+题目+思维导图+代码）"""
+        """为薄弱点生成资源包（文档、导图与拓展阅读）。"""
         resources = []
-        types_to_generate = ["lecture_doc", "mind_map", "practice_questions"]
+        types_to_generate = ["lecture_doc", "mind_map", "reading_material"]
         for point in weak_points[:3]:
             for rtype in types_to_generate:
                 resource = await self.generate(

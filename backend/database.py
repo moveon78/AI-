@@ -257,6 +257,18 @@ def _run_lightweight_migrations():
                 connection.execute(text("ALTER TABLE generated_resources ADD COLUMN last_studied_at DATETIME"))
             if "completed_at" not in resource_columns:
                 connection.execute(text("ALTER TABLE generated_resources ADD COLUMN completed_at DATETIME"))
+            if "generation_params" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN generation_params JSON"))
+            if "related_knowledge_points" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN related_knowledge_points JSON"))
+            if "generation_reason" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN generation_reason TEXT DEFAULT ''"))
+            if "source_path" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN source_path VARCHAR"))
+            if "is_favorited" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN is_favorited BOOLEAN DEFAULT 0"))
+            if "interaction_state" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN interaction_state JSON"))
 
     if "course_materials" in table_names:
         material_columns = {column["name"] for column in inspector.get_columns("course_materials")}
@@ -447,6 +459,12 @@ class GeneratedResource(Base):
     source_agent = Column(String)
     citations = Column(JSON, default=list)
     workflow_id = Column(String, nullable=True, index=True)
+    generation_params = Column(JSON, default=dict)
+    related_knowledge_points = Column(JSON, default=list)
+    generation_reason = Column(Text, default="")
+    source_path = Column(String, nullable=True)
+    is_favorited = Column(Boolean, default=False, index=True)
+    interaction_state = Column(JSON, default=dict)
     learning_status = Column(String, default="active", index=True)  # active / in_progress / completed
     progress_percent = Column(Integer, default=0)
     last_studied_at = Column(DateTime, nullable=True)

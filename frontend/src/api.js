@@ -313,6 +313,7 @@ export default {
   clearConversationHistory: (userId, params) => api.delete(`/conversations/${userId}`, withSilentError({ params })),
 
   generateResource: (data) => api.post('/resources/generate', data),
+  getResourceContext: (userId, params) => api.get(`/resources/context/${userId}`, { params }),
   getUserResources: (userId, params) => api.get(`/resources/${userId}`, { params }),
   getResourceDetail: (resourceId, userId) => api.get(`/resources/detail/${resourceId}`, { params: { user_id: userId } }),
   updateResourceProgress: (resourceId, data) => api.post(`/resources/${resourceId}/progress`, data, withSilentError()),
