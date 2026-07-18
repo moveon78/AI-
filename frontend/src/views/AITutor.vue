@@ -310,6 +310,7 @@ async function sendTutorMessage(msg, assistantIndex = null) {
     messages.value.push({ role: 'assistant', content: '', citations: [], workflow_id: '', streaming: true })
   }
 
+  persistConversation()
   streaming.value = true
   retryPrompt.value = ''
   scrollToBottom()
@@ -358,7 +359,27 @@ async function sendTutorMessage(msg, assistantIndex = null) {
     }
   } finally {
     streaming.value = false
+    persistConversation()
   }
+}
+
+function persistConversation() {
+  if (!user.value.id) return
+  const savedMessages = messages.value
+    .filter(item => !item.streaming)
+    .map(item => ({
+      role: item.role,
+      content: item.content || '',
+      citations: item.citations || [],
+      workflow_id: item.workflow_id || null
+    }))
+  api.ensureConversation(user.value.id, {
+    scenario: 'tutor',
+    title: 'AI 智能辅导',
+    subject: selectedSubject.value || null,
+    context_summary: contextNote.value || '',
+    messages: savedMessages
+  }).catch(() => {})
 }
 
 function retryLastPrompt() {

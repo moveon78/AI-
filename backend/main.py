@@ -2512,11 +2512,14 @@ def ensure_conversation(user_id: int, body: dict, db: Session = Depends(get_db))
     subject = body.get("subject")
     context_summary = body.get("context_summary")
     initial_messages = body.get("initial_messages", [])
+    saved_messages = body.get("messages")
     extra = body.get("extra", {})
     conversation = get_or_create_conversation(
         db, user_id, scenario, conversation_key, title, subject, context_summary, initial_messages, extra
     )
-    if initial_messages and not (conversation.messages or []):
+    if isinstance(saved_messages, list):
+        conversation.messages = normalize_chat_messages(saved_messages)[-40:]
+    elif initial_messages and not (conversation.messages or []):
         conversation.messages = normalize_chat_messages(initial_messages)
     conversation.updated_at = datetime.utcnow()
     db.commit()
