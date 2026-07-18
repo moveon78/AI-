@@ -59,7 +59,7 @@ test('建议提问只在空会话时以最多三项显示', () => {
 })
 
 test('消息循环中的助手回复就近提供必要操作', () => {
-  const messageLoop = source.match(/<div v-for="\(msg, index\) in messages"[\s\S]*?<\/div>\s*<div v-if="loading/)?.[0] || ''
+  const messageLoop = source.match(/<div v-for="\(msg, index\) in messages"[^>]*class="chat-row"[^>]*>[\s\S]*?<\/div>\s*<\/div>/)?.[0] || ''
   const assistantMessageBlock = messageLoop.match(/<template v-if="msg\.role === 'assistant'[\s\S]*?<\/template>/)?.[0] || ''
 
   assert.match(messageLoop, /<div v-for="\(msg, index\) in messages"/)
