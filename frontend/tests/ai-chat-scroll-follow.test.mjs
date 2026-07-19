@@ -5,8 +5,7 @@ import test from 'node:test'
 const files = [
   '../src/views/AITutor.vue',
   '../src/views/KnowledgeExploration.vue',
-  '../src/components/QuestionFollowupDialog.vue',
-  '../src/views/ProfileChat.vue'
+  '../src/components/QuestionFollowupDialog.vue'
 ]
 
 test('所有 AI 聊天窗口在阅读历史时停止强制滚动', () => {
@@ -17,4 +16,10 @@ test('所有 AI 聊天窗口在阅读历史时停止强制滚动', () => {
     assert.match(source, /clientHeight\s*<=\s*72/, `${file} 应根据距底部阈值判断跟随`)
     assert.match(source, /scrollToLatest/, `${file} 应提供回到最新操作`)
   }
+})
+
+test('学习画像以单题抽屉推进，不保留会与阅读位置冲突的常驻聊天流', () => {
+  const source = readFileSync(new URL('../src/views/ProfileChat.vue', import.meta.url), 'utf8')
+  assert.match(source, /el-drawer/)
+  assert.match(source, /每次只回答一个问题/)
 })

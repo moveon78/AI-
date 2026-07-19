@@ -12,12 +12,14 @@ import io
 import random
 import re
 import uuid
+from pathlib import Path
+import zipfile
 
 from database import (
     get_db, init_db, SessionLocal, User, Question, QuestionBank, PracticeRecord, LearningProgress, LearningDiagnosis, ReviewTask, ReviewHistory,
     StudentProfile, LearningPath, GeneratedResource, ImportRecord,
-    CourseMaterial, KnowledgeChunk, AgentWorkflowLog, LearningEvaluation, ChatConversation,
-    KnowledgeTree, KnowledgeCard, KnowledgeCardMessage, TutorKnowledgeCard
+    CourseMaterial, KnowledgeChunk, AgentWorkflowLog, LearningEvaluation, ChatConversation, WrongQuestion, TutorAttachment,
+    KnowledgeTree, KnowledgeCard, KnowledgeCardMessage, TutorKnowledgeCard, KnowledgeGraphAnnotation
 )
 from question_bank_seed import ensure_extended_question_bank, backfill_question_categories, infer_question_category
 from schemas import (
@@ -64,6 +66,60 @@ async def handle_xfyun_service_error(_: Request, exc: XFYunServiceError):
 def get_xfyun_integration_status():
     """Report configuration state only; credentials are never exposed."""
     return ai_client.status()
+
+
+def _serialize_knowledge_graph_annotation(item: KnowledgeGraphAnnotation) -> dict:
+    return {
+        "id": item.id,
+        "course_key": item.course_key,
+        "entry_key": item.entry_key,
+        "entry_type": item.entry_type,
+        "payload": item.payload or {},
+        "source": item.source,
+        "confidence": round(float(item.confidence or 0), 2),
+        "review_status": item.review_status,
+        "created_at": item.created_at.isoformat() if item.created_at else None,
+        "updated_at": item.updated_at.isoformat() if item.updated_at else None,
+    }
+
+
+@app.get("/api/knowledge-graph/{user_id}/annotations")
+def get_knowledge_graph_annotations(user_id: int, course_key: str, db: Session = Depends(get_db)):
+    items = db.query(KnowledgeGraphAnnotation).filter(
+        KnowledgeGraphAnnotation.user_id == user_id,
+        KnowledgeGraphAnnotation.course_key == course_key,
+        KnowledgeGraphAnnotation.review_status != "rejected",
+    ).order_by(KnowledgeGraphAnnotation.updated_at.desc()).all()
+    return {"items": [_serialize_knowledge_graph_annotation(item) for item in items]}
+
+
+@app.post("/api/knowledge-graph/{user_id}/annotations")
+def upsert_knowledge_graph_annotation(user_id: int, body: dict, db: Session = Depends(get_db)):
+    course_key = str(body.get("course_key") or "").strip()
+    entry_key = str(body.get("entry_key") or "").strip()
+    entry_type = str(body.get("entry_type") or "node").strip()
+    if not course_key or not entry_key or entry_type not in {"node", "relation"}:
+        raise HTTPException(status_code=400, detail="请提供课程、节点或关系标识")
+    if not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+    item = db.query(KnowledgeGraphAnnotation).filter(
+        KnowledgeGraphAnnotation.user_id == user_id,
+        KnowledgeGraphAnnotation.course_key == course_key,
+        KnowledgeGraphAnnotation.entry_key == entry_key,
+    ).first()
+    if not item:
+        item = KnowledgeGraphAnnotation(user_id=user_id, course_key=course_key, entry_key=entry_key)
+        db.add(item)
+    item.entry_type = entry_type
+    item.payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+    item.source = str(body.get("source") or "AI 生成")[:300]
+    item.confidence = max(0.0, min(float(body.get("confidence") or 0.5), 1.0))
+    requested_status = str(body.get("review_status") or "pending_review")
+    item.review_status = requested_status if requested_status in {"pending_review", "approved", "rejected"} else "pending_review"
+    item.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(item)
+    return _serialize_knowledge_graph_annotation(item)
 
 FALLBACK_RECOMMENDATION_LIBRARY = {
     "Python": {
@@ -230,7 +286,19 @@ def extract_upload_text(filename: str, content: bytes) -> tuple[str, str]:
         return decode_text_file(content), "markdown"
     if lowered.endswith(".txt"):
         return decode_text_file(content), "txt"
-    raise HTTPException(status_code=400, detail="仅支持 .md / .markdown / .txt / .pdf 课程资料")
+    if lowered.endswith(".docx") or lowered.endswith(".pptx"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                names = [name for name in archive.namelist() if name.endswith(".xml") and (
+                    name.startswith("word/") or name.startswith("ppt/slides/")
+                )]
+                xml_text = "\n".join(archive.read(name).decode("utf-8", errors="ignore") for name in names)
+            plain = re.sub(r"<[^>]+>", " ", xml_text)
+            plain = re.sub(r"\s+", " ", plain).strip()
+            return plain, "docx" if lowered.endswith(".docx") else "pptx"
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Office 文档解析失败: {exc}")
+    raise HTTPException(status_code=400, detail="仅支持 .md / .markdown / .txt / .pdf / .docx / .pptx 课程资料")
 
 
 def search_knowledge_chunks(db: Session, user_id: int | None, query: str,
@@ -2199,10 +2267,151 @@ def submit_review_task(task_id: int, payload: ReviewSubmit, db: Session = Depend
         time_spent=max(0, int(payload.time_spent or 0)),
     )
     db.add(history)
+    if task.source_type == "question" and task.question_id:
+        archived = db.query(WrongQuestion).filter(
+            WrongQuestion.user_id == payload.user_id, WrongQuestion.question_id == task.question_id
+        ).first()
+        if archived and is_correct is True:
+            archived.correct_streak = max(int(archived.correct_streak or 0), 1)
+            archived.last_correct_at = datetime.utcnow()
+            archived.mastery_status = "mastered" if schedule.completed else "pending_consolidation"
+    # 复盘完成后立即补充未确认画像；已确认结论会由画像保护策略保留。
+    db.flush()
+    student_profile = db.query(StudentProfile).filter(StudentProfile.user_id == payload.user_id).first()
+    if student_profile and (student_profile.portrait_settings or {}).get("auto_update", True):
+        if _refresh_profile_from_learning_data(student_profile, payload.user_id, db):
+            student_profile.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(task)
     db.refresh(history)
     return {"task": _serialize_review_task(task, include_solution=True), "history": {"id": history.id, "user_answer": history.user_answer, "answer_data": grading["answer_data"], "is_correct": history.is_correct, "score": history.score, "grading_detail": grading["grading_detail"], "rating": history.rating, "time_spent": history.time_spent, "reviewed_at": history.reviewed_at.isoformat()}}
+
+def _question_bank_path(db: Session, user_id: int, question: Question) -> str:
+    if not question.question_bank_id:
+        return f"系统题库 / {question.subject or '未分类'}"
+    node = db.query(QuestionBank).filter(
+        QuestionBank.id == question.question_bank_id,
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_(None),
+    ).first()
+    if not node:
+        return f"我的题库 / {question.subject or '未分类'}"
+    names, current = [node.name], node
+    while current.parent_id:
+        current = db.query(QuestionBank).filter(QuestionBank.id == current.parent_id).first()
+        if not current:
+            break
+        names.append(current.name)
+    return "我的题库 / " + " / ".join(reversed(names))
+
+
+def _is_unsatisfactory_answer(question: Question, grading: dict) -> bool:
+    if normalize_question_type(question.question_type) != "short_answer":
+        return grading.get("is_correct") is False
+    detail = grading.get("grading_detail") or {}
+    total = float(detail.get("total_score") or 0)
+    return total <= 0 or float(grading.get("score") or 0) < total * 0.6
+
+
+def _wrong_reason(question: Question, grading: dict) -> str:
+    detail = grading.get("grading_detail") or {}
+    if detail.get("subjective"):
+        missing = [item.get("point") for item in detail.get("rubric_results") or [] if not item.get("matched")]
+        return f"简答题未达到及格标准，遗漏评分点：{'、'.join(filter(None, missing[:3])) or '请对照参考答案补全关键步骤'}"
+    rule = detail.get("rule") or "基础判分未通过"
+    return f"本次未通过{rule}判分，请对照标准答案与解析检查知识点。"
+
+
+def _sync_wrong_question_archive(db: Session, user_id: int, question: Question, grading: dict, user_answer: str) -> WrongQuestion | None:
+    entry = db.query(WrongQuestion).filter(
+        WrongQuestion.user_id == user_id, WrongQuestion.question_id == question.id
+    ).first()
+    unsatisfactory = _is_unsatisfactory_answer(question, grading)
+    now = datetime.utcnow()
+    if unsatisfactory:
+        if not entry:
+            entry = WrongQuestion(user_id=user_id, question_id=question.id, error_count=0)
+            db.add(entry)
+        entry.user_answer = user_answer
+        entry.correct_answer = question.correct_answer or ""
+        entry.error_time = now
+        entry.question_type = normalize_question_type(question.question_type)
+        entry.subject = question.subject or ""
+        entry.question_bank_path = _question_bank_path(db, user_id, question)
+        entry.knowledge_point = question.category or question.source_topic or question.title or ""
+        entry.error_count = int(entry.error_count or 0) + 1
+        entry.latest_error_reason = _wrong_reason(question, grading)
+        entry.mastery_status = "needs_reinforcement"
+        entry.correct_streak = 0
+        return entry
+    if entry:
+        entry.correct_streak = int(entry.correct_streak or 0) + 1
+        entry.last_correct_at = now
+        entry.mastery_status = "mastered" if entry.correct_streak >= 2 else "pending_consolidation"
+    return entry
+
+
+def _serialize_wrong_question(entry: WrongQuestion) -> dict:
+    question = entry.question
+    return {
+        "id": entry.id, "question_id": entry.question_id,
+        "title": question.title if question else "已删除题目",
+        "content": question.content if question else "",
+        "explanation": question.explanation if question else "",
+        "user_answer": entry.user_answer, "correct_answer": entry.correct_answer,
+        "error_time": entry.error_time.isoformat() if entry.error_time else None,
+        "question_type": entry.question_type, "subject": entry.subject or "",
+        "question_bank_path": entry.question_bank_path or "", "knowledge_point": entry.knowledge_point or "",
+        "error_count": entry.error_count or 0, "latest_error_reason": entry.latest_error_reason or "",
+        "mastery_status": entry.mastery_status or "needs_reinforcement", "correct_streak": entry.correct_streak or 0,
+    }
+
+
+@app.get("/api/wrong-questions/{user_id}")
+def get_wrong_questions(user_id: int, subject: Optional[str] = None, question_bank_path: Optional[str] = None,
+                        knowledge_point: Optional[str] = None, question_type: Optional[str] = None,
+                        mastery_status: Optional[str] = None, db: Session = Depends(get_db)):
+    query = db.query(WrongQuestion).filter(WrongQuestion.user_id == user_id)
+    for column, value in ((WrongQuestion.subject, subject), (WrongQuestion.question_bank_path, question_bank_path),
+                          (WrongQuestion.knowledge_point, knowledge_point), (WrongQuestion.question_type, question_type),
+                          (WrongQuestion.mastery_status, mastery_status)):
+        if value:
+            query = query.filter(column == value)
+    items = query.order_by(WrongQuestion.error_time.desc()).all()
+    return {"items": [_serialize_wrong_question(item) for item in items]}
+
+
+@app.post("/api/wrong-questions/{wrong_id}/review")
+def add_wrong_question_to_review(wrong_id: int, user_id: int, db: Session = Depends(get_db)):
+    entry = db.query(WrongQuestion).filter(WrongQuestion.id == wrong_id, WrongQuestion.user_id == user_id).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="错题不存在或无权访问")
+    task = _ensure_review_task(db, user_id, "question", str(entry.question_id), force_due=True)
+    db.commit()
+    return {"task": _serialize_review_task(task)}
+
+
+@app.post("/api/wrong-questions/{wrong_id}/analyze")
+async def analyze_wrong_question(wrong_id: int, user_id: int, db: Session = Depends(get_db)):
+    entry = db.query(WrongQuestion).filter(WrongQuestion.id == wrong_id, WrongQuestion.user_id == user_id).first()
+    if not entry or not entry.question:
+        raise HTTPException(status_code=404, detail="错题不存在或无权访问")
+    prompt = f"题目：{entry.question.content}\n学生答案：{entry.user_answer}\n标准答案：{entry.correct_answer}\n请用三句话分析错误原因、相关知识点和改进方法。"
+    analysis = await ai_client.chat("你是学习错因分析助手，只依据题目和答案给出简洁建议。", prompt, temperature=0.3, user_id=user_id)
+    entry.latest_error_reason = analysis[:1200]
+    db.commit()
+    return {"analysis": entry.latest_error_reason}
+
+
+@app.delete("/api/wrong-questions/{wrong_id}")
+def remove_wrong_question(wrong_id: int, user_id: int, db: Session = Depends(get_db)):
+    entry = db.query(WrongQuestion).filter(WrongQuestion.id == wrong_id, WrongQuestion.user_id == user_id).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="错题不存在或无权访问")
+    db.delete(entry)
+    db.commit()
+    return {"message": "已移出错题库"}
+
 
 @app.post("/api/practice/submit", response_model=PracticeResponse)
 async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = Depends(get_db)):
@@ -2215,6 +2424,8 @@ async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = 
     serialized_grading_detail = json.dumps(grading["grading_detail"], ensure_ascii=False)
     stored_answer = answer_display(grading["answer_data"], question.question_type)
     initial_ai_feedback = "AI 辅助评价将在基础评分后生成。" if normalize_question_type(question.question_type) == "short_answer" else None
+
+    _sync_wrong_question_archive(db, user_id, question, grading, stored_answer)
 
     # 先保存记录（不含AI分析），立即返回
     practice_record = PracticeRecord(
@@ -2238,10 +2449,15 @@ async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = 
         progress.correct_count += 1
     progress.accuracy_rate = progress.correct_count / progress.total_questions if progress.total_questions > 0 else 0
     progress.updated_at = datetime.utcnow()
+    db.flush()
+    student_profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if student_profile and (student_profile.portrait_settings or {}).get("auto_update", True):
+        if _refresh_profile_from_learning_data(student_profile, user_id, db):
+            student_profile.updated_at = datetime.utcnow()
     db.commit()
     db.refresh(practice_record)
 
-    if is_correct is False:
+    if _is_unsatisfactory_answer(question, grading):
         _ensure_review_task(db, user_id, "question", str(question.id), force_due=True)
         db.commit()
 
@@ -2561,38 +2777,213 @@ async def explain_question(question_id: int, db: Session = Depends(get_db)):
 
 # --- 学生画像 ---
 
+PORTRAIT_DIMENSIONS = {
+    "knowledge_base": {"label": "知识基础", "field": "knowledge_base"},
+    "cognitive_style": {"label": "认知风格", "field": "cognitive_style"},
+    "learning_pace": {"label": "学习节奏", "field": "learning_pace"},
+    "goal_orientation": {"label": "学习目标", "field": "goal_orientation"},
+    "error_tendency": {"label": "易错倾向", "field": "weak_points"},
+    "explanation_preference": {"label": "讲解偏好", "field": None},
+    "resource_preference": {"label": "资源偏好", "field": None},
+    "study_time": {"label": "学习时间", "field": None},
+}
+
+PORTRAIT_VALUE_TRANSLATIONS = {
+    "visual": "偏好图示与结构化呈现", "verbal": "偏好文字讲解", "active": "偏好边练边学",
+    "reflective": "偏好先理解再练习", "fast": "偏好快速推进", "slow": "偏好稳步吃透",
+    "exam": "以考试巩固为目标", "competition": "以竞赛提升为目标", "project": "以项目应用为目标",
+    "beginner": "基础起步阶段", "intermediate": "正在巩固基础", "advanced": "可进入综合应用",
+    "document": "偏好结构化文档", "mind_map": "偏好知识导图", "code": "偏好可运行示例",
+    "reading": "偏好短篇拓展阅读", "animation": "偏好分步动画演示",
+}
+
+
+def _portrait_defaults() -> dict:
+    return {
+        key: {"value": "待了解", "evidence": [], "confidence": 0.0, "confirmed": False, "updated_at": None}
+        for key in PORTRAIT_DIMENSIONS
+    }
+
+
+def _portrait_dimensions(profile: StudentProfile) -> dict:
+    dimensions = _portrait_defaults()
+    saved = profile.portrait_dimensions or {}
+    for key in dimensions:
+        if isinstance(saved.get(key), dict):
+            dimensions[key].update(saved[key])
+    # 兼容原有画像数据，并让老用户无需重新填写即可看到已有结论。
+    for key, meta in PORTRAIT_DIMENSIONS.items():
+        field = meta["field"]
+        legacy = getattr(profile, field, None) if field else None
+        if dimensions[key]["value"] == "待了解" and legacy:
+            if isinstance(legacy, list):
+                legacy = "、".join(str(item) for item in legacy if item)
+            elif isinstance(legacy, dict):
+                legacy = "；".join(f"{name}：{value}" for name, value in legacy.items())
+            dimensions[key]["value"] = _portrait_display_value(legacy)
+            dimensions[key]["evidence"] = ["来自已保存的学习画像"]
+            dimensions[key]["confidence"] = 0.55
+    return dimensions
+
+
+def _portrait_display_value(value) -> str:
+    if value is None or value == "":
+        return "待了解"
+    raw = str(value).strip()
+    return PORTRAIT_VALUE_TRANSLATIONS.get(raw.lower(), raw)
+
+
+def _apply_portrait_dimension_update(profile: StudentProfile, dimension: str, value, reason: str,
+                                      confidence: float, source: str = "auto", confirmed: Optional[bool] = None) -> bool:
+    """写入画像并保留依据。已确认维度仅允许用户主动修改，自动推断只留作历史建议。"""
+    if dimension not in PORTRAIT_DIMENSIONS:
+        raise ValueError("不支持的画像维度")
+    dimensions = _portrait_dimensions(profile)
+    current = dimensions[dimension]
+    display_value = _portrait_display_value(value)
+    history = list(profile.portrait_history or [])
+    protected = bool(current.get("confirmed")) and source != "manual"
+    event = {
+        "at": datetime.utcnow().isoformat(), "dimension": dimension, "source": source,
+        "reason": reason, "from": current.get("value", "待了解"), "to": display_value,
+        "applied": not protected,
+    }
+    if protected:
+        history.append(event)
+        profile.portrait_history = history[-80:]
+        return False
+    if current.get("value") == display_value and reason in (current.get("evidence") or []):
+        return False
+    current.update({
+        "value": display_value,
+        "evidence": [reason] + [item for item in current.get("evidence", []) if item != reason][:3],
+        "confidence": max(0.0, min(float(confidence or 0), 1.0)),
+        "updated_at": datetime.utcnow().isoformat(),
+    })
+    if confirmed is not None:
+        current["confirmed"] = bool(confirmed)
+    dimensions[dimension] = current
+    profile.portrait_dimensions = dimensions
+    history.append(event)
+    profile.portrait_history = history[-80:]
+    legacy_field = PORTRAIT_DIMENSIONS[dimension]["field"]
+    if legacy_field:
+        if dimension == "error_tendency":
+            profile.weak_points = [display_value] if display_value != "待了解" else []
+        else:
+            setattr(profile, legacy_field, display_value)
+    return True
+
+
+def _refresh_profile_from_learning_data(profile: StudentProfile, user_id: int, db: Session) -> bool:
+    """从既有学习流程提炼画像；不把单次行为覆盖用户确认的结论。"""
+    changed = False
+    practices = db.query(PracticeRecord).filter(PracticeRecord.user_id == user_id).order_by(PracticeRecord.created_at.desc()).limit(30).all()
+    wrongs = db.query(WrongQuestion).filter(WrongQuestion.user_id == user_id).order_by(WrongQuestion.error_time.desc()).limit(8).all()
+    reviews = db.query(ReviewHistory).filter(ReviewHistory.user_id == user_id).order_by(ReviewHistory.reviewed_at.desc()).limit(12).all()
+    resources = db.query(GeneratedResource).filter(GeneratedResource.user_id == user_id).order_by(GeneratedResource.created_at.desc()).limit(12).all()
+    path = db.query(LearningPath).filter(LearningPath.user_id == user_id, LearningPath.status == "active").order_by(LearningPath.updated_at.desc()).first()
+    tutor_messages = db.query(ChatConversation).filter(ChatConversation.user_id == user_id, ChatConversation.scenario == "tutor").count()
+
+    if practices:
+        correct = sum(1 for record in practices if record.is_correct)
+        level = "可进入综合应用" if correct / len(practices) >= 0.8 else "正在巩固基础" if correct / len(practices) >= 0.5 else "建议先补齐基础概念"
+        changed |= _apply_portrait_dimension_update(profile, "knowledge_base", level, "来自近期练习表现的综合判断", 0.62, "practice")
+        hour = practices[0].created_at.hour if practices[0].created_at else None
+        if hour is not None:
+            period = "上午" if hour < 12 else "下午" if hour < 18 else "晚上"
+            changed |= _apply_portrait_dimension_update(profile, "study_time", f"近期更常在{period}学习", "来自最近练习时间", 0.48, "practice")
+    if wrongs:
+        topics = []
+        for item in wrongs:
+            topic = item.knowledge_point or item.question_type or "同类知识点"
+            if topic and topic not in topics:
+                topics.append(topic)
+        changed |= _apply_portrait_dimension_update(profile, "error_tendency", f"易在{ '、'.join(topics[:2]) }出现疏漏", "来自错题库的近期归档", min(0.45 + len(wrongs) * 0.05, 0.85), "wrong_question")
+    if reviews:
+        mastered = sum(1 for item in reviews if item.rating in {"mastered", "easy"})
+        pace = "适合稳步拆分任务" if mastered < len(reviews) / 2 else "可以保持当前复盘节奏"
+        changed |= _apply_portrait_dimension_update(profile, "learning_pace", pace, "来自近期复盘完成情况", 0.58, "review")
+    if resources:
+        type_labels = {"document": "结构化文档", "mind_map": "知识导图", "code": "可运行代码", "reading": "拓展阅读", "animation": "分步动画演示"}
+        preferred = max(resources, key=lambda item: int(item.progress_percent or 0))
+        changed |= _apply_portrait_dimension_update(profile, "resource_preference", f"优先使用{type_labels.get(preferred.resource_type, '学习资源')}", "来自资源学习进度", 0.52, "resource")
+    if path:
+        changed |= _apply_portrait_dimension_update(profile, "goal_orientation", path.title or "完成当前学习路径", "来自当前学习路径阶段", 0.64, "learning_path")
+    if tutor_messages:
+        changed |= _apply_portrait_dimension_update(profile, "explanation_preference", "偏好结合 AI 问答逐步讲解", "来自 AI 辅导使用记录", 0.50, "ai_tutor")
+    return changed
+
+
+def _profile_recommendations(profile: StudentProfile) -> list[dict]:
+    if not (profile.portrait_settings or {}).get("personalized_recommendations", True):
+        return []
+    dimensions = _portrait_dimensions(profile)
+    return [
+        {"label": "更新学习路径", "description": f"围绕「{dimensions['goal_orientation']['value']}」安排下一阶段", "path": "/learning-plan"},
+        {"label": "生成学习资源", "description": f"优先准备{dimensions['resource_preference']['value']}", "path": "/resources"},
+        {"label": "继续 AI 辅导", "description": f"采用{dimensions['explanation_preference']['value']}", "path": "/tutor"},
+        {"label": "安排复盘", "description": "将易错知识点纳入复盘计划", "path": "/practice-center?tab=wrong"},
+    ]
+
+
+def _portrait_context_for_module(profile: StudentProfile | None) -> dict:
+    """提供给既有模块的短画像摘要，避免把完整历史或英文枚举塞入模型上下文。"""
+    if not profile:
+        return {}
+    dimensions = _portrait_dimensions(profile)
+    return {
+        "learning_portrait": {
+            PORTRAIT_DIMENSIONS[key]["label"]: value.get("value", "待了解")
+            for key, value in dimensions.items()
+            if value.get("value") not in {None, "", "待了解"}
+        }
+    }
+
+
+def _profile_payload(profile: StudentProfile) -> dict:
+    dimensions = _portrait_dimensions(profile)
+    complete = sum(1 for item in dimensions.values() if item.get("value") not in {None, "", "待了解"})
+    profile.profile_completeness = round(complete / len(PORTRAIT_DIMENSIONS), 2)
+    settings = {"auto_update": True, "personalized_recommendations": True, **(profile.portrait_settings or {})}
+    return {
+        "id": profile.id, "knowledge_base": profile.knowledge_base,
+        "cognitive_style": profile.cognitive_style, "learning_pace": profile.learning_pace,
+        "weak_points": profile.weak_points, "goal_orientation": profile.goal_orientation,
+        "subject_interests": profile.subject_interests, "chat_history": profile.chat_history or [],
+        "portrait_dimensions": dimensions, "portrait_history": profile.portrait_history or [],
+        "portrait_settings": settings, "profile_completeness": profile.profile_completeness,
+        "created_at": str(profile.created_at), "updated_at": str(profile.updated_at),
+        "recommendations": _profile_recommendations(profile),
+    }
+
 @app.get("/api/profile/{user_id}")
 def get_profile(user_id: int, db: Session = Depends(get_db)):
     profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
     if not profile:
         return {"exists": False, "profile": None}
-    return {
-        "exists": True,
-        "profile": {
-            "id": profile.id, "knowledge_base": profile.knowledge_base,
-            "cognitive_style": profile.cognitive_style, "learning_pace": profile.learning_pace,
-            "weak_points": profile.weak_points, "goal_orientation": profile.goal_orientation,
-            "subject_interests": profile.subject_interests,
-            "chat_history": profile.chat_history or [],
-            "profile_completeness": profile.profile_completeness,
-            "created_at": str(profile.created_at), "updated_at": str(profile.updated_at)
-        }
-    }
+    if (profile.portrait_settings or {}).get("auto_update", True):
+        if _refresh_profile_from_learning_data(profile, user_id, db):
+            profile.updated_at = datetime.utcnow()
+            db.commit()
+    payload = _profile_payload(profile)
+    db.commit()
+    return {"exists": True, "profile": payload}
 
 @app.post("/api/profile/{user_id}/init")
 async def init_profile(user_id: int, db: Session = Depends(get_db)):
     subjects_row = db.query(Question.subject).distinct().all()
     subjects = [s[0] for s in subjects_row]
-    result = await orchestrator.profile_agent.build_initial_profile(
-        db.query(User).filter(User.id == user_id).first().username, subjects)
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    result = await orchestrator.profile_agent.build_initial_profile(user.username, subjects)
     existing = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
     if existing:
-        existing.knowledge_base = result.get("updated_profile", {}).get("knowledge_base")
-        existing.cognitive_style = result.get("updated_profile", {}).get("cognitive_style")
-        existing.learning_pace = result.get("updated_profile", {}).get("learning_pace")
-        existing.weak_points = result.get("updated_profile", {}).get("weak_points", [])
-        existing.goal_orientation = result.get("updated_profile", {}).get("goal_orientation")
-        existing.subject_interests = result.get("updated_profile", {}).get("subject_interests", [])
+        for key, value in result.get("updated_profile", {}).items():
+            if key in PORTRAIT_DIMENSIONS and value:
+                _apply_portrait_dimension_update(existing, key, value, "来自画像初始化对话", 0.42, "init")
+        existing.subject_interests = result.get("updated_profile", {}).get("subject_interests", existing.subject_interests or [])
         existing.chat_history = [{"role": "assistant", "content": result.get("response", "")}]
         existing.updated_at = datetime.utcnow()
         db.commit()
@@ -2601,20 +2992,20 @@ async def init_profile(user_id: int, db: Session = Depends(get_db)):
         upd = result.get("updated_profile", {})
         profile = StudentProfile(
             user_id=user_id,
-            knowledge_base=upd.get("knowledge_base"),
-            cognitive_style=upd.get("cognitive_style"),
-            learning_pace=upd.get("learning_pace"),
-            weak_points=upd.get("weak_points", []),
-            goal_orientation=upd.get("goal_orientation"),
+            knowledge_base=upd.get("knowledge_base"), cognitive_style=upd.get("cognitive_style"),
+            learning_pace=upd.get("learning_pace"), weak_points=upd.get("weak_points", []), goal_orientation=upd.get("goal_orientation"),
             subject_interests=upd.get("subject_interests", []),
             chat_history=[{"role": "assistant", "content": result.get("response", "")}],
             profile_completeness=0.1
         )
         db.add(profile)
+        for key, value in upd.items():
+            if key in PORTRAIT_DIMENSIONS and value:
+                _apply_portrait_dimension_update(profile, key, value, "来自画像初始化对话", 0.42, "init")
         db.commit()
         db.refresh(profile)
     return {"profile_id": profile.id, "initial_message": result.get("response", ""),
-            "next_questions": result.get("next_questions", [])}
+            "next_questions": result.get("next_questions", [])[:1]}
 
 @app.post("/api/profile/{user_id}/chat")
 async def profile_chat(user_id: int, body: dict, db: Session = Depends(get_db)):
@@ -2639,27 +3030,110 @@ async def profile_chat(user_id: int, body: dict, db: Session = Depends(get_db)):
     history.append({"role": "user", "content": message})
     history.append({"role": "assistant", "content": result.get("response", "")})
     upd = result.get("updated_profile", {})
-    if upd.get("knowledge_base"):
-        profile.knowledge_base = upd["knowledge_base"]
-    if upd.get("cognitive_style"):
-        profile.cognitive_style = upd["cognitive_style"]
-    if upd.get("learning_pace"):
-        profile.learning_pace = upd["learning_pace"]
-    if upd.get("weak_points"):
-        profile.weak_points = upd["weak_points"]
-    if upd.get("goal_orientation"):
-        profile.goal_orientation = upd["goal_orientation"]
+    for key, value in upd.items():
+        if key in PORTRAIT_DIMENSIONS and value:
+            _apply_portrait_dimension_update(profile, key, value, "来自本轮画像对话", 0.72, "chat")
     if upd.get("subject_interests"):
         profile.subject_interests = upd["subject_interests"]
     profile.chat_history = history[-20:]
-    filled = sum(1 for v in [profile.knowledge_base, profile.cognitive_style, profile.learning_pace,
-                              profile.goal_orientation] if v)
-    profile.profile_completeness = min(filled / 4.0, 1.0)
+    _refresh_profile_from_learning_data(profile, user_id, db)
+    profile.profile_completeness = sum(1 for item in _portrait_dimensions(profile).values() if item.get("value") != "待了解") / len(PORTRAIT_DIMENSIONS)
     profile.updated_at = datetime.utcnow()
     db.commit()
-    return {"response": result.get("response", ""), "updated_profile": current,
-            "next_questions": result.get("next_questions", []),
+    return {"response": result.get("response", ""), "updated_profile": _profile_payload(profile),
+            "next_questions": result.get("next_questions", [])[:1],
             "completeness": profile.profile_completeness}
+
+
+@app.put("/api/profile/{user_id}/dimensions/{dimension}")
+def update_profile_dimension(user_id: int, dimension: str, body: dict, db: Session = Depends(get_db)):
+    profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="画像不存在，请先初始化")
+    value = str(body.get("value", "")).strip()
+    if not value:
+        raise HTTPException(status_code=400, detail="请填写画像结论")
+    try:
+        _apply_portrait_dimension_update(profile, dimension, value, "用户主动填写或修改", 1.0, "manual", body.get("confirmed", False))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="不支持的画像维度")
+    profile.updated_at = datetime.utcnow()
+    db.commit()
+    return {"profile": _profile_payload(profile)}
+
+
+@app.post("/api/profile/{user_id}/dimensions/{dimension}/confirm")
+def confirm_profile_dimension(user_id: int, dimension: str, db: Session = Depends(get_db)):
+    profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="画像不存在")
+    dimensions = _portrait_dimensions(profile)
+    if dimension not in dimensions:
+        raise HTTPException(status_code=400, detail="不支持的画像维度")
+    dimensions[dimension]["confirmed"] = True
+    dimensions[dimension]["updated_at"] = datetime.utcnow().isoformat()
+    profile.portrait_dimensions = dimensions
+    profile.portrait_history = list(profile.portrait_history or [])[-79:] + [{"at": datetime.utcnow().isoformat(), "dimension": dimension, "source": "manual", "reason": "用户确认画像结论", "applied": True}]
+    profile.updated_at = datetime.utcnow()
+    db.commit()
+    return {"profile": _profile_payload(profile)}
+
+
+@app.patch("/api/profile/{user_id}/settings")
+def update_profile_settings(user_id: int, body: dict, db: Session = Depends(get_db)):
+    profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="画像不存在")
+    settings = {"auto_update": True, "personalized_recommendations": True, **(profile.portrait_settings or {})}
+    for key in ("auto_update", "personalized_recommendations"):
+        if key in body:
+            settings[key] = bool(body[key])
+    profile.portrait_settings = settings
+    profile.updated_at = datetime.utcnow()
+    db.commit()
+    return {"profile": _profile_payload(profile)}
+
+
+@app.post("/api/profile/{user_id}/refresh")
+def refresh_profile(user_id: int, db: Session = Depends(get_db)):
+    profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="画像不存在")
+    _refresh_profile_from_learning_data(profile, user_id, db)
+    profile.updated_at = datetime.utcnow()
+    db.commit()
+    return {"profile": _profile_payload(profile)}
+
+
+@app.get("/api/profile/{user_id}/export")
+def export_profile(user_id: int, db: Session = Depends(get_db)):
+    profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="画像不存在")
+    return {"exported_at": datetime.utcnow().isoformat(), "profile": _profile_payload(profile)}
+
+
+@app.post("/api/profile/{user_id}/reset")
+def reset_profile(user_id: int, db: Session = Depends(get_db)):
+    profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="画像不存在")
+    profile.knowledge_base = None
+    profile.cognitive_style = None
+    profile.learning_pace = None
+    profile.weak_points = []
+    profile.goal_orientation = None
+    profile.subject_interests = []
+    profile.chat_history = []
+    profile.portrait_dimensions = _portrait_defaults()
+    profile.portrait_history = [{"at": datetime.utcnow().isoformat(), "dimension": "all", "source": "manual", "reason": "用户重置画像", "applied": True}]
+    # 重置后由用户主动决定是否重新开启行为推断，避免旧记录立即把刚清空的画像填回去。
+    profile.portrait_settings = {"auto_update": False, "personalized_recommendations": True, **(profile.portrait_settings or {})}
+    profile.portrait_settings["auto_update"] = False
+    profile.profile_completeness = 0.0
+    profile.updated_at = datetime.utcnow()
+    db.commit()
+    return {"profile": _profile_payload(profile)}
 
 
 @app.post("/api/conversations/{user_id}/ensure")
@@ -2763,6 +3237,24 @@ def clear_conversation(user_id: int, scenario: str, conversation_key: Optional[s
 
 # --- 智能辅导（SSE流式） ---
 
+def _tutor_auto_learning_context(db: Session, user_id: int | None, subject: str | None) -> str:
+    if not user_id:
+        return ""
+    snapshot = get_resource_learning_context(user_id, subject, db)
+    recent = db.query(WrongQuestion).filter(WrongQuestion.user_id == user_id).order_by(WrongQuestion.error_time.desc()).limit(3).all()
+    portrait = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    portrait_values = _portrait_context_for_module(portrait).get("learning_portrait", {})
+    wrong = "、".join(item.knowledge_point or "" for item in recent if item.knowledge_point) or "暂无"
+    stage = snapshot.get("current_stage") or {}
+    return _compact_resource_text("\n".join([
+        f"当前科目：{snapshot.get('subject') or subject or '综合'}",
+        f"最近错题：{wrong}",
+        f"薄弱知识点：{'、'.join(item.get('topic') or '' for item in snapshot.get('weak_points') or []) or '暂无'}",
+        f"当前学习阶段：{stage.get('name') or '未设置'}",
+        f"关联知识点：{'、'.join(stage.get('topics') or []) or '暂无'}",
+        f"已确认学习画像：{'；'.join(f'{key}：{value}' for key, value in portrait_values.items()) or '暂无'}",
+    ]), 900)
+
 @app.post("/api/tutor/stream")
 async def tutor_stream(body: dict, db: Session = Depends(get_db)):
     question = body.get("question", "")
@@ -2774,11 +3266,15 @@ async def tutor_stream(body: dict, db: Session = Depends(get_db)):
     conversation_key = body.get("conversation_key")
     conversation_title = body.get("title")
     history = normalize_chat_messages(body.get("history", []))
+    attachment_ids = body.get("attachment_ids") or []
     workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
     chunks = search_knowledge_chunks(db, user_id, f"{question}\n{context}", subject, limit=4)
     citations = serialize_citations(chunks)
     rag_context = build_rag_context(chunks)
-    merged_context = "\n\n".join(part for part in [context, rag_context] if part)
+    attachment_context, attachment_citations = _tutor_attachment_context(db, user_id, attachment_ids, question, subject) if user_id else ("", [])
+    citations.extend(attachment_citations)
+    auto_learning_context = _tutor_auto_learning_context(db, user_id, subject)
+    merged_context = "\n\n".join(part for part in [auto_learning_context, context, rag_context, attachment_context] if part)
     chatdoc_file_ids = await get_chatdoc_ready_file_ids(db, user_id, subject)
     profile_fields = 0
     if isinstance(profile, dict):
@@ -3154,6 +3650,10 @@ def delete_knowledge_card(card_id: int, user_id: int, db: Session = Depends(get_
 RESOURCE_WORKBENCH_TYPES = {
     "lecture_doc", "mind_map", "code_example", "reading_material", "animation_script",
 }
+RESOURCE_GENERATION_CONTEXT_MAX_CHARS = 2600
+RESOURCE_RAG_CONTEXT_MAX_CHARS = 900
+RESOURCE_CHATDOC_CONTEXT_MAX_CHARS = 900
+RESOURCE_CLIENT_CONTEXT_MAX_CHARS = 360
 
 
 def _resource_unique_texts(values, limit: int = 10) -> list[str]:
@@ -3165,6 +3665,16 @@ def _resource_unique_texts(values, limit: int = 10) -> list[str]:
         if len(result) >= limit:
             break
     return result
+
+
+def _compact_resource_text(value: object, limit: int) -> str:
+    """Keep model context useful while leaving a safe Spark token budget for output."""
+    text_value = str(value or "").strip()
+    if len(text_value) <= limit:
+        return text_value
+    head = max(1, int(limit * 0.72))
+    tail = max(1, limit - head - 16)
+    return f"{text_value[:head]}\n…[上下文已压缩]…\n{text_value[-tail:]}"
 
 
 def _resource_stage(path: LearningPath | None) -> dict:
@@ -3188,19 +3698,83 @@ def _resource_path_label(stage: dict) -> str:
     return " / ".join(item for item in [stage.get("path_title"), stage.get("name")] if item)
 
 
+def _resource_question_bank_options(db: Session, user_id: int, subject: str = "") -> list[dict]:
+    """Expose the existing system question set and only the current user's banks."""
+    custom_nodes = db.query(QuestionBank).filter(
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_(None),
+        QuestionBank.node_type != "directory",
+    ).order_by(QuestionBank.updated_at.desc(), QuestionBank.id.desc()).all()
+    node_ids = [node.id for node in custom_nodes]
+    counts = dict(db.query(Question.question_bank_id, func.count(Question.id)).filter(
+        Question.question_bank_id.in_(node_ids) if node_ids else False,
+        Question.deleted_at.is_(None),
+    ).group_by(Question.question_bank_id).all()) if node_ids else {}
+    official_query = db.query(func.count(Question.id)).filter(
+        Question.question_bank_id.is_(None), Question.deleted_at.is_(None),
+    )
+    if subject:
+        official_query = official_query.filter(Question.subject == subject)
+    options = [{
+        "id": "official",
+        "scope": "official",
+        "label": f"官方题库{f' · {subject}' if subject else ''}",
+        "subject": subject,
+        "question_count": int(official_query.scalar() or 0),
+    }]
+    options.extend({
+        "id": node.id,
+        "scope": "custom",
+        "label": f"我的题库 · {node.name}",
+        "subject": node.subject,
+        "topic": node.topic or "",
+        "question_count": int(counts.get(node.id, 0)),
+    } for node in custom_nodes)
+    return options
+
+
+def _resource_selected_question_bank(db: Session, user_id: int, scope: str,
+                                     bank_id: object = None) -> tuple[str, QuestionBank | None]:
+    normalized_scope = str(scope or "all").strip().lower()
+    if normalized_scope not in {"official", "custom", "all"}:
+        normalized_scope = "all"
+    if normalized_scope != "custom":
+        return normalized_scope, None
+    try:
+        node_id = int(bank_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="请选择要依据的我的题库")
+    return normalized_scope, _active_user_bank(db, node_id, user_id)
+
+
 def _resource_recent_tutor_summary(conversation: ChatConversation | None) -> str:
     if not conversation:
         return ""
+
+    def plain_text(content: object) -> str:
+        value = str(content or "")
+        value = re.sub(r"```[\s\S]*?```", " ", value)
+        value = re.sub(r"!?(?:\[([^\]]*)\])\([^)]*\)", r"\1", value)
+        value = re.sub(r"[`*_#>~]", "", value)
+        return re.sub(r"\s+", " ", value).strip()
+
     pieces = []
-    for message in normalize_chat_messages(conversation.messages)[-6:]:
+    for message in normalize_chat_messages(conversation.messages)[-4:]:
         label = "学生" if message.get("role") == "user" else "AI 导师"
-        pieces.append(f"{label}：{str(message.get('content') or '')[:240]}")
-    return "\n".join(pieces)
+        content = plain_text(message.get("content"))
+        if content:
+            pieces.append(f"{label}：{content[:72]}")
+    return "；".join(pieces)[:220]
 
 
-def get_resource_learning_context(user_id: int, subject: Optional[str] = None, db: Session = Depends(get_db)):
+def get_resource_learning_context(user_id: int, subject: Optional[str] = None, db: Session = Depends(get_db),
+                                  question_bank_scope: str = "all", question_bank_id: object = None):
     if not db.query(User.id).filter(User.id == user_id).first():
         raise HTTPException(status_code=404, detail="用户不存在")
+
+    question_bank_scope, selected_bank = _resource_selected_question_bank(
+        db, user_id, question_bank_scope, question_bank_id
+    )
 
     latest_tutor = db.query(ChatConversation).filter(
         ChatConversation.user_id == user_id,
@@ -3211,12 +3785,27 @@ def get_resource_learning_context(user_id: int, subject: Optional[str] = None, d
         path_query = path_query.filter(LearningPath.subject == subject)
     path = path_query.order_by(LearningPath.updated_at.desc()).first()
 
-    resolved_subject = str(subject or "").strip() or str((latest_tutor.subject if latest_tutor else "") or "").strip() or str((path.subject if path else "") or "").strip()
+    resolved_subject = str((selected_bank.subject if selected_bank else "") or subject or "").strip() or str((latest_tutor.subject if latest_tutor else "") or "").strip() or str((path.subject if path else "") or "").strip()
+    if selected_bank:
+        path = db.query(LearningPath).filter(
+            LearningPath.user_id == user_id, LearningPath.subject == resolved_subject,
+        ).order_by(LearningPath.updated_at.desc()).first() or path
+
+    def apply_question_bank_scope(query):
+        if question_bank_scope == "official":
+            return query.filter(Question.question_bank_id.is_(None))
+        if selected_bank:
+            return query.filter(Question.question_bank_id.in_(
+                _user_bank_descendant_ids(db, selected_bank.id, user_id)
+            ))
+        return query
+
     wrong_query = db.query(PracticeRecord, Question).join(Question, PracticeRecord.question_id == Question.id).filter(
         PracticeRecord.user_id == user_id,
         PracticeRecord.is_correct.is_(False),
         Question.deleted_at.is_(None),
     )
+    wrong_query = apply_question_bank_scope(wrong_query)
     if resolved_subject:
         wrong_query = wrong_query.filter(Question.subject == resolved_subject)
     wrong_records = wrong_query.order_by(PracticeRecord.created_at.desc()).limit(6).all()
@@ -3239,6 +3828,13 @@ def get_resource_learning_context(user_id: int, subject: Optional[str] = None, d
         "topic": question.category or question.source_topic or question.title,
         "subject": question.subject or "",
     } for _, question in wrong_records]
+    bank_questions_query = apply_question_bank_scope(db.query(Question).filter(Question.deleted_at.is_(None)))
+    if resolved_subject:
+        bank_questions_query = bank_questions_query.filter(Question.subject == resolved_subject)
+    bank_topics = [
+        question.category or question.source_topic or question.title
+        for question in bank_questions_query.order_by(Question.created_at.desc()).limit(24).all()
+    ]
     reviews_query = db.query(ReviewTask).filter(ReviewTask.user_id == user_id, ReviewTask.status == "active")
     if resolved_subject:
         reviews_query = reviews_query.filter((ReviewTask.subject == resolved_subject) | (ReviewTask.subject.is_(None)))
@@ -3257,17 +3853,41 @@ def get_resource_learning_context(user_id: int, subject: Optional[str] = None, d
         "source": "ChatDoc" if material.chatdoc_file_id else "课程资料",
         "chatdoc_ready": str(material.chatdoc_status or "").lower() == "vectored",
     } for material in materials_query.order_by(CourseMaterial.updated_at.desc()).limit(6).all()]
-    topic_options = _resource_unique_texts([
-        *stage.get("topics", []),
-        *(item.get("topic") for item in weak_points),
+    topic_candidates = [
+        *bank_topics,
+        *(([selected_bank.topic, selected_bank.name]) if selected_bank else []),
         *(item.get("topic") for item in wrong_questions),
-        *(task.get("title") for task in reviews),
-    ])
+    ]
+    # Once a question bank is selected, its topic list must not leak unrelated
+    # learning-path or review names into the generation target selector.
+    if question_bank_scope == "all":
+        topic_candidates.extend([
+            *stage.get("topics", []),
+            *(item.get("topic") for item in weak_points),
+            *(task.get("title") for task in reviews),
+        ])
+    topic_options = _resource_unique_texts(topic_candidates)
     recent_tutor_summary = _resource_recent_tutor_summary(latest_tutor)
+    question_bank_options = _resource_question_bank_options(db, user_id, resolved_subject)
+    if question_bank_scope == "official":
+        selected_bank_payload = next((item for item in question_bank_options if item["scope"] == "official"), {
+            "id": "official", "scope": "official", "label": "官方题库", "subject": resolved_subject,
+        })
+        source_path = f"系统题库 / {resolved_subject or '全部科目'}"
+    elif selected_bank:
+        selected_bank_payload = next((item for item in question_bank_options if item["id"] == selected_bank.id), {
+            "id": selected_bank.id, "scope": "custom", "label": f"我的题库 · {selected_bank.name}", "subject": selected_bank.subject,
+        })
+        source_path = f"我的题库 / {selected_bank.name}"
+    else:
+        selected_bank_payload = {"id": "all", "scope": "all", "label": "当前学习状态", "subject": resolved_subject}
+        source_path = _resource_path_label(stage)
     return {
         "subject": resolved_subject,
         "current_stage": stage,
-        "source_path": _resource_path_label(stage),
+        "source_path": source_path,
+        "question_bank": selected_bank_payload,
+        "question_bank_options": question_bank_options,
         "weak_points": weak_points,
         "wrong_questions": wrong_questions,
         "reviews": reviews,
@@ -3294,15 +3914,17 @@ def _resource_prompt_context(context: dict) -> str:
     weak = "、".join(item.get("topic") or "" for item in context.get("weak_points") or []) or "暂无"
     wrong = "、".join(item.get("topic") or "" for item in context.get("wrong_questions") or []) or "暂无"
     reviews = "、".join(item.get("title") or "" for item in context.get("reviews") or []) or "暂无"
-    return "\n".join([
+    question_bank = context.get("question_bank") or {}
+    return _compact_resource_text("\n".join([
         f"当前科目：{context.get('subject') or '综合'}",
+        f"生成依据题库：{question_bank.get('label') or '当前学习状态'}",
         f"当前阶段：{stage.get('name') or '未设置'}",
         f"阶段知识点：{'、'.join(stage.get('topics') or []) or '暂无'}",
         f"薄弱知识点：{weak}",
         f"最近错题：{wrong}",
         f"待复盘：{reviews}",
         f"最近 AI 辅导：{context.get('recent_tutor_summary') or '暂无'}",
-    ])
+    ]), 1100)
 
 
 def _serialize_generated_resource(resource: GeneratedResource, include_content: bool = False) -> dict:
@@ -3330,6 +3952,7 @@ def _serialize_generated_resource(resource: GeneratedResource, include_content: 
         "progress_percent": resource.progress_percent or 0,
         "last_studied_at": str(resource.last_studied_at) if resource.last_studied_at else None,
         "completed_at": str(resource.completed_at) if resource.completed_at else None,
+        "deleted_at": str(resource.deleted_at) if resource.deleted_at else None,
         "created_at": str(resource.created_at),
     }
     if include_content:
@@ -3338,8 +3961,10 @@ def _serialize_generated_resource(resource: GeneratedResource, include_content: 
 
 
 @app.get("/api/resources/context/{user_id}")
-def get_resource_context_api(user_id: int, subject: Optional[str] = None, db: Session = Depends(get_db)):
-    return get_resource_learning_context(user_id, subject, db)
+def get_resource_context_api(user_id: int, subject: Optional[str] = None,
+                             question_bank_scope: str = "all", question_bank_id: Optional[int] = None,
+                             db: Session = Depends(get_db)):
+    return get_resource_learning_context(user_id, subject, db, question_bank_scope, question_bank_id)
 
 
 @app.post("/api/resources/generate")
@@ -3353,8 +3978,13 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
     difficulty = str(body.get("difficulty") or "medium").strip()
     if difficulty not in {"easy", "medium", "hard"}:
         difficulty = "medium"
-    context_snapshot = get_resource_learning_context(user_id, str(body.get("subject") or "").strip() or None, db)
-    subject = str(body.get("subject") or context_snapshot.get("subject") or "").strip() or None
+    requested_scope = str(body.get("question_bank_scope") or "all").strip().lower()
+    requested_bank_id = body.get("question_bank_id")
+    context_snapshot = get_resource_learning_context(
+        user_id, str(body.get("subject") or "").strip() or None, db,
+        requested_scope, requested_bank_id,
+    )
+    subject = str(context_snapshot.get("subject") or body.get("subject") or "").strip() or None
     topic = str(body.get("topic") or "").strip() or (context_snapshot.get("topic_options") or [""])[0]
     if not topic:
         raise HTTPException(status_code=400, detail="请先选择或输入目标知识点")
@@ -3366,7 +3996,7 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
         *(context_snapshot.get("current_stage", {}).get("topics") or []),
         *(item.get("topic") for item in context_snapshot.get("weak_points") or []),
     ])
-    source_path = str(body.get("source_path") or context_snapshot.get("source_path") or "").strip()
+    source_path = str(context_snapshot.get("source_path") or body.get("source_path") or "").strip()
     generation_reason = _resource_generation_reason(context_snapshot, topic)
     related_question_id = next((
         item.get("id") for item in context_snapshot.get("wrong_questions") or []
@@ -3375,14 +4005,18 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
             for candidate in (str(item.get("topic") or ""), str(item.get("title") or ""))
         )
     ), None)
+    stored_profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if stored_profile and (stored_profile.portrait_settings or {}).get("auto_update", True):
+        _refresh_profile_from_learning_data(stored_profile, user_id, db)
     profile = body.get("profile") if isinstance(body.get("profile"), dict) else {}
+    profile = {**_portrait_context_for_module(stored_profile), **profile}
     workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
     server_context = _resource_prompt_context(context_snapshot)
     if requested_minutes:
         server_context += f"\n资源预计学习时长：{requested_minutes} 分钟。请让内容规模与该时长相称。"
     chunks = search_knowledge_chunks(db, user_id, f"{topic}\n{server_context}", subject, limit=5)
     citations = serialize_citations(chunks)
-    rag_context = build_rag_context(chunks)
+    rag_context = _compact_resource_text(build_rag_context(chunks), RESOURCE_RAG_CONTEXT_MAX_CHARS)
     chatdoc_file_ids = await get_chatdoc_ready_file_ids(db, user_id, subject)
     chatdoc_context = ""
     if chatdoc_file_ids:
@@ -3394,8 +4028,11 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
                 temperature=0.1,
             ):
                 if event.get("content"):
-                    reference_parts.append(str(event["content"]))
-            chatdoc_context = "".join(reference_parts).strip()
+                    remaining = RESOURCE_CHATDOC_CONTEXT_MAX_CHARS - sum(len(part) for part in reference_parts)
+                    if remaining <= 0:
+                        break
+                    reference_parts.append(str(event["content"])[:remaining])
+            chatdoc_context = _compact_resource_text("".join(reference_parts), RESOURCE_CHATDOC_CONTEXT_MAX_CHARS)
         except XFYunServiceError:
             chatdoc_context = ""
     if chatdoc_context:
@@ -3411,7 +4048,12 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
             "snippet": chatdoc_context[:320],
             "source": "ChatDoc",
         } for material in chatdoc_materials)
-    merged_context = "\n\n".join(part for part in [server_context, str(body.get("context") or "").strip(), rag_context, chatdoc_context] if part)
+    merged_context = _compact_resource_text("\n\n".join(part for part in [
+        server_context,
+        _compact_resource_text(body.get("context"), RESOURCE_CLIENT_CONTEXT_MAX_CHARS),
+        rag_context,
+        chatdoc_context,
+    ] if part), RESOURCE_GENERATION_CONTEXT_MAX_CHARS)
 
     add_workflow_log(db, workflow_id, user_id, "resource", "学习状态", "LearningContext",
                      input_summary=topic, output_summary=generation_reason)
@@ -3433,6 +4075,9 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
         "expected_minutes": estimated_minutes,
         "current_stage": context_snapshot.get("current_stage", {}).get("name") or "",
         "question_id": related_question_id,
+        "question_bank_scope": context_snapshot.get("question_bank", {}).get("scope") or "all",
+        "question_bank_id": context_snapshot.get("question_bank", {}).get("id"),
+        "question_bank_name": context_snapshot.get("question_bank", {}).get("label") or "",
         "presentation_mode": resource.get("presentation_mode") or ("animation_plan" if resource_type == "animation_script" else "standard"),
     }
     db_resource = GeneratedResource(
@@ -3454,8 +4099,9 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
 def get_user_resources(user_id: int, resource_type: Optional[str] = None,
                        subject: Optional[str] = None, difficulty: Optional[str] = None,
                        learning_status: Optional[str] = None, keyword: Optional[str] = None,
-                       limit: int = 80, db: Session = Depends(get_db)):
+                       include_deleted: bool = False, limit: int = 80, db: Session = Depends(get_db)):
     query = db.query(GeneratedResource).filter(GeneratedResource.user_id == user_id)
+    query = query.filter(GeneratedResource.deleted_at.isnot(None) if include_deleted else GeneratedResource.deleted_at.is_(None))
     if resource_type:
         query = query.filter(GeneratedResource.resource_type == resource_type)
     if subject:
@@ -3477,7 +4123,7 @@ def get_user_resources(user_id: int, resource_type: Optional[str] = None,
 
 @app.get("/api/resources/detail/{resource_id}")
 def get_resource_detail(resource_id: int, user_id: int, db: Session = Depends(get_db)):
-    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == user_id).first()
+    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == user_id, GeneratedResource.deleted_at.is_(None)).first()
     if not resource:
         raise HTTPException(status_code=404, detail="资源不存在")
     return _serialize_generated_resource(resource, include_content=True)
@@ -3487,7 +4133,7 @@ def get_resource_detail(resource_id: int, user_id: int, db: Session = Depends(ge
 def update_resource_progress(resource_id: int, body: dict, user_id: Optional[int] = None, db: Session = Depends(get_db)):
     payload = body or {}
     resolved_user_id = payload.get("user_id") or user_id
-    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == resolved_user_id).first()
+    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == resolved_user_id, GeneratedResource.deleted_at.is_(None)).first()
     if not resource:
         raise HTTPException(status_code=404, detail="资源不存在")
     if "progress_percent" in payload:
@@ -3509,12 +4155,33 @@ def update_resource_progress(resource_id: int, body: dict, user_id: Optional[int
 
 @app.delete("/api/resources/{resource_id}")
 def delete_resource(resource_id: int, user_id: int, db: Session = Depends(get_db)):
-    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == user_id).first()
+    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == user_id, GeneratedResource.deleted_at.is_(None)).first()
     if not resource:
         raise HTTPException(status_code=404, detail="资源不存在")
+    resource.deleted_at = datetime.utcnow()
+    db.commit()
+    return {"message": "资源已移入回收站", "resource": _serialize_generated_resource(resource)}
+
+
+@app.post("/api/resources/{resource_id}/restore")
+def restore_resource(resource_id: int, user_id: int, db: Session = Depends(get_db)):
+    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == user_id, GeneratedResource.deleted_at.isnot(None)).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="回收站中未找到该资源")
+    resource.deleted_at = None
+    db.commit()
+    db.refresh(resource)
+    return _serialize_generated_resource(resource)
+
+
+@app.delete("/api/resources/{resource_id}/permanent")
+def permanently_delete_resource(resource_id: int, user_id: int, db: Session = Depends(get_db)):
+    resource = db.query(GeneratedResource).filter(GeneratedResource.id == resource_id, GeneratedResource.user_id == user_id, GeneratedResource.deleted_at.isnot(None)).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="回收站中未找到该资源")
     db.delete(resource)
     db.commit()
-    return {"message": "资源已删除"}
+    return {"message": "资源已彻底删除"}
 
 
 # --- 学习路径规划 ---
@@ -3642,6 +4309,12 @@ async def plan_path(body: dict, db: Session = Depends(get_db)):
     directory_id = body.get("directory_id")
     target_settings = body.get("target_settings") if isinstance(body.get("target_settings"), dict) else {}
     reevaluate = bool(body.get("reevaluate"))
+    if user_id:
+        stored_profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+        if stored_profile:
+            if (stored_profile.portrait_settings or {}).get("auto_update", True):
+                _refresh_profile_from_learning_data(stored_profile, user_id, db)
+            profile = {**_portrait_context_for_module(stored_profile), **(profile if isinstance(profile, dict) else {})}
 
     if directory_id is not None:
         if not user_id:
@@ -4018,6 +4691,136 @@ def get_evaluations(user_id: int, subject: Optional[str] = None, limit: int = 20
 
 
 # ========== 课程知识库 ==========
+
+TUTOR_ATTACHMENT_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".pdf", ".docx", ".pptx", ".md", ".markdown", ".txt"}
+TUTOR_ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024
+TUTOR_ATTACHMENT_MAX_COUNT = 3
+
+
+def _serialize_tutor_attachment(item: TutorAttachment) -> dict:
+    return {
+        "id": item.id, "file_name": item.file_name, "file_type": item.file_type,
+        "size_bytes": item.size_bytes, "status": item.status, "error_message": item.error_message,
+        "material_id": item.material_id, "created_at": item.created_at.isoformat() if item.created_at else None,
+    }
+
+
+@app.post("/api/tutor/attachments")
+async def upload_tutor_attachment(file: UploadFile = File(...), user_id: int = Form(...), subject: str = Form(""),
+                                  db: Session = Depends(get_db)):
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="请选择附件")
+    suffix = Path(file.filename).suffix.lower()
+    if suffix not in TUTOR_ATTACHMENT_EXTENSIONS:
+        raise HTTPException(status_code=400, detail="附件仅支持图片、PDF、Word、PPT、Markdown 和文本文件")
+    raw = await file.read()
+    if not raw or len(raw) > TUTOR_ATTACHMENT_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="附件不能为空且单个文件不能超过 8MB")
+    attachment = TutorAttachment(user_id=user_id, file_name=Path(file.filename).name[:160], file_type=suffix.lstrip("."),
+                                 size_bytes=len(raw), status="processing")
+    db.add(attachment)
+    db.flush()
+    upload_dir = Path(__file__).with_name("uploads") / "tutor" / str(user_id)
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    storage_path = upload_dir / f"{attachment.id}_{uuid.uuid4().hex[:8]}{suffix}"
+    storage_path.write_bytes(raw)
+    attachment.storage_path = str(storage_path)
+    try:
+        if suffix in {".png", ".jpg", ".jpeg", ".webp"}:
+            if ai_client.chatdoc_configured:
+                uploaded = await ai_client.upload_document(file.filename, raw)
+                chatdoc_file_id = str(uploaded.get("fileId") or "") or None
+                material = CourseMaterial(user_id=user_id, title=attachment.file_name, subject=subject or "未分类",
+                                          source_type="image", source_name=attachment.file_name, chapters=[],
+                                          knowledge_points=[], content="图片由 ChatDoc 解析中。", chunk_count=0,
+                                          chatdoc_file_id=chatdoc_file_id, chatdoc_status="uploaded" if chatdoc_file_id else "upload_failed")
+                db.add(material)
+                db.flush()
+                attachment.material_id = material.id
+                attachment.chatdoc_file_id = chatdoc_file_id
+                attachment.status = "uploaded" if chatdoc_file_id else "failed"
+                attachment.error_message = None if chatdoc_file_id else "讯飞文档解析未返回文件编号。"
+            else:
+                attachment.status = "ocr_unavailable"
+                attachment.error_message = "图片已保存；当前未配置可用的讯飞 OCR 或文档解析，无法提取文字。"
+            attachment.extracted_text = ""
+        else:
+            text_content, source_type = extract_upload_text(file.filename, raw)
+            if len(text_content.strip()) < 5:
+                raise HTTPException(status_code=400, detail="附件无法提取足够文本")
+            chapters = extract_chapters(text_content)
+            chunks = chunk_material_text(text_content, chapters)
+            chatdoc_file_id, chatdoc_status = None, "not_configured"
+            if ai_client.chatdoc_configured:
+                try:
+                    uploaded = await ai_client.upload_document(file.filename, raw)
+                    chatdoc_file_id = str(uploaded.get("fileId") or "") or None
+                    chatdoc_status = "uploaded" if chatdoc_file_id else "upload_failed"
+                except XFYunServiceError:
+                    chatdoc_status = "upload_failed"
+            material = CourseMaterial(user_id=user_id, title=attachment.file_name, subject=subject or "未分类",
+                                      source_type=source_type, source_name=attachment.file_name, chapters=chapters,
+                                      knowledge_points=extract_keywords(text_content, 30), content=text_content,
+                                      chunk_count=len(chunks), chatdoc_file_id=chatdoc_file_id, chatdoc_status=chatdoc_status)
+            db.add(material)
+            db.flush()
+            for index, chunk in enumerate(chunks):
+                db.add(KnowledgeChunk(material_id=material.id, user_id=user_id, subject=material.subject,
+                                      chapter_title=chunk["chapter_title"], chunk_index=index,
+                                      content=chunk["content"], keywords=chunk["keywords"], source_title=attachment.file_name))
+            attachment.material_id = material.id
+            attachment.chatdoc_file_id = chatdoc_file_id
+            attachment.extracted_text = text_content[:2000]
+            attachment.status = "uploaded" if chatdoc_file_id else "ready"
+    except HTTPException as exc:
+        attachment.status = "failed"
+        attachment.error_message = str(exc.detail)
+    except Exception:
+        attachment.status = "failed"
+        attachment.error_message = "附件解析失败，请更换文件后重试。"
+    db.commit()
+    db.refresh(attachment)
+    return _serialize_tutor_attachment(attachment)
+
+
+@app.get("/api/tutor/attachments/{user_id}")
+def get_tutor_attachments(user_id: int, db: Session = Depends(get_db)):
+    rows = db.query(TutorAttachment).filter(TutorAttachment.user_id == user_id).order_by(TutorAttachment.created_at.desc()).limit(30).all()
+    return {"attachments": [_serialize_tutor_attachment(item) for item in rows]}
+
+
+@app.delete("/api/tutor/attachments/{attachment_id}")
+def delete_tutor_attachment(attachment_id: int, user_id: int, db: Session = Depends(get_db)):
+    item = db.query(TutorAttachment).filter(TutorAttachment.id == attachment_id, TutorAttachment.user_id == user_id).first()
+    if not item:
+        raise HTTPException(status_code=404, detail="附件不存在或无权访问")
+    if item.storage_path:
+        try:
+            Path(item.storage_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+    db.delete(item)
+    db.commit()
+    return {"message": "附件已移除"}
+
+
+def _tutor_attachment_context(db: Session, user_id: int, attachment_ids: object, question: str, subject: str | None) -> tuple[str, list[dict]]:
+    raw_ids = attachment_ids or []
+    if not isinstance(raw_ids, list) or len(raw_ids) > TUTOR_ATTACHMENT_MAX_COUNT:
+        raise HTTPException(status_code=400, detail="每次辅导最多引用 3 个附件")
+    ids = [int(value) for value in raw_ids if str(value).isdigit()]
+    if not ids:
+        return "", []
+    items = db.query(TutorAttachment).filter(TutorAttachment.user_id == user_id, TutorAttachment.id.in_(ids)).all()
+    if len(items) != len(set(ids)):
+        raise HTTPException(status_code=404, detail="附件不存在或无权访问")
+    material_ids = [item.material_id for item in items if item.material_id and item.status in {"ready", "uploaded"}]
+    chunks = search_knowledge_chunks(db, user_id, question, subject, limit=8)
+    chunks = [chunk for chunk in chunks if chunk.material_id in material_ids][:4]
+    citations = serialize_citations(chunks)
+    for item in items:
+        citations.append({"chunk_id": f"attachment:{item.id}", "title": item.file_name, "chapter": "辅导附件", "source": "附件"})
+    return _compact_resource_text(build_rag_context(chunks), 1400), citations
 
 @app.post("/api/materials/import")
 async def import_course_material(

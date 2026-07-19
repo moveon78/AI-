@@ -114,6 +114,9 @@
               </div>
 
               <template v-if="msg.role === 'assistant' && !msg.streaming">
+                <div v-if="collaborationActions.length" class="message-actions assistant-actions">
+                  <button v-for="action in collaborationActions" :key="action.key" type="button" :disabled="streaming" @click="action.run">{{ action.label }}</button>
+                </div>
                 <div class="message-actions" aria-label="回答操作">
                   <button type="button" @click="copyMessage(msg)">复制</button>
                   <button type="button" @click="regenerateMessage(index)">重新生成</button>
@@ -144,6 +147,12 @@
         </div>
 
         <div class="chat-input-shell">
+          <div v-if="tutorAttachments.length" class="tutor-attachments">
+            <span v-for="attachment in tutorAttachments" :key="attachment.id" class="attachment-chip">
+              {{ attachment.file_name }} · {{ attachmentStatus(attachment.status) }}
+              <button type="button" :disabled="streaming" @click="removeTutorAttachment(attachment)">移除</button>
+            </span>
+          </div>
           <div class="chat-input-box">
             <el-input
               v-model="inputMsg"
@@ -153,11 +162,17 @@
               :disabled="streaming"
               @keyup.enter="sendMessage"
             />
+            <input ref="attachmentInput" class="attachment-input" hidden type="file" accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.pptx,.md,.markdown,.txt" :disabled="streaming || uploadingAttachment || tutorAttachments.length >= 3" @change="uploadTutorAttachment" />
+            <button type="button" class="attachment-trigger" :disabled="streaming || uploadingAttachment || tutorAttachments.length >= 3" @click="attachmentInput?.click()">
+              <span class="attachment-trigger-icon">＋</span>
+              <span>{{ uploadingAttachment ? '上传中…' : '添加附件' }}</span>
+              <small>{{ tutorAttachments.length }}/3</small>
+            </button>
             <el-button type="primary" @click="sendMessage" :loading="loading || streaming">
               {{ streaming ? '生成中...' : '发送' }}
             </el-button>
           </div>
-          <p class="helper-copy">按 Enter 发送，Shift+Enter 换行</p>
+          <p class="helper-copy">支持图片、PDF、Word、PPT、Markdown、文本 · 单个不超过 8MB · 按 Enter 发送，Shift+Enter 换行</p>
         </div>
 
         <div v-if="retryPrompt" class="retry-banner">
@@ -304,9 +319,12 @@ const knowledgeCardsRequestId = ref(0)
 const subjects = ref([])
 const retryPrompt = ref('')
 const followLatest = ref(true)
-const learningSnapshot = ref({ analytics: null, diagnosis: null, reviews: [], path: null, ready: false })
+const learningSnapshot = ref({ analytics: null, diagnosis: null, reviews: [], wrongQuestions: [], path: null, ready: false })
 const snapshotSubjectReady = ref(false)
 const learningSnapshotRequestId = ref(0)
+const tutorAttachments = ref([])
+const uploadingAttachment = ref(false)
+const attachmentInput = ref(null)
 
 const hasUserMessages = computed(() => messages.value.some((msg) => msg.role === 'user'))
 const linkedHint = computed(() => {
@@ -384,16 +402,17 @@ async function loadLearningSnapshot() {
   const requestId = ++learningSnapshotRequestId.value
   if (!user.value.id) {
     if (requestId === learningSnapshotRequestId.value) {
-      learningSnapshot.value = { analytics: null, diagnosis: null, reviews: [], path: null, ready: true }
+      learningSnapshot.value = { analytics: null, diagnosis: null, reviews: [], wrongQuestions: [], path: null, ready: true }
     }
     return
   }
 
   const directoryId = currentDirectoryId.value
-  const [analytics, diagnosis, reviews, path] = await Promise.allSettled([
+  const [analytics, diagnosis, reviews, wrongQuestions, path] = await Promise.allSettled([
     api.getLearningAnalytics(user.value.id, { dimension: 'subject', range_key: '30d' }),
     api.getLearningDiagnosis(user.value.id, { dimension: 'subject', range_key: '30d' }),
     api.getReviewTasks(user.value.id, 'today'),
+    api.getWrongQuestions(user.value.id, { subject: selectedSubject.value || undefined }),
     directoryId ? api.getDirectoryLearningPath(user.value.id, directoryId) : Promise.resolve(null)
   ])
 
@@ -402,6 +421,7 @@ async function loadLearningSnapshot() {
     analytics: analytics.status === 'fulfilled' ? analytics.value : null,
     diagnosis: diagnosis.status === 'fulfilled' ? diagnosis.value : null,
     reviews: reviews.status === 'fulfilled' ? reviews.value?.tasks || [] : [],
+    wrongQuestions: wrongQuestions.status === 'fulfilled' ? wrongQuestions.value?.items || [] : [],
     path: path.status === 'fulfilled' ? path.value : null,
     ready: true
   }
@@ -440,6 +460,8 @@ function firstWeakTopic(snapshot) {
 }
 
 function firstRecentErrorTopic(snapshot) {
+  const archived = (snapshot.wrongQuestions || []).find(isCurrentSubject)
+  if (archived?.knowledge_point) return archived.knowledge_point
   const weakPoints = snapshot.analytics?.weak_points || []
   return weakPoints
     .filter(isCurrentSubject)
@@ -587,6 +609,7 @@ async function sendTutorMessage(msg, assistantIndex = null) {
       subject: subjectSnapshot,
       scenario: 'tutor',
       title: 'AI 智能辅导',
+      attachment_ids: tutorAttachments.value.map(item => item.id),
       history: messagesSnapshot.filter(item => !item.streaming).map(item => ({
         role: item.role,
         content: item.content,
@@ -628,6 +651,29 @@ async function sendTutorMessage(msg, assistantIndex = null) {
     if (!isCurrentStream(streamRequestToken, conversationKeySnapshot) || messages.value !== messagesSnapshot) return
     loadLearningSnapshot()
   }
+}
+
+async function uploadTutorAttachment(event) {
+  const file = event.target.files?.[0]
+  if (!file || !user.value.id) return
+  if (tutorAttachments.value.length >= 3) { ElMessage.warning('每次辅导最多添加 3 个附件'); return }
+  uploadingAttachment.value = true
+  try {
+    const attachment = await api.uploadTutorAttachment(file, user.value.id, selectedSubject.value)
+    tutorAttachments.value.push(attachment)
+    if (attachment.status === 'failed') ElMessage.warning(attachment.error_message || '附件解析失败')
+    else if (attachment.status === 'ocr_unavailable') ElMessage.warning(attachment.error_message || '图片暂无法识别文字')
+    else ElMessage.success('附件已上传，将按问题检索相关内容')
+  } catch (error) { ElMessage.warning(error?.response?.data?.detail || '附件上传失败') }
+  finally { uploadingAttachment.value = false; if (attachmentInput.value) attachmentInput.value.value = '' }
+}
+
+async function removeTutorAttachment(attachment) {
+  try { await api.deleteTutorAttachment(attachment.id, user.value.id); tutorAttachments.value = tutorAttachments.value.filter(item => item.id !== attachment.id) } catch { ElMessage.warning('附件移除失败') }
+}
+
+function attachmentStatus(status) {
+  return ({ processing: '解析中', ready: '可引用', uploaded: 'ChatDoc 处理中', failed: '解析失败', ocr_unavailable: '图片待 OCR' })[status] || status
 }
 
 function isCurrentStream(requestToken, conversationKey) {
@@ -995,6 +1041,14 @@ function renderContent(text) {
 .tutor-page {
   gap: 24px;
 }
+.tutor-attachments { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 8px; }
+.attachment-chip { display:inline-flex; align-items:center; gap:6px; max-width:100%; padding:5px 8px; border:1px solid var(--line-soft); border-radius:8px; color:var(--ink-soft); font-size:.78rem; background:#fff; }
+.attachment-chip button { border:0; background:transparent; color:var(--brand-700); padding:0; }
+.attachment-trigger { display:inline-flex; align-items:center; gap:6px; min-height:40px; padding:0 10px; border:1px solid #cdd9ef; border-radius:12px; color:var(--brand-700); background:#f7f9ff; font-size:.8rem; font-weight:650; white-space:nowrap; transition:background var(--motion-fast) var(--ease-standard), border-color var(--motion-fast) var(--ease-standard); }
+.attachment-trigger:hover:not(:disabled) { border-color:#9fb6e5; background:#edf3ff; }
+.attachment-trigger:disabled { opacity:.55; cursor:not-allowed; }
+.attachment-trigger-icon { display:grid; width:18px; height:18px; place-items:center; border-radius:6px; color:#fff; background:var(--brand-600); font-size:1rem; line-height:1; }
+.attachment-trigger small { padding-left:5px; border-left:1px solid #cdd9ef; color:var(--ink-faint); font-weight:600; }
 
 .tutor-side-card,
 .tutor-chat-card {

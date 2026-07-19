@@ -3,6 +3,22 @@ import json
 import re
 
 
+# Spark X2 can reject a request near its 4k-token window.  These character
+# budgets deliberately leave room for the system message and a useful JSON reply.
+MAX_RESOURCE_USER_MESSAGE_CHARS = 1850
+MAX_RESOURCE_PROFILE_CHARS = 320
+MAX_RESOURCE_CONTEXT_CHARS = 900
+
+
+def compact_for_resource_prompt(value, limit: int) -> str:
+    text = str(value or "").strip()
+    if len(text) <= limit:
+        return text
+    head = max(1, int(limit * 0.72))
+    tail = max(1, limit - head - 16)
+    return f"{text[:head]}\n…[上下文已压缩]…\n{text[-tail:]}"
+
+
 def extract_json_object(text: str):
     if not text:
         return None
@@ -21,10 +37,105 @@ def extract_json_object(text: str):
                     return parsed
             except Exception:
                 continue
-    return None
+    return extract_relaxed_json_object(text)
+
+
+def extract_relaxed_json_object(text: str):
+    """Recover model JSON when a Markdown content field contains bare line breaks.
+
+    Some providers return a JSON-looking object but place literal newlines in the
+    ``content`` string. Strict JSON decoding correctly rejects it, while the
+    resource consumer still needs the actual Markdown/Mermaid content rather
+    than the outer JSON envelope.
+    """
+    source = str(text or "").strip()
+    if not source.startswith("{"):
+        return None
+
+    content_match = re.search(
+        r'"content"\s*:\s*"([\s\S]*?)(?<!\\)"\s*,\s*"(?:tags|difficulty|estimated_minutes|presentation_mode)"\s*:',
+        source,
+    )
+    if not content_match:
+        content_match = re.search(r'"content"\s*:\s*"([\s\S]*?)(?<!\\)"\s*}', source)
+    if not content_match:
+        return None
+
+    def string_field(name: str, default: str = "") -> str:
+        match = re.search(rf'"{re.escape(name)}"\s*:\s*"((?:\\.|[^"\\])*)"', source)
+        if not match:
+            return default
+        try:
+            return json.loads(f'"{match.group(1)}"')
+        except Exception:
+            return match.group(1).replace(r"\n", "\n").replace(r'\"', '"')
+
+    content = content_match.group(1)
+    try:
+        content = json.loads(f'"{content}"')
+    except Exception:
+        content = content.replace(r"\n", "\n").replace(r'\"', '"')
+
+    result = {
+        "type": string_field("type"),
+        "title": string_field("title"),
+        "content": content.strip(),
+    }
+    tags_match = re.search(r'"tags"\s*:\s*(\[[\s\S]*?\])', source)
+    if tags_match:
+        try:
+            result["tags"] = json.loads(tags_match.group(1))
+        except Exception:
+            pass
+    for field in ("difficulty", "presentation_mode"):
+        value = string_field(field)
+        if value:
+            result[field] = value
+    minutes_match = re.search(r'"estimated_minutes"\s*:\s*(\d+)', source)
+    if minutes_match:
+        result["estimated_minutes"] = int(minutes_match.group(1))
+    return result
+
+
+def _animation_steps_to_markdown(steps) -> str:
+    lines = []
+    for index, step in enumerate(steps or [], start=1):
+        if isinstance(step, dict):
+            title = str(step.get("title") or step.get("name") or step.get("scene") or f"步骤 {index}").strip()
+            body = step.get("content") or step.get("description") or step.get("action") or step.get("text") or ""
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body, ensure_ascii=False, indent=2)
+        else:
+            title, body = f"步骤 {index}", step
+        lines.append(f"## 步骤 {index}：{title}\n{str(body or '').strip()}")
+    return "\n\n".join(line for line in lines if line.strip())
+
+
+def normalize_animation_content(content) -> str:
+    value = content
+    if isinstance(value, str):
+        text = value.strip().strip("`")
+        try:
+            value = json.loads(text)
+        except (TypeError, ValueError):
+            text = text.replace(r"\n", "\n").replace(r'\"', '"')
+            text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda match: chr(int(match.group(1), 16)), text)
+            return text.replace("\x00", "").strip()
+    if isinstance(value, dict):
+        steps = value.get("steps") or value.get("scenes") or value.get("frames")
+        if isinstance(steps, list):
+            return _animation_steps_to_markdown(steps)
+        nested_content = value.get("content") or value.get("description")
+        if nested_content is not None:
+            return normalize_animation_content(nested_content)
+    if isinstance(value, list):
+        return _animation_steps_to_markdown(value)
+    return str(value or "").replace("\x00", "").strip()
 
 
 def normalize_resource_content(resource_type: str, content):
+    if resource_type == "animation_script":
+        return normalize_animation_content(content)
     if isinstance(content, str):
         return content.strip()
     if isinstance(content, (dict, list)):
@@ -56,12 +167,17 @@ class ResourceAgent:
         "mind_map": "生成可展开的层级知识结构；content 请直接使用 Mermaid 的 mindmap 或 graph TD 语法，并保持节点名称简短。",
         "code_example": "主要面向 Python、数据结构和算法。必须给出最小可运行示例、关键注释、运行说明、输入输出示例和常见错误。",
         "reading_material": "生成短篇拓展材料或案例分析，明确展示预计阅读时间、推荐原因和资料来源；没有可靠资料时如实说明为 AI 生成的拓展阅读。",
-        "animation_script": "只生成动画演示方案或图文步骤，不生成或声称生成视频；必须描述逐步分镜、状态变化和可交互演示。",
+        "animation_script": "只生成动画演示方案或图文步骤，不生成或声称生成视频；必须按 Markdown 的“## 步骤 N：标题”输出分镜、状态变化和交互演示。content 不能再包裹 JSON、代码块或转义字符。",
     }
 
     async def generate(self, resource_type: str, topic: str, profile: dict,
                        context: str = "", difficulty: str = "medium") -> dict:
-        profile_str = json.dumps(profile, ensure_ascii=False) if profile else "{}"
+        profile_str = compact_for_resource_prompt(
+            json.dumps(profile, ensure_ascii=False, separators=(",", ":")) if profile else "{}",
+            MAX_RESOURCE_PROFILE_CHARS,
+        )
+        context_str = compact_for_resource_prompt(context, MAX_RESOURCE_CONTEXT_CHARS) or "无"
+        topic = compact_for_resource_prompt(topic, 120) or "当前知识点"
         type_instruction = self.TYPE_INSTRUCTIONS.get(
             resource_type,
             self.TYPE_INSTRUCTIONS["lecture_doc"],
@@ -71,11 +187,12 @@ class ResourceAgent:
 - 主题/知识点：{topic}
 - 学生画像参考：{profile_str}
 - 难度要求：{difficulty}
-- 补充上下文：{context or '无'}
+- 补充上下文：{context_str}
 
 该资源类型的硬性要求：{type_instruction}
 
-请生成高质量、针对性的{resource_type}资源。"""
+请生成高质量、针对性的{resource_type}资源。为保证单次 Spark 请求稳定，content 内容控制在 700 个汉字以内；导图不超过 28 个节点，代码不超过 60 行。"""
+        user_input = compact_for_resource_prompt(user_input, MAX_RESOURCE_USER_MESSAGE_CHARS)
         result = await ai_client.chat(
             system_prompt=self.SYSTEM_PROMPT,
             user_message=user_input,

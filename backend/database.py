@@ -84,6 +84,32 @@ class PracticeRecord(Base):
     question = relationship("Question", back_populates="practice_records")
 
 
+class WrongQuestion(Base):
+    __tablename__ = "wrong_questions"
+    __table_args__ = (UniqueConstraint("user_id", "question_id", name="uq_wrong_question_user_question"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    question_id = Column(Integer, ForeignKey("questions.id"), index=True, nullable=False)
+    user_answer = Column(Text, default="")
+    correct_answer = Column(Text, default="")
+    error_time = Column(DateTime, default=datetime.utcnow, index=True)
+    question_type = Column(String, nullable=False)
+    subject = Column(String, index=True, nullable=True)
+    question_bank_path = Column(String, index=True, nullable=True)
+    knowledge_point = Column(String, index=True, nullable=True)
+    error_count = Column(Integer, default=1)
+    latest_error_reason = Column(Text, default="")
+    mastery_status = Column(String, default="needs_reinforcement", index=True)
+    correct_streak = Column(Integer, default=0)
+    last_correct_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="wrong_questions")
+    question = relationship("Question", backref="wrong_question_entries")
+
+
 class ReviewTask(Base):
     __tablename__ = "review_tasks"
     __table_args__ = (UniqueConstraint("user_id", "source_type", "source_id", name="uq_review_task_user_source"),)
@@ -269,6 +295,8 @@ def _run_lightweight_migrations():
                 connection.execute(text("ALTER TABLE generated_resources ADD COLUMN is_favorited BOOLEAN DEFAULT 0"))
             if "interaction_state" not in resource_columns:
                 connection.execute(text("ALTER TABLE generated_resources ADD COLUMN interaction_state JSON"))
+            if "deleted_at" not in resource_columns:
+                connection.execute(text("ALTER TABLE generated_resources ADD COLUMN deleted_at DATETIME"))
 
     if "course_materials" in table_names:
         material_columns = {column["name"] for column in inspector.get_columns("course_materials")}
@@ -287,6 +315,16 @@ def _run_lightweight_migrations():
                 "CREATE INDEX IF NOT EXISTS ix_learning_paths_question_bank_id "
                 "ON learning_paths (question_bank_id)"
             ))
+
+    if "student_profiles" in table_names:
+        profile_columns = {column["name"] for column in inspector.get_columns("student_profiles")}
+        with engine.begin() as connection:
+            if "portrait_dimensions" not in profile_columns:
+                connection.execute(text("ALTER TABLE student_profiles ADD COLUMN portrait_dimensions JSON"))
+            if "portrait_history" not in profile_columns:
+                connection.execute(text("ALTER TABLE student_profiles ADD COLUMN portrait_history JSON"))
+            if "portrait_settings" not in profile_columns:
+                connection.execute(text("ALTER TABLE student_profiles ADD COLUMN portrait_settings JSON"))
 
 
 def _repair_initial_review_schedule():
@@ -318,11 +356,35 @@ class StudentProfile(Base):
     goal_orientation = Column(String, nullable=True)
     subject_interests = Column(JSON, default=list)
     chat_history = Column(JSON, default=list)
+    # 画像维度中保存值、依据、可信程度和用户确认状态；历史可追溯自动更新来源。
+    portrait_dimensions = Column(JSON, default=dict)
+    portrait_history = Column(JSON, default=list)
+    portrait_settings = Column(JSON, default=dict)
     profile_completeness = Column(Float, default=0.0)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User", backref="profile")
+
+
+class KnowledgeGraphAnnotation(Base):
+    """由 AI 或人工补充的图谱节点、关系；保留可审核的生成元数据。"""
+    __tablename__ = "knowledge_graph_annotations"
+    __table_args__ = (UniqueConstraint("user_id", "course_key", "entry_key", name="uq_graph_annotation_entry"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    course_key = Column(String, index=True, nullable=False)
+    entry_key = Column(String, nullable=False)
+    entry_type = Column(String, default="node", nullable=False)  # node / relation
+    payload = Column(JSON, default=dict)
+    source = Column(String, default="AI 生成", nullable=False)
+    confidence = Column(Float, default=0.5)
+    review_status = Column(String, default="pending_review", index=True)  # pending_review / approved / rejected
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="knowledge_graph_annotations")
 
 
 class ChatConversation(Base):
@@ -469,6 +531,7 @@ class GeneratedResource(Base):
     progress_percent = Column(Integer, default=0)
     last_studied_at = Column(DateTime, nullable=True)
     completed_at = Column(DateTime, nullable=True)
+    deleted_at = Column(DateTime, nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", backref="generated_resources")
@@ -513,6 +576,27 @@ class CourseMaterial(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User", backref="course_materials")
+
+
+class TutorAttachment(Base):
+    __tablename__ = "tutor_attachments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    file_name = Column(String, nullable=False)
+    file_type = Column(String, nullable=False)
+    size_bytes = Column(Integer, default=0)
+    storage_path = Column(String, nullable=True)
+    status = Column(String, default="processing", index=True)  # processing / ready / uploaded / failed / ocr_unavailable
+    error_message = Column(Text, nullable=True)
+    extracted_text = Column(Text, default="")
+    material_id = Column(Integer, ForeignKey("course_materials.id"), nullable=True, index=True)
+    chatdoc_file_id = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="tutor_attachments")
+    material = relationship("CourseMaterial", backref="tutor_attachments")
 
 
 class KnowledgeChunk(Base):

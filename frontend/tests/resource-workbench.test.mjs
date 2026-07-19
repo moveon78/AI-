@@ -16,6 +16,13 @@ test('resource workbench uses a compact state-aware generator and only five reso
   assert.doesNotMatch(hub, /打开工具区/)
 })
 
+test('resource generator can use either official or the current user question bank', () => {
+  assert.match(hub, /题库范围/)
+  assert.match(hub, /question_bank_scope/)
+  assert.match(hub, /question_bank_id/)
+  assert.match(hub, /questionBankOptions/)
+})
+
 test('resource workbench keeps two learning states and offers required type-specific actions', () => {
   for (const label of ['进行中', '已完成', '开始学习', '继续学习', '收藏', '加入复盘', '查看引用来源']) {
     assert.match(hub, new RegExp(label))
@@ -30,7 +37,31 @@ test('resource workbench keeps two learning states and offers required type-spec
   assert.doesNotMatch(hub, /<video/)
 })
 
+test('resource workbench keeps AI chat context compact and rejects Mermaid error SVGs', () => {
+  assert.match(hub, /AI 对话：已读取最近辅导要点/)
+  assert.doesNotMatch(hub, /AI 对话：\{\{ resourceContext\.recent_tutor_summary \}\}/)
+  assert.match(hub, /mermaid\.parse\(code/)
+  assert.match(hub, /suppressErrorRendering: true/)
+  assert.match(hub, /extractEmbeddedResourceContent/)
+  assert.match(hub, /mindMapOutline/)
+})
+
 test('resource APIs expose persisted state-aware context and progress updates', () => {
   assert.match(api, /getResourceContext: \(userId, params\) => api\.get\(`\/resources\/context\/\$\{userId\}`/)
   assert.match(api, /updateResourceProgress/)
+})
+
+test('resource workbench manages generated resources through a recycle bin instead of losing them immediately', () => {
+  assert.match(hub, /回收站/)
+  assert.match(hub, /恢复资源/)
+  assert.match(hub, /彻底删除/)
+  assert.match(hub, /moveResourceToTrash/)
+  assert.match(api, /restoreResource/)
+  assert.match(api, /permanentlyDeleteResource/)
+})
+
+test('animation resources normalize escaped or nested payloads before rendering steps', () => {
+  assert.match(hub, /normalizeAnimationContent/)
+  assert.match(hub, /animationSteps/)
+  assert.match(hub, /String\.fromCharCode/)
 })

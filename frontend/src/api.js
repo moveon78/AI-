@@ -197,6 +197,10 @@ export default {
   getPracticeRecord: (recordId, userId) => api.get(`/practice/records/${recordId}`, { params: { user_id: userId } }),
   getPracticeHistory: (userId, params) => api.get(`/practice/history/${userId}`, { params }),
   getPracticeStatistics: (userId) => api.get(`/practice/statistics/${userId}`),
+  getWrongQuestions: (userId, params) => api.get(`/wrong-questions/${userId}`, { params }),
+  addWrongQuestionToReview: (wrongId, userId) => api.post(`/wrong-questions/${wrongId}/review`, null, { params: { user_id: userId } }),
+  analyzeWrongQuestion: (wrongId, userId) => api.post(`/wrong-questions/${wrongId}/analyze`, null, { params: { user_id: userId } }),
+  removeWrongQuestion: (wrongId, userId) => api.delete(`/wrong-questions/${wrongId}`, { params: { user_id: userId } }),
   getLearningAnalytics: (userId, params) => api.get(`/learning-analytics/${userId}`, { params }),
   getLearningDiagnosis: (userId, params) => api.get(`/learning-diagnoses/${userId}`, { params }),
   generateLearningDiagnosis: (userId, data) => api.post(`/learning-diagnoses/${userId}`, data, withSilentError({ timeout: 120000 })),
@@ -214,6 +218,12 @@ export default {
   getProfile: (userId) => api.get(`/profile/${userId}`),
   initProfile: (userId) => api.post(`/profile/${userId}/init`),
   profileChat: (userId, message) => api.post(`/profile/${userId}/chat`, { message }),
+  updateProfileDimension: (userId, dimension, data) => api.put(`/profile/${userId}/dimensions/${dimension}`, data),
+  confirmProfileDimension: (userId, dimension) => api.post(`/profile/${userId}/dimensions/${dimension}/confirm`),
+  updateProfileSettings: (userId, data) => api.patch(`/profile/${userId}/settings`, data),
+  refreshProfile: (userId) => api.post(`/profile/${userId}/refresh`),
+  exportProfile: (userId) => api.get(`/profile/${userId}/export`),
+  resetProfile: (userId) => api.post(`/profile/${userId}/reset`),
 
   tutorStream: (data) => {
     const source = new EventSourcePolyfill ? new EventSourcePolyfill('/api/tutor/stream', {
@@ -267,6 +277,8 @@ export default {
   },
 
   getKnowledgeTree: (questionId, userId) => api.get(`/knowledge-trees/questions/${questionId}`, { params: { user_id: userId } }),
+  getKnowledgeGraphAnnotations: (userId, courseKey) => api.get(`/knowledge-graph/${userId}/annotations`, { params: { course_key: courseKey } }),
+  saveKnowledgeGraphAnnotation: (userId, data) => api.post(`/knowledge-graph/${userId}/annotations`, data),
   createKnowledgeCard: (data) => api.post('/knowledge-trees/cards', data, withSilentError()),
   createTutorKnowledgeCard: (data) => api.post('/tutor/knowledge-cards', data, withSilentError({ timeout: 120000 })),
   getTutorKnowledgeCards: (userId, params) => api.get('/tutor/knowledge-cards', { params: { user_id: userId, ...params } }),
@@ -311,6 +323,9 @@ export default {
   getConversation: (userId, params) => api.get(`/conversations/${userId}`, { params }),
   getConversationList: (userId, params) => api.get(`/conversations/${userId}/list`, { params }),
   clearConversationHistory: (userId, params) => api.delete(`/conversations/${userId}`, withSilentError({ params })),
+  uploadTutorAttachment: (file, userId, subject = '') => { const data = new FormData(); data.append('file', file); data.append('user_id', userId); data.append('subject', subject); return api.post('/tutor/attachments', data, { headers: { 'Content-Type': 'multipart/form-data' } }) },
+  getTutorAttachments: (userId) => api.get(`/tutor/attachments/${userId}`),
+  deleteTutorAttachment: (id, userId) => api.delete(`/tutor/attachments/${id}`, { params: { user_id: userId } }),
 
   generateResource: (data) => api.post('/resources/generate', data),
   getResourceContext: (userId, params) => api.get(`/resources/context/${userId}`, { params }),
@@ -318,6 +333,8 @@ export default {
   getResourceDetail: (resourceId, userId) => api.get(`/resources/detail/${resourceId}`, { params: { user_id: userId } }),
   updateResourceProgress: (resourceId, data) => api.post(`/resources/${resourceId}/progress`, data, withSilentError()),
   deleteResource: (resourceId, userId) => api.delete(`/resources/${resourceId}`, withSilentError({ params: { user_id: userId } })),
+  restoreResource: (resourceId, userId) => api.post(`/resources/${resourceId}/restore`, null, withSilentError({ params: { user_id: userId } })),
+  permanentlyDeleteResource: (resourceId, userId) => api.delete(`/resources/${resourceId}/permanent`, withSilentError({ params: { user_id: userId } })),
   getWorkflowLogs: (workflowId, userId) => api.get(`/workflows/${workflowId}`, { params: { user_id: userId } }),
 
   planPath: async (data) => normalizeLearningPath(await api.post('/path/plan', data)),

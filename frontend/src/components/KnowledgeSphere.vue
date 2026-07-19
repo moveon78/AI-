@@ -52,10 +52,18 @@ const props = defineProps({
   activeNodeId: {
     type: String,
     default: ''
+  },
+  autoRotate: {
+    type: Boolean,
+    default: true
+  },
+  resetToken: {
+    type: Number,
+    default: 0
   }
 })
 
-const emit = defineEmits(['select'])
+const emit = defineEmits(['select', 'hover'])
 
 const canvasHost = ref(null)
 const legendItems = computed(() => [
@@ -81,8 +89,10 @@ let animationFrame = 0
 let stars
 const nodeMeshes = new Map()
 const labelSprites = new Map()
+const linkObjects = new Map()
 const raycaster = new THREE.Raycaster()
 const pointer = new THREE.Vector2()
+let hoveredNodeId = ''
 
 onMounted(() => {
   initScene()
@@ -93,6 +103,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
+  renderer?.domElement?.removeEventListener('pointermove', onPointerMove)
+  renderer?.domElement?.removeEventListener('click', onPointerClick)
+  renderer?.domElement?.removeEventListener('pointerleave', clearHoveredNode)
   cancelAnimationFrame(animationFrame)
   controls?.dispose()
   renderer?.dispose()
@@ -104,7 +117,15 @@ watch(() => [props.nodes, props.links], () => {
 }, { deep: true })
 
 watch(() => props.activeNodeId, () => {
-  highlightActiveNode()
+  updateVisualFocus()
+})
+
+watch(() => props.autoRotate, (value) => {
+  if (controls) controls.autoRotate = value
+})
+
+watch(() => props.resetToken, () => {
+  resetView()
 })
 
 function initScene() {
@@ -162,13 +183,14 @@ function initScene() {
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
   controls.dampingFactor = 0.06
-  controls.autoRotate = true
+  controls.autoRotate = props.autoRotate
   controls.autoRotateSpeed = 0.85
   controls.minDistance = 7
   controls.maxDistance = 16
 
   renderer.domElement.addEventListener('pointermove', onPointerMove)
   renderer.domElement.addEventListener('click', onPointerClick)
+  renderer.domElement.addEventListener('pointerleave', clearHoveredNode)
 }
 
 function createStars() {
@@ -207,6 +229,7 @@ function buildGraph() {
     graphGroup.remove(sprite)
   }
   labelSprites.clear()
+  linkObjects.clear()
 
   const removable = graphGroup.children.filter((child) => child.userData?.generated)
   removable.forEach((child) => {
@@ -221,11 +244,9 @@ function buildGraph() {
     const mesh = createNodeMesh(node, index, props.nodes.length)
     nodeMeshes.set(node.id, mesh)
     graphGroup.add(mesh)
-    if (shouldShowLabel(node)) {
-      const sprite = createLabelSprite(node, mesh.position)
-      labelSprites.set(node.id, sprite)
-      graphGroup.add(sprite)
-    }
+    const sprite = createLabelSprite(node, mesh.position)
+    labelSprites.set(node.id, sprite)
+    graphGroup.add(sprite)
   })
 
   props.links.forEach((link) => {
@@ -240,14 +261,15 @@ function buildGraph() {
       new THREE.LineBasicMaterial({
         color: link.color || '#31506b',
         transparent: true,
-        opacity: 0.38
+        opacity: 0.22
       })
     )
-    line.userData.generated = true
+    line.userData = { generated: true, source: link.source, target: link.target, baseOpacity: 0.22 }
+    linkObjects.set(`${link.source}->${link.target}`, line)
     graphGroup.add(line)
   })
 
-  highlightActiveNode()
+  updateVisualFocus()
 }
 
 function createNodeMesh(node, index, total) {
@@ -262,7 +284,9 @@ function createNodeMesh(node, index, total) {
     color: nodeColor,
     emissive: statusColor,
     emissiveIntensity: baseIntensity,
-    shininess: 90
+    shininess: 90,
+    transparent: true,
+    opacity: 1
   })
   const mesh = new THREE.Mesh(geometry, material)
   const position = node.position || fibonacciPosition(index, total, node.type === 'root' ? 0 : 4.8)
@@ -283,10 +307,6 @@ function createNodeMesh(node, index, total) {
   }
 
   return mesh
-}
-
-function shouldShowLabel(node) {
-  return ['root', 'chapter', 'topic', 'practice'].includes(node.type)
 }
 
 function createLabelSprite(node, position) {
@@ -384,18 +404,47 @@ function getStatusColor(status) {
   return palette[status] || '#94a3b8'
 }
 
-function highlightActiveNode() {
+function getRelatedNodeIds() {
+  const activeId = props.activeNodeId || hoveredNodeId
+  if (!activeId) return new Set()
+  const relatedNodeIds = new Set([activeId])
+  props.links.forEach((link) => {
+    if (link.source === activeId) relatedNodeIds.add(link.target)
+    if (link.target === activeId) relatedNodeIds.add(link.source)
+  })
+  return relatedNodeIds
+}
+
+function shouldShowLabel(nodeId) {
+  const node = props.nodes.find(item => item.id === nodeId)
+  if (!node) return false
+  const relatedNodeIds = getRelatedNodeIds()
+  return ['root', 'chapter'].includes(node.type) || node.is_focus || relatedNodeIds.has(nodeId) || hoveredNodeId === nodeId
+}
+
+function updateVisualFocus() {
+  const activeId = props.activeNodeId || hoveredNodeId
+  const relatedNodeIds = getRelatedNodeIds()
+  const hasFocus = Boolean(activeId)
   nodeMeshes.forEach((mesh, id) => {
     const { node, baseIntensity } = mesh.userData
-    const isActive = props.activeNodeId && props.activeNodeId === id
-    mesh.scale.setScalar(isActive ? 1.32 : 1)
-    mesh.material.emissiveIntensity = isActive ? Math.max(0.78, baseIntensity + 0.24) : baseIntensity
+    const isActive = activeId === id
+    const isRelated = relatedNodeIds.has(id)
+    mesh.scale.setScalar(isActive ? 1.32 : isRelated ? 1.1 : 1)
+    mesh.material.emissiveIntensity = isActive ? Math.max(0.78, baseIntensity + 0.24) : isRelated ? Math.max(0.4, baseIntensity) : baseIntensity
+    mesh.material.opacity = hasFocus && !isRelated ? 0.2 : (!hasFocus && !['root', 'chapter'].includes(node.type) && !node.is_focus ? 0.58 : 1)
   })
   labelSprites.forEach((sprite, id) => {
-    const isActive = props.activeNodeId && props.activeNodeId === id
+    const isActive = activeId === id
     const baseX = sprite.userData?.baseScaleX || 2.4
     const baseY = sprite.userData?.baseScaleY || 0.7
     sprite.scale.set(isActive ? baseX * 1.1 : baseX, isActive ? baseY * 1.08 : baseY, 1)
+    sprite.visible = shouldShowLabel(id)
+    sprite.material.opacity = hasFocus && !relatedNodeIds.has(id) ? 0.18 : 1
+  })
+  linkObjects.forEach((line) => {
+    const isDirectPath = relatedNodeIds.has(line.userData.source) && relatedNodeIds.has(line.userData.target)
+    line.material.opacity = hasFocus ? (isDirectPath ? 0.92 : 0.07) : line.userData.baseOpacity
   })
 }
 
@@ -407,6 +456,19 @@ function onPointerMove(event) {
   raycaster.setFromCamera(pointer, camera)
   const intersects = raycaster.intersectObjects([...nodeMeshes.values()])
   host.style.cursor = intersects.length ? 'pointer' : 'grab'
+  const nextHoveredNodeId = intersects[0]?.object?.userData?.node?.id || ''
+  if (nextHoveredNodeId !== hoveredNodeId) {
+    hoveredNodeId = nextHoveredNodeId
+    emit('hover', hoveredNodeId)
+    updateVisualFocus()
+  }
+}
+
+function clearHoveredNode() {
+  if (!hoveredNodeId) return
+  hoveredNodeId = ''
+  emit('hover', '')
+  updateVisualFocus()
 }
 
 function onPointerClick(event) {
@@ -429,6 +491,15 @@ function handleResize() {
   camera.aspect = width / height
   camera.updateProjectionMatrix()
   renderer.setSize(width, height)
+}
+
+function resetView() {
+  if (!camera || !controls) return
+  camera.position.set(0, 0, 11.5)
+  controls.target.set(0, 0, 0)
+  controls.autoRotate = props.autoRotate
+  graphGroup?.rotation.set(0, 0, 0)
+  controls.update()
 }
 
 function animate() {

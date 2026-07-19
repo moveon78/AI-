@@ -14,17 +14,24 @@
 
       <div class="learning-context" aria-label="当前学习状态">
         <span v-if="resourceContext.subject" class="context-token">科目：{{ resourceContext.subject }}</span>
+        <span v-if="resourceContext.question_bank?.label" class="context-token source">题库：{{ resourceContext.question_bank.label }}</span>
         <span v-if="resourceContext.current_stage?.name" class="context-token">阶段：{{ resourceContext.current_stage.name }}</span>
         <span v-if="weakPointText" class="context-token">薄弱点：{{ weakPointText }}</span>
         <span v-if="wrongQuestionText" class="context-token">错题：{{ wrongQuestionText }}</span>
         <span v-if="reviewText" class="context-token">复盘：{{ reviewText }}</span>
-        <span v-if="resourceContext.recent_tutor_summary" class="context-token wide">AI 对话：{{ resourceContext.recent_tutor_summary }}</span>
+        <span v-if="resourceContext.recent_tutor_summary" class="context-token wide">AI 对话：已读取最近辅导要点</span>
         <span v-if="sourceText" class="context-token source">资料：{{ sourceText }}</span>
       </div>
 
       <div class="generator-form">
         <el-select v-model="genType" aria-label="资源类型">
           <el-option v-for="type in resourceTypes" :key="type.value" :label="type.label" :value="type.value" />
+        </el-select>
+        <el-select v-model="genQuestionBankKey" aria-label="题库范围" @change="changeQuestionBank">
+          <el-option v-for="bank in questionBankOptions" :key="questionBankKey(bank)" :label="bank.label" :value="questionBankKey(bank)">
+            <span>{{ bank.label }}</span>
+            <small v-if="bank.question_count !== undefined">{{ bank.question_count }} 题</small>
+          </el-option>
         </el-select>
         <el-select v-model="genTopic" filterable allow-create default-first-option placeholder="选择或输入目标知识点" aria-label="目标知识点">
           <el-option v-for="topic in topicOptions" :key="topic" :label="topic" :value="topic" />
@@ -49,13 +56,16 @@
           <p class="eyebrow">资源列表</p>
           <h2>为当前学习持续整理</h2>
         </div>
-        <div class="status-switch" role="tablist" aria-label="资源学习状态">
-          <button type="button" :class="{ active: activeStatus === 'ongoing' }" @click="activeStatus = 'ongoing'">
-            进行中 <span>{{ ongoingResources.length }}</span>
-          </button>
-          <button type="button" :class="{ active: activeStatus === 'completed' }" @click="activeStatus = 'completed'">
-            已完成 <span>{{ completedResources.length }}</span>
-          </button>
+        <div class="resource-list-tools">
+          <div class="status-switch" role="tablist" aria-label="资源学习状态">
+            <button type="button" :class="{ active: activeStatus === 'ongoing' }" @click="activeStatus = 'ongoing'">
+              进行中 <span>{{ ongoingResources.length }}</span>
+            </button>
+            <button type="button" :class="{ active: activeStatus === 'completed' }" @click="activeStatus = 'completed'">
+              已完成 <span>{{ completedResources.length }}</span>
+            </button>
+          </div>
+          <button type="button" class="subtle-button recycle-button" @click="trashVisible = true">回收站 <span v-if="trashedResources.length">{{ trashedResources.length }}</span></button>
         </div>
       </header>
 
@@ -89,6 +99,7 @@
               {{ resource.progress_percent > 0 ? '继续学习' : '开始学习' }}
             </button>
             <button v-else type="button" class="subtle-button" @click="reopenResource(resource)">再次学习</button>
+            <button type="button" class="subtle-button danger-button" @click="moveResourceToTrash(resource)">删除</button>
           </div>
         </article>
       </div>
@@ -136,6 +147,7 @@
             <button type="button" class="subtle-button" @click="replayAnimation">重新播放</button>
             <button type="button" class="subtle-button" @click="addResourceToReview">加入复盘</button>
           </template>
+          <button type="button" class="subtle-button danger-button" @click="moveResourceToTrash(selectedResource)">移入回收站</button>
         </div>
 
         <section class="progress-panel">
@@ -150,7 +162,12 @@
         <section v-if="selectedResource.resource_type === 'mind_map'" class="resource-content mindmap-content">
           <p v-if="!mindMapExpanded" class="collapsed-note">知识结构已收起。展开后可查看层级关系。</p>
           <div v-else-if="mermaidSvg" class="mermaid-shell" v-html="mermaidSvg"></div>
-          <pre v-else-if="mindMapExpanded" class="map-fallback">{{ fullContent }}</pre>
+          <div v-else-if="mindMapOutline.length" class="mindmap-outline" aria-label="知识结构大纲">
+            <div v-for="(node, index) in mindMapOutline" :key="`${node.label}-${index}`" :style="{ paddingLeft: `${node.level * 22}px` }">
+              <span></span>{{ node.label }}
+            </div>
+          </div>
+          <p v-else-if="mindMapExpanded" class="map-fallback">导图内容暂时无法解析，请重新生成该资源。</p>
           <div v-if="showRelatedKnowledge" class="related-knowledge">
             <strong>关联知识</strong>
             <span v-for="point in relatedPoints(selectedResource)" :key="point">{{ point }}</span>
@@ -203,13 +220,30 @@
         </section>
       </div>
     </el-dialog>
+
+    <el-dialog v-model="trashVisible" title="资源回收站" width="min(720px, 94vw)">
+      <div v-if="trashedResources.length" class="trash-list">
+        <article v-for="resource in trashedResources" :key="resource.id" class="trash-item">
+          <div>
+            <span class="type-label" :class="typeMeta(resource.resource_type).tone">{{ typeMeta(resource.resource_type).label }}</span>
+            <strong>{{ resource.title }}</strong>
+            <p>删除时间：{{ formatDate(resource.deleted_at) }} · {{ relatedPointText(resource) }}</p>
+          </div>
+          <div class="resource-card-actions">
+            <button type="button" class="subtle-button" @click="restoreResource(resource)">恢复资源</button>
+            <button type="button" class="subtle-button danger-button" @click="permanentlyDeleteResource(resource)">彻底删除</button>
+          </div>
+        </article>
+      </div>
+      <p v-else class="muted">回收站为空。移入回收站的资源可在此恢复或彻底删除。</p>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
 
@@ -218,19 +252,23 @@ const router = useRouter()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const generatorPanel = ref(null)
 const resources = ref([])
+const trashedResources = ref([])
 const loading = ref(false)
 const contextLoading = ref(false)
 const generating = ref(false)
 const activeStatus = ref('ongoing')
 const resourceContext = ref({
   subject: '', current_stage: {}, weak_points: [], wrong_questions: [], reviews: [],
-  recent_tutor_summary: '', topic_options: [], available_sources: [], source_path: ''
+  recent_tutor_summary: '', topic_options: [], available_sources: [], source_path: '',
+  question_bank: {}, question_bank_options: []
 })
 const genType = ref('lecture_doc')
+const genQuestionBankKey = ref('official')
 const genTopic = ref('')
 const genDifficulty = ref('medium')
 const genMinutes = ref(15)
 const detailVisible = ref(false)
+const trashVisible = ref(false)
 const selectedResource = ref(null)
 const fullContent = ref('')
 const progressDraft = ref(0)
@@ -255,12 +293,16 @@ const ongoingResources = computed(() => resources.value.filter(item => item.lear
 const completedResources = computed(() => resources.value.filter(item => item.learning_status === 'completed'))
 const visibleResources = computed(() => activeStatus.value === 'completed' ? completedResources.value : ongoingResources.value)
 const topicOptions = computed(() => resourceContext.value.topic_options || [])
+const questionBankOptions = computed(() => resourceContext.value.question_bank_options || [])
+const questionBankScope = computed(() => genQuestionBankKey.value.startsWith('custom:') ? 'custom' : 'official')
+const questionBankId = computed(() => questionBankScope.value === 'custom' ? Number(genQuestionBankKey.value.slice(7)) : undefined)
 const weakPointText = computed(() => (resourceContext.value.weak_points || []).map(item => item.topic).filter(Boolean).slice(0, 3).join('、'))
 const wrongQuestionText = computed(() => (resourceContext.value.wrong_questions || []).map(item => item.topic || item.title).filter(Boolean).slice(0, 2).join('、'))
 const reviewText = computed(() => (resourceContext.value.reviews || []).map(item => item.title).filter(Boolean).slice(0, 2).join('、'))
 const sourceText = computed(() => (resourceContext.value.available_sources || []).map(item => `${item.title}${item.source === 'ChatDoc' ? '（ChatDoc）' : ''}`).slice(0, 2).join('、'))
 const isDocumentOrReading = computed(() => ['lecture_doc', 'reading_material'].includes(selectedResource.value?.resource_type))
 const animationSteps = computed(() => buildAnimationSteps(fullContent.value))
+const mindMapOutline = computed(() => buildMindMapOutline(fullContent.value))
 
 onMounted(async () => {
   const requestedSubject = typeof route.query.subject === 'string' ? route.query.subject : ''
@@ -275,13 +317,23 @@ onMounted(async () => {
 
 onUnmounted(stopAnimationDemo)
 
-async function loadResourceContext(subject = '') {
+function questionBankKey(bank) {
+  return bank?.scope === 'custom' ? `custom:${bank.id}` : 'official'
+}
+
+async function loadResourceContext(subject = '', resetTopic = false) {
   if (!user.value.id) return
   contextLoading.value = true
   try {
-    const data = await api.getResourceContext(user.value.id, { subject: subject || resourceContext.value.subject || undefined })
+    const data = await api.getResourceContext(user.value.id, {
+      subject: subject || resourceContext.value.subject || undefined,
+      question_bank_scope: questionBankScope.value,
+      question_bank_id: questionBankId.value
+    })
     resourceContext.value = { ...resourceContext.value, ...data }
-    if (!genTopic.value && data.topic_options?.length) genTopic.value = data.topic_options[0]
+    const selectedKey = questionBankKey(data.question_bank)
+    if (questionBankOptions.value.some(item => questionBankKey(item) === selectedKey)) genQuestionBankKey.value = selectedKey
+    if ((resetTopic || !genTopic.value) && data.topic_options?.length) genTopic.value = data.topic_options[0]
   } catch {
     ElMessage.warning('暂时无法读取完整学习状态，仍可手动生成资源')
   } finally {
@@ -289,14 +341,24 @@ async function loadResourceContext(subject = '') {
   }
 }
 
+async function changeQuestionBank() {
+  genTopic.value = ''
+  await loadResourceContext('', true)
+}
+
 async function loadResources() {
   if (!user.value.id) return
   loading.value = true
   try {
-    const data = await api.getUserResources(user.value.id, { limit: 200 })
+    const [data, trashData] = await Promise.all([
+      api.getUserResources(user.value.id, { limit: 200 }),
+      api.getUserResources(user.value.id, { limit: 200, include_deleted: true })
+    ])
     resources.value = data.resources || []
+    trashedResources.value = trashData.resources || []
   } catch {
     resources.value = []
+    trashedResources.value = []
   } finally {
     loading.value = false
   }
@@ -312,6 +374,8 @@ async function generateResource() {
       resource_type: genType.value,
       topic,
       subject: resourceContext.value.subject || undefined,
+      question_bank_scope: questionBankScope.value,
+      question_bank_id: questionBankId.value,
       difficulty: genDifficulty.value,
       expected_minutes: Number(genMinutes.value)
     })
@@ -457,8 +521,52 @@ async function regenerateResource() {
   genTopic.value = selectedResource.value.topic || relatedPoints(selectedResource.value)[0] || selectedResource.value.title
   genDifficulty.value = selectedResource.value.difficulty || 'medium'
   genMinutes.value = Number(selectedResource.value.estimated_minutes || 15)
+  const params = selectedResource.value.generation_params || {}
+  genQuestionBankKey.value = params.question_bank_scope === 'custom' && params.question_bank_id
+    ? `custom:${params.question_bank_id}` : 'official'
   detailVisible.value = false
+  await loadResourceContext(selectedResource.value.subject || '', true)
   await generateResource()
+}
+
+async function moveResourceToTrash(resource) {
+  if (!resource?.id) return
+  try {
+    await ElMessageBox.confirm('资源会先移入回收站，之后仍可恢复。', '移入回收站', {
+      confirmButtonText: '移入回收站', cancelButtonText: '取消', type: 'warning'
+    })
+    const result = await api.deleteResource(resource.id, user.value.id)
+    resources.value = resources.value.filter(item => item.id !== resource.id)
+    if (result.resource) trashedResources.value.unshift(result.resource)
+    if (selectedResource.value?.id === resource.id) detailVisible.value = false
+    ElMessage.success('资源已移入回收站')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error.response?.data?.detail || '移动资源失败')
+  }
+}
+
+async function restoreResource(resource) {
+  try {
+    const restored = await api.restoreResource(resource.id, user.value.id)
+    trashedResources.value = trashedResources.value.filter(item => item.id !== resource.id)
+    resources.value.unshift(restored)
+    ElMessage.success('资源已恢复到列表')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || '恢复资源失败')
+  }
+}
+
+async function permanentlyDeleteResource(resource) {
+  try {
+    await ElMessageBox.confirm('彻底删除后无法恢复，确定继续吗？', '彻底删除资源', {
+      confirmButtonText: '彻底删除', cancelButtonText: '取消', type: 'error'
+    })
+    await api.permanentlyDeleteResource(resource.id, user.value.id)
+    trashedResources.value = trashedResources.value.filter(item => item.id !== resource.id)
+    ElMessage.success('资源已彻底删除')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error.response?.data?.detail || '彻底删除失败')
+  }
 }
 
 function startAnimationDemo() {
@@ -540,12 +648,15 @@ function openKnowledgeGraph() {
 async function renderMindMap() {
   if (!fullContent.value || !mindMapExpanded.value) return
   await nextTick()
+  mermaidSvg.value = ''
+  const code = String(fullContent.value)
+    .replace(/^```mermaid\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim()
+  if (!/^(mindmap|graph\s+(?:TD|LR|BT|RL)|flowchart\s+)/i.test(code)) return
   try {
     const mermaid = await getMermaid()
-    const code = String(fullContent.value)
-      .replace(/^```mermaid\s*/i, '')
-      .replace(/```\s*$/i, '')
-      .trim()
+    await mermaid.parse(code, { suppressErrors: true })
     const { svg } = await mermaid.render(`resource-mind-map-${Date.now()}`, code)
     mermaidSvg.value = svg
   } catch {
@@ -557,7 +668,7 @@ async function getMermaid() {
   if (mermaidLib) return mermaidLib
   const module = await import('mermaid')
   mermaidLib = module.default
-  mermaidLib.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'strict' })
+  mermaidLib.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'strict', suppressErrorRendering: true })
   return mermaidLib
 }
 
@@ -591,6 +702,12 @@ function citationSummary(resource) {
   return citations.map(item => item.title || item.source || '课程资料').slice(0, 2).join('、')
 }
 
+function formatDate(value) {
+  const date = value ? new Date(value) : null
+  if (!date || Number.isNaN(date.getTime())) return '刚刚'
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
 function contentOf(resource) {
   const value = resource?.content || resource?.content_preview || ''
   if (typeof value !== 'string') return String(value || '')
@@ -602,12 +719,41 @@ function contentOf(resource) {
     if (Array.isArray(content) || (content && typeof content === 'object')) return JSON.stringify(content, null, 2)
     return String(content || trimmed)
   } catch {
-    return trimmed
+    return extractEmbeddedResourceContent(trimmed) || trimmed
   }
 }
 
+function extractEmbeddedResourceContent(payload) {
+  const match = String(payload || '').match(
+    /"content"\s*:\s*"([\s\S]*?)(?<!\\)"\s*,\s*"(?:tags|difficulty|estimated_minutes|presentation_mode)"\s*:/
+  )
+  if (!match) return ''
+  return match[1].replace(/\\n/g, '\n').replace(/\\"/g, '"').trim()
+}
+
+function buildMindMapOutline(content) {
+  const source = String(content || '').replace(/```mermaid\s*/ig, '').replace(/```/g, '')
+  const lines = source.split('\n').filter(line => line.trim() && !/^(mindmap|graph\s+\w+|flowchart\s+)/i.test(line.trim()))
+  const indents = lines.map(line => line.match(/^\s*/)[0].replace(/\t/g, '  ').length)
+  const baseIndent = indents.length ? Math.min(...indents) : 0
+  return lines.map((line, index) => {
+    const raw = line.trim()
+    const label = raw
+      .replace(/^[-*]\s*/, '')
+      .replace(/^\w+\(\((.*?)\)\)$/, '$1')
+      .replace(/^\w+\[(.*?)\]$/, '$1')
+      .replace(/^\w+\{(.*?)\}$/, '$1')
+      .replace(/[()\[\]{}]/g, '')
+      .trim()
+    return {
+      label: label || `知识点 ${index + 1}`,
+      level: Math.max(0, Math.floor((indents[index] - baseIndent) / 2))
+    }
+  }).slice(0, 80)
+}
+
 function buildAnimationSteps(content) {
-  const text = String(content || '').trim()
+  const text = normalizeAnimationContent(content)
   if (!text) return []
   const blocks = text.split(/(?=^##\s*(?:步骤|场景|第\s*\d+\s*步))/m).filter(Boolean)
   if (blocks.length <= 1) return [{ title: '演示说明', content: text }]
@@ -616,6 +762,37 @@ function buildAnimationSteps(content) {
     const heading = lines.shift().replace(/^##\s*/, '').trim()
     return { title: heading || `步骤 ${index + 1}`, content: lines.join('\n').trim() }
   })
+}
+
+function normalizeAnimationContent(content) {
+  let value = String(content || '').trim()
+  if (!value) return ''
+  const unwrap = (candidate) => {
+    try {
+      const parsed = JSON.parse(candidate)
+      if (Array.isArray(parsed)) return parsed
+      if (parsed && typeof parsed === 'object') return parsed.steps || parsed.scenes || parsed.frames || parsed.content || candidate
+      return parsed
+    } catch {
+      return candidate
+    }
+  }
+  value = unwrap(value)
+  if (Array.isArray(value)) {
+    return value.map((step, index) => {
+      const title = step?.title || step?.name || step?.scene || `步骤 ${index + 1}`
+      const body = step?.content || step?.description || step?.action || step?.text || ''
+      return `## 步骤 ${index + 1}：${title}\n${typeof body === 'string' ? body : JSON.stringify(body)}`
+    }).join('\n\n')
+  }
+  return String(value)
+    .replace(/^```(?:json|markdown)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .replace(/\\n/g, '\n')
+    .replace(/\\"/g, '"')
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\u0000/g, '')
+    .trim()
 }
 
 function renderMarkdown(text) {
@@ -634,7 +811,9 @@ function renderMarkdown(text) {
 .context-token { max-width: 100%; padding: 6px 10px; border: 1px solid #dbe4f0; border-radius: 999px; color: #526072; background: #f8fafc; font-size: 12px; line-height: 1.35; }
 .context-token.wide { border-color: #d9d6fe; background: #f7f5ff; color: #5b4bb7; }
 .context-token.source { border-color: #c7e8da; background: #f1fbf6; color: #16704e; }
-.generator-form { display: grid; grid-template-columns: 1.05fr 1.8fr .85fr .9fr auto; gap: 10px; align-items: center; }
+.generator-form { display: grid; grid-template-columns: .82fr 1.25fr 1.55fr .72fr .82fr auto; gap: 10px; align-items: center; }
+.generator-form :deep(.el-select__option) { display: flex; justify-content: space-between; gap: 12px; }
+.generator-form :deep(.el-select__option small) { color: var(--el-text-color-secondary); white-space: nowrap; }
 .primary-button, .subtle-button, .text-button, .status-switch button { border: 0; font: inherit; cursor: pointer; }
 .primary-button { min-height: 38px; padding: 0 16px; border-radius: 10px; color: #fff; background: #4f46e5; font-weight: 700; white-space: nowrap; }
 .primary-button:hover { background: #4338ca; }
@@ -642,16 +821,19 @@ function renderMarkdown(text) {
 .primary-button.small { min-height: 34px; padding: 0 12px; font-size: 13px; }
 .subtle-button { min-height: 34px; padding: 0 11px; border: 1px solid #dbe1ea; border-radius: 9px; color: #405064; background: #fff; font-size: 13px; white-space: nowrap; }
 .subtle-button:hover, .text-button:hover { border-color: #a8a3f4; color: #4f46e5; }
+.danger-button { color: #b5474d; }.danger-button:hover { border-color: #f0b8bd; color: #a6323a; background: #fff7f7; }
 .text-button { padding: 4px 0; color: #4f46e5; background: transparent; font-size: 13px; white-space: nowrap; }
 .resource-list-section { display: grid; gap: 16px; }
 .status-switch { display: inline-flex; padding: 3px; border: 1px solid #dfe4ec; border-radius: 10px; background: #f7f8fa; }
 .status-switch button { min-height: 32px; padding: 0 11px; border-radius: 7px; color: #667085; background: transparent; font-size: 13px; }
 .status-switch button.active { color: #3730a3; background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, .12); font-weight: 700; }
 .status-switch span { margin-left: 4px; }
+.resource-list-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; }.recycle-button span { margin-left: 4px; color: #7a5b18; font-weight: 700; }
 .loading-line, .muted { margin: 0; color: var(--color-muted); font-size: 14px; }
 .resource-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .resource-card { display: grid; gap: 13px; min-width: 0; padding: 17px; border: 1px solid #e3e7ee; border-radius: 15px; background: #fff; }
 .resource-card-top, .resource-card-actions, .detail-overview, .detail-action-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.trash-list { display: grid; gap: 10px; }.trash-item { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px; border: 1px solid #e4e8ef; border-radius: 12px; background: #fbfcfe; }.trash-item > div:first-child { display: grid; gap: 7px; min-width: 0; }.trash-item strong { overflow: hidden; color: #344054; text-overflow: ellipsis; white-space: nowrap; }.trash-item p { margin: 0; color: #768196; font-size: 12px; }
 .type-label { display: inline-flex; padding: 4px 8px; border-radius: 7px; font-size: 12px; font-weight: 800; }
 .type-label.blue { background: #eaf1ff; color: #315ca7; }.type-label.green { background: #e8f7ef; color: #19724e; }.type-label.violet { background: #f0ecff; color: #6742b1; }.type-label.amber { background: #fff5df; color: #a86206; }.type-label.rose { background: #fff0f4; color: #b64b6c; }
 .path-label { overflow: hidden; color: #748094; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }

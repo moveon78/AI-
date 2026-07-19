@@ -87,6 +87,7 @@ import api from '../api'
 import QuestionBank from './QuestionBank.vue'
 import History from './History.vue'
 import Progress from './Progress.vue'
+import WrongQuestions from './WrongQuestions.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -96,6 +97,7 @@ const stats = ref({ total_questions: 0, correct_count: 0, accuracy: 0, subject_s
 const tabItems = [
   { key: 'bank', label: '题库' },
   { key: 'history', label: '复盘' },
+  { key: 'wrong', label: '错题库' },
   { key: 'progress', label: '进度' }
 ]
 
@@ -107,6 +109,7 @@ const activeTab = computed(() => {
 const activeComponent = computed(() => {
   if (activeTab.value === 'history') return History
   if (activeTab.value === 'progress') return Progress
+  if (activeTab.value === 'wrong') return WrongQuestions
   return QuestionBank
 })
 

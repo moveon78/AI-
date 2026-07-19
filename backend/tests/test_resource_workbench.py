@@ -11,6 +11,7 @@ from database import (
     LearningPath,
     PracticeRecord,
     Question,
+    QuestionBank,
     ReviewTask,
     SessionLocal,
     User,
@@ -56,6 +57,26 @@ class ResourceWorkbenchTests(unittest.IsolatedAsyncioTestCase):
             is_correct=False,
             time_spent=90,
         ))
+        self.custom_bank = QuestionBank(
+            user_id=self.user.id,
+            name="我的链表专项",
+            subject="数据结构",
+            topic="链表",
+            node_type="bank",
+        )
+        self.db.add(self.custom_bank)
+        self.db.flush()
+        self.custom_question = Question(
+            title="链表节点插入",
+            content="说明如何在单链表头部插入节点。",
+            subject="数据结构",
+            category="链表插入",
+            question_bank_id=self.custom_bank.id,
+            difficulty="medium",
+            question_type="short_answer",
+            options="[]",
+        )
+        self.db.add(self.custom_question)
         self.db.add(ReviewTask(
             user_id=self.user.id,
             question_id=self.question.id,
@@ -124,13 +145,15 @@ class ResourceWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         self.db.query(ReviewTask).filter(ReviewTask.user_id.in_(user_ids)).delete(synchronize_session=False)
         self.db.query(PracticeRecord).filter(PracticeRecord.user_id.in_(user_ids)).delete(synchronize_session=False)
         self.db.query(CourseMaterial).filter(CourseMaterial.user_id.in_(user_ids)).delete(synchronize_session=False)
+        self.db.delete(self.custom_question)
+        self.db.delete(self.custom_bank)
         self.db.delete(self.question)
         self.db.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
         self.db.commit()
         self.db.close()
 
     def test_resource_context_combines_path_weak_points_wrong_questions_reviews_and_recent_tutor_chat(self):
-        from main import get_resource_learning_context
+        from main import _resource_recent_tutor_summary, get_resource_learning_context
 
         context = get_resource_learning_context(self.user.id, None, self.db)
 
@@ -141,6 +164,38 @@ class ResourceWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context["reviews"][0]["title"], "复盘递归终止条件")
         self.assertIn("终止条件", context["recent_tutor_summary"])
         self.assertTrue(context["available_sources"])
+
+        summary = _resource_recent_tutor_summary(ChatConversation(
+            messages=[
+                {"role": "assistant", "content": "### **递归**：先写 `if n == 0`，再调用函数。"},
+                {"role": "user", "content": "我还不理解 **终止条件** 为什么重要。"},
+            ],
+        ))
+        self.assertNotIn("###", summary)
+        self.assertNotIn("**", summary)
+        self.assertNotIn("`", summary)
+        self.assertLessEqual(len(summary), 220)
+
+    def test_resource_context_can_switch_between_official_and_user_question_banks(self):
+        from main import get_resource_learning_context
+
+        official = get_resource_learning_context(
+            self.user.id, "Python", self.db, question_bank_scope="official"
+        )
+        custom = get_resource_learning_context(
+            self.user.id, None, self.db,
+            question_bank_scope="custom", question_bank_id=self.custom_bank.id,
+        )
+
+        self.assertEqual(official["question_bank"]["scope"], "official")
+        self.assertIn("递归", official["topic_options"])
+        self.assertEqual(custom["question_bank"]["id"], self.custom_bank.id)
+        self.assertEqual(custom["question_bank"]["scope"], "custom")
+        self.assertIn("链表插入", custom["topic_options"])
+        self.assertNotIn("递归", custom["topic_options"])
+        self.assertIn("我的题库", custom["source_path"])
+        self.assertTrue(any(item["scope"] == "official" for item in custom["question_bank_options"]))
+        self.assertTrue(any(item["id"] == self.custom_bank.id for item in custom["question_bank_options"]))
 
     async def test_generated_resource_persists_context_parameters_reason_sources_and_resume_state(self):
         from main import create_review_task, generate_resource, get_resource_detail, update_resource_progress
@@ -161,12 +216,15 @@ class ResourceWorkbenchTests(unittest.IsolatedAsyncioTestCase):
                 "resource_type": "code_example",
                 "topic": "递归终止条件",
                 "subject": "Python",
+                "question_bank_scope": "official",
                 "difficulty": "medium",
                 "expected_minutes": 20,
             }, self.db)
 
         self.assertEqual(result["estimated_minutes"], 20)
         self.assertEqual(result["generation_params"]["expected_minutes"], 20)
+        self.assertEqual(result["generation_params"]["question_bank_scope"], "official")
+        self.assertEqual(result["generation_params"]["question_bank_id"], "official")
         self.assertEqual(result["generation_params"]["question_id"], self.question.id)
         self.assertIn("资源预计学习时长：20 分钟", generator.await_args.args[3])
         self.assertIn("递归终止条件", result["related_knowledge_points"])
@@ -195,6 +253,24 @@ class ResourceWorkbenchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(review["task"]["source_type"], "resource")
         self.assertIn("资源复盘", review["task"]["title"])
 
+    async def test_resource_generation_bounds_large_client_context_before_agent_call(self):
+        from main import RESOURCE_GENERATION_CONTEXT_MAX_CHARS, generate_resource
+
+        generator = AsyncMock(return_value={
+            "type": "lecture_doc", "title": "递归讲义", "content": "递归讲义", "tags": ["递归"],
+        })
+        with patch("main.orchestrator.generate_resources", new=generator):
+            await generate_resource({
+                "user_id": self.user.id,
+                "resource_type": "lecture_doc",
+                "topic": "递归",
+                "subject": "Python",
+                "context": "无关上下文" * 3000,
+            }, self.db)
+
+        self.assertLessEqual(len(generator.await_args.args[3]), RESOURCE_GENERATION_CONTEXT_MAX_CHARS)
+        self.assertIn("递归", generator.await_args.args[3])
+
     async def test_resource_agent_uses_type_specific_code_and_animation_constraints(self):
         from agents.resource_agent import ResourceAgent
 
@@ -213,6 +289,67 @@ class ResourceWorkbenchTests(unittest.IsolatedAsyncioTestCase):
             animation = await agent.generate("animation_script", "递归", {}, difficulty="easy")
         self.assertEqual(animation["presentation_mode"], "animation_plan")
         self.assertIn("动画演示方案", animation["title"])
+
+    async def test_animation_content_and_resource_deletion_are_recoverable(self):
+        from agents.resource_agent import normalize_resource_content
+        from main import delete_resource, get_user_resources, permanently_delete_resource, restore_resource
+
+        resource = GeneratedResource(
+            user_id=self.user.id, resource_type="animation_script", title="递归动画演示方案",
+            content='{"steps":[{"title":"基线条件","content":"展示 n = 0\\n停止调用"}]}',
+        )
+        self.db.add(resource)
+        self.db.commit()
+        self.db.refresh(resource)
+
+        normalized = normalize_resource_content("animation_script", resource.content)
+        self.assertIn("## 步骤 1：基线条件", normalized)
+        self.assertIn("停止调用", normalized)
+
+        delete_resource(resource.id, self.user.id, self.db)
+        self.assertEqual(get_user_resources(self.user.id, db=self.db)["resources"], [])
+        self.assertEqual(len(get_user_resources(self.user.id, include_deleted=True, db=self.db)["resources"]), 1)
+        restore_resource(resource.id, self.user.id, self.db)
+        self.assertEqual(len(get_user_resources(self.user.id, db=self.db)["resources"]), 1)
+        delete_resource(resource.id, self.user.id, self.db)
+        permanently_delete_resource(resource.id, self.user.id, self.db)
+        self.assertEqual(get_user_resources(self.user.id, include_deleted=True, db=self.db)["resources"], [])
+
+    async def test_resource_agent_bounds_prompt_for_spark_request(self):
+        from agents.resource_agent import MAX_RESOURCE_USER_MESSAGE_CHARS, ResourceAgent
+
+        agent = ResourceAgent()
+        with patch("agents.resource_agent.ai_client.chat", new=AsyncMock(return_value=(
+            '{"title":"递归讲义","content":"递归要点","tags":["递归"]}'
+        ))) as chat:
+            await agent.generate(
+                "lecture_doc", "递归", {"history": "画像" * 3000},
+                context="课程资料与对话摘要" * 3000,
+            )
+
+        prompt = chat.await_args.kwargs["user_message"]
+        self.assertLessEqual(len(prompt), MAX_RESOURCE_USER_MESSAGE_CHARS)
+        self.assertIn("主题/知识点：递归", prompt)
+        self.assertIn("内容控制", prompt)
+
+    def test_resource_agent_recovers_multiline_json_mind_map_content(self):
+        from agents.resource_agent import extract_json_object
+
+        generated = '''{
+          "type": "mind_map",
+          "title": "递归知识图谱",
+          "content": "mindmap
+            root((递归))
+              终止条件
+              递推关系",
+          "tags": ["递归"]
+        }'''
+
+        parsed = extract_json_object(generated)
+
+        self.assertEqual(parsed["type"], "mind_map")
+        self.assertEqual(parsed["content"].splitlines()[0], "mindmap")
+        self.assertIn("终止条件", parsed["content"])
 
 
 if __name__ == "__main__":

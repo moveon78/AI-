@@ -1,215 +1,101 @@
 <template>
   <div class="page-stack knowledge-graph-page">
-    <section class="graph-hero">
-      <div class="hero-copy">
-        <h2>课程知识图谱</h2>
-        <p>点击课程后查看知识结构，点开任一知识点都能继续看解释、相关片段，以及下一步该去资源、练习还是辅导。</p>
+    <section class="graph-toolbar">
+      <div class="toolbar-title">
+        <span>课程知识图谱 · {{ viewMode === '3d' ? '3D' : '2D' }}</span>
+        <small>展示课程知识结构；知识探索树用于查看你的 AI 对话分支。</small>
       </div>
-      <div class="hero-stats">
-        <div>
-          <span>课程数</span>
-          <strong>{{ courseCards.length }}</strong>
+      <div class="toolbar-controls">
+        <div class="toolbar-view-controls">
+          <el-radio-group v-model="viewMode" class="view-mode-switch" aria-label="图谱展示方式">
+            <el-radio-button label="3d">3D 图谱</el-radio-button>
+            <el-radio-button label="2d">2D 图谱</el-radio-button>
+          </el-radio-group>
         </div>
-        <div>
-          <span>当前节点</span>
-          <strong>{{ graphNodes.length }}</strong>
+        <div class="toolbar-filter-controls">
+          <label>课程选择
+            <el-select v-model="selectedCourseId" placeholder="选择课程" @change="selectCourseById">
+              <el-option v-for="course in courseCards" :key="course.id" :label="course.title" :value="course.id" />
+            </el-select>
+          </label>
+          <label>搜索知识点
+            <el-input v-model="searchQuery" clearable placeholder="输入知识点" />
+          </label>
+          <label>节点类型
+            <el-select v-model="typeFilters" multiple collapse-tags placeholder="全部类型">
+              <el-option v-for="item in nodeTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
+            </el-select>
+          </label>
+          <label>掌握状态
+            <el-select v-model="masteryFilter" clearable placeholder="全部状态">
+              <el-option v-for="item in progressLegend" :key="item.key" :label="item.label" :value="item.key" />
+            </el-select>
+          </label>
         </div>
-        <div>
-          <span>知识片段</span>
-          <strong>{{ selectedCourse?.chunk_count || activeMaterialDetail?.chunk_count || 0 }}</strong>
+        <div class="toolbar-action-controls">
+          <label v-if="viewMode === '3d'" class="switch-control">自动旋转 <el-switch v-model="autoRotate" /></label>
+          <el-button plain @click="focusCurrentChapter">聚焦当前章节</el-button>
+          <el-button plain @click="resetGraph">复位图谱</el-button>
         </div>
       </div>
     </section>
 
-    <section class="course-strip">
-      <button
-        v-for="course in courseCards"
-        :key="course.id"
-        type="button"
-        class="course-chip"
-        :class="{ active: selectedCourse?.id === course.id }"
-        @click="selectCourse(course)"
-      >
-        <strong>{{ course.title }}</strong>
-        <span>{{ course.subject }}</span>
-        <small>{{ course.summary }}</small>
-      </button>
-    </section>
-
-    <section class="graph-layout">
+    <section class="graph-workspace" :class="{ 'with-detail': activeNode }">
       <div class="graph-stage">
         <KnowledgeSphere
-          :nodes="graphNodes"
-          :links="graphLinks"
+          v-if="viewMode === '3d'"
+          :nodes="visibleGraphNodes"
+          :links="visibleGraphLinks"
           :active-node-id="activeNode?.id || ''"
+          :auto-rotate="autoRotate"
+          :reset-token="resetToken"
           :title="selectedCourse?.title || '课程知识图谱'"
           :subtitle="graphSubtitle"
           @select="handleNodeSelect"
         />
+        <KnowledgeGraph2D
+          v-else
+          :nodes="visibleGraphNodes"
+          :links="visibleGraphLinks"
+          :active-node-id="activeNode?.id || ''"
+          @select="handleNodeSelect"
+        />
+        <div v-if="graphNodes.length && visibleGraphNodes.length < graphNodes.length" class="graph-load-hint">
+          已按章节分层加载 {{ visibleGraphNodes.length }}/{{ graphNodes.length }} 个节点；点击章节展开其知识点。
+        </div>
       </div>
 
-      <aside class="graph-side">
-        <div class="side-card">
-          <span class="side-label">当前课程</span>
-          <h3>{{ selectedCourse?.title || '请选择课程' }}</h3>
-          <p>{{ selectedCourseDescription }}</p>
-          <div class="side-tags">
-            <el-tag effect="plain">{{ selectedCourse?.subject || '综合' }}</el-tag>
-            <el-tag v-if="selectedCourse?.kind === 'material'" type="success" effect="plain">导入资料</el-tag>
-            <el-tag v-else type="warning" effect="plain">系统专题图谱</el-tag>
-          </div>
+      <aside v-if="activeNode" class="node-detail-panel">
+        <div class="detail-heading">
+          <div><span class="side-label">节点详情</span><h3>{{ activeNode.label }}</h3></div>
+          <el-button text @click="closeNodeDetail">收起</el-button>
         </div>
+        <p class="node-description">{{ activeNode.description }}</p>
+        <div class="detail-tags"><el-tag :type="nodeTagType(activeNode.type)" effect="plain">{{ nodeTypeText(activeNode.type) }}</el-tag><el-tag effect="plain" :type="progressTagType(activeNode.status)">{{ progressText(activeNode.status) }}</el-tag></div>
 
-        <div class="side-card">
-          <span class="side-label">图谱结构</span>
-          <div class="structure-list">
-            <div class="structure-item">
-              <span>章节节点</span>
-              <strong>{{ nodeCountByType('chapter') }}</strong>
-            </div>
-            <div class="structure-item">
-              <span>知识点节点</span>
-              <strong>{{ nodeCountByType('topic') }}</strong>
-            </div>
-            <div class="structure-item">
-              <span>练习专题</span>
-              <strong>{{ nodeCountByType('practice') }}</strong>
-            </div>
-            <div class="structure-item">
-              <span>学习阶段</span>
-              <strong>{{ nodeCountByType('path') }}</strong>
-            </div>
-          </div>
-        </div>
-
-        <div class="side-card">
-          <span class="side-label">掌握状态</span>
-          <div class="mastery-panel">
-            <div class="mastery-head">
-              <strong>{{ selectedProgressMeta.masteryLabel }}</strong>
-              <span>{{ selectedProgressMeta.summary }}</span>
-            </div>
-            <div class="progress-legend">
-              <span v-for="item in progressLegend" :key="item.key" class="progress-pill">
-                <i :style="{ background: item.color }"></i>{{ item.label }}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        <div class="side-card">
-          <span class="side-label">优先关注</span>
-          <div class="side-tags">
-            <el-tag
-              v-for="node in hotNodes"
-              :key="node.id"
-              type="primary"
-              effect="plain"
-              size="small"
-              @click="handleNodeSelect(node)"
-            >
-              {{ node.label }}
-            </el-tag>
-          </div>
-        </div>
-
-        <div class="side-card action-card">
-          <span class="side-label">下一步</span>
-          <el-button type="primary" @click="goToResources(true)">生成这部分的学习资源</el-button>
-          <el-button type="success" plain @click="goToPath(true)">查看对应学习阶段</el-button>
-          <el-button @click="goToQuestions">去题库做同专题题目</el-button>
-          <el-button @click="goToTutor">去 AI 辅导继续追问</el-button>
-        </div>
+        <section class="detail-block"><span>所属路径</span><p>{{ activeNode.parent_label || selectedCourse?.title || '当前课程核心' }}</p></section>
+        <section class="detail-block"><span>判断依据</span><p>{{ activeNode.progress_note || activeNode.feedback_summary || '来自课程结构与当前学习记录的综合判断。' }}</p></section>
+        <section class="detail-block"><span>来源与审核</span><p>{{ activeNode.source || '课程资料 / 系统题库' }} · 可信度 {{ percent(activeNode.confidence) }} · {{ reviewStatusText(activeNode.review_status) }}</p></section>
+        <section class="detail-block relation-block"><span>前置知识</span><div><el-tag v-for="item in prerequisiteNodes" :key="item.id" size="small" effect="plain" @click="handleNodeSelect(item)">{{ item.label }}</el-tag><i v-if="!prerequisiteNodes.length">暂无</i></div></section>
+        <section class="detail-block relation-block"><span>后续知识</span><div><el-tag v-for="item in followupNodes" :key="item.id" size="small" effect="plain" @click="handleNodeSelect(item)">{{ item.label }}</el-tag><i v-if="!followupNodes.length">暂无</i></div></section>
+        <section class="detail-block"><span>关联题目</span><p>{{ activeNode.question_count || 0 }} 道题目可用于专项练习</p><el-button link type="primary" @click="goToQuestions">查看题目</el-button></section>
+        <section class="detail-block"><span>资源与学习路径位置</span><p>{{ activeNode.feedback_summary || '尚未建立专属资源或路径。' }}</p><div class="detail-links"><el-button link type="primary" @click="goToResources(false)">查看资源</el-button><el-button v-for="stage in (activeNode.stage_refs || []).slice(0, 2)" :key="`${stage.path_id}-${stage.stage_index}`" link @click="goToPathStage(stage)">{{ stage.label }}</el-button></div></section>
+        <div class="primary-action"><span>主要操作</span><el-button type="primary" @click="runPrimaryNodeAction">{{ primaryNodeAction.label }}</el-button></div>
       </aside>
     </section>
 
     <el-empty v-if="!courseCards.length && !loading" description="还没有课程资料或专题数据，先导入资料或生成学习路径吧" />
 
-    <el-drawer
-      v-model="drawerVisible"
-      :title="activeNode?.label || '知识点详情'"
-      size="460px"
-      destroy-on-close
-    >
-      <template v-if="activeNode">
-        <div class="drawer-header">
-          <div>
-            <el-tag :type="nodeTagType(activeNode.type)" effect="plain">{{ nodeTypeText(activeNode.type) }}</el-tag>
-            <el-tag class="progress-tag" effect="plain" :type="progressTagType(activeNode.status)">
-              {{ progressText(activeNode.status) }}
-            </el-tag>
-            <h3>{{ activeNode.label }}</h3>
-            <p>{{ activeNode.description }}</p>
-          </div>
-        </div>
-
-        <div class="drawer-section">
-          <span class="section-label">关联主题</span>
-          <div class="side-tags">
-            <el-tag
-              v-for="item in (activeNode.related || []).slice(0, 8)"
-              :key="item"
-              effect="plain"
-              size="small"
-            >
-              {{ item }}
-            </el-tag>
-          </div>
-        </div>
-
-        <div class="drawer-section">
-          <span class="section-label">学习建议</span>
-          <div class="insight-card">
-            <strong>{{ activeNode.recommendation || '建议先理解该知识点的定义，再结合例题完成一次练习。' }}</strong>
-            <p>{{ activeNode.goal || '把这个节点和相邻章节、专题练习连起来理解，会更容易形成完整结构。' }}</p>
-            <div v-if="activeNode.progress_note" class="progress-note">
-              <el-tag size="small" effect="plain" :type="progressTagType(activeNode.status)">
-                {{ activeNode.progress_note }}
-              </el-tag>
-            </div>
-          </div>
-        </div>
-
-        <div class="drawer-section">
-          <span class="section-label">知识片段</span>
-          <div v-if="nodeInsights.length" class="insight-list">
-            <article v-for="item in nodeInsights" :key="item.chunk_id" class="insight-card">
-              <strong>{{ item.chapter || item.title }}</strong>
-              <p>{{ item.content }}</p>
-              <div class="side-tags">
-                <el-tag
-                  v-for="keyword in (item.keywords || []).slice(0, 4)"
-                  :key="keyword"
-                  effect="plain"
-                  size="small"
-                  type="info"
-                >
-                  {{ keyword }}
-                </el-tag>
-              </div>
-            </article>
-          </div>
-          <el-empty v-else description="当前节点暂无更多知识片段" :image-size="70" />
-        </div>
-
-        <div class="drawer-actions">
-          <el-button plain @click="goToResources(false)">查看已有资源</el-button>
-          <el-button plain type="success" @click="goToPath(false)">查看相关阶段</el-button>
-          <el-button type="primary" @click="goToResources(true)">生成讲解资源</el-button>
-          <el-button type="success" plain @click="goToPath(true)">进入路线详情</el-button>
-          <el-button @click="goToQuestions">去题库练习</el-button>
-        </div>
-      </template>
-    </el-drawer>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import KnowledgeSphere from '../components/KnowledgeSphere.vue'
+import KnowledgeGraph2D from '../components/KnowledgeGraph2D.vue'
 import { buildResourceRoute } from '../utils/learningContext'
 
 const router = useRouter()
@@ -222,12 +108,20 @@ const paths = ref([])
 const stats = ref({ total_questions: 0, accuracy: 0, subject_stats: {} })
 const progresses = ref([])
 const selectedCourse = ref(null)
+const selectedCourseId = ref('')
 const activeMaterialDetail = ref(null)
 const graphNodes = ref([])
 const graphLinks = ref([])
+const graphAnnotations = ref([])
 const activeNode = ref(null)
-const drawerVisible = ref(false)
 const nodeInsights = ref([])
+const searchQuery = ref('')
+const typeFilters = ref([])
+const masteryFilter = ref('')
+const autoRotate = ref(true)
+const viewMode = ref('3d')
+const expandedChapterIds = ref(new Set())
+const resetToken = ref(0)
 const progressLegend = [
   { key: 'unstarted', label: '未开始', color: '#64748b' },
   { key: 'weak', label: '需回补', color: '#f97316' },
@@ -254,6 +148,52 @@ const courseCards = computed(() => {
   }))
 
   return [...materialCards, ...subjectCards]
+})
+
+const nodeTypeOptions = [
+  { value: 'root', label: '课程核心' }, { value: 'chapter', label: '章节' },
+  { value: 'topic', label: '知识点' }, { value: 'practice', label: '练习专题' }, { value: 'path', label: '学习阶段' }
+]
+
+const visibleGraphNodes = computed(() => {
+  const query = normalizeText(searchQuery.value)
+  return graphNodes.value.filter((node) => {
+    const isExpandedTopic = node.type !== 'topic' || expandedChapterIds.value.has(node.parent_id)
+    const typeMatched = !typeFilters.value.length || typeFilters.value.includes(node.type)
+    const statusMatched = !masteryFilter.value || node.status === masteryFilter.value
+    const textMatched = !query || normalizeText([node.label, node.description, ...(node.related || [])].join(' ')).includes(query)
+    const selectedPath = activeNode.value && (node.id === activeNode.value.id || directRelatedIds.value.has(node.id))
+    return (isExpandedTopic || textMatched || selectedPath) && typeMatched && statusMatched && textMatched
+  })
+})
+
+const visibleGraphLinks = computed(() => {
+  const ids = new Set(visibleGraphNodes.value.map(item => item.id))
+  return graphLinks.value.filter(link => ids.has(link.source) && ids.has(link.target))
+})
+
+const directRelatedIds = computed(() => {
+  if (!activeNode.value) return new Set()
+  const ids = new Set([activeNode.value.id])
+  graphLinks.value.forEach((link) => {
+    if (link.source === activeNode.value.id) ids.add(link.target)
+    if (link.target === activeNode.value.id) ids.add(link.source)
+  })
+  return ids
+})
+
+const prerequisiteNodes = computed(() => !activeNode.value ? [] : graphLinks.value
+  .filter(link => link.target === activeNode.value.id)
+  .map(link => graphNodes.value.find(node => node.id === link.source)).filter(Boolean))
+const followupNodes = computed(() => !activeNode.value ? [] : graphLinks.value
+  .filter(link => link.source === activeNode.value.id)
+  .map(link => graphNodes.value.find(node => node.id === link.target)).filter(Boolean))
+const primaryNodeAction = computed(() => {
+  if (!activeNode.value) return { label: '生成学习资源', run: () => goToResources(true) }
+  if (activeNode.value.status === 'weak') return { label: '开始专项练习', run: goToQuestions }
+  if (activeNode.value.status === 'unstarted') return { label: '生成学习资源', run: () => goToResources(true) }
+  if (activeNode.value.status === 'building') return { label: '加入复盘', run: () => router.push({ path: '/practice-center', query: { tab: 'review', subject: selectedCourse.value?.subject || '' } }) }
+  return { label: '询问 AI', run: goToTutor }
 })
 
 const graphSubtitle = computed(() => {
@@ -299,6 +239,7 @@ const graphFeedbackMeta = computed(() => {
 })
 
 onMounted(async () => {
+  window.addEventListener('focus', refreshGraphLearningState)
   loading.value = true
   try {
     const [materialRes, categoryRes, resourceRes, pathRes, statsRes, progressRes] = await Promise.all([
@@ -327,11 +268,38 @@ onMounted(async () => {
   }
 })
 
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', refreshGraphLearningState)
+})
+
+async function refreshGraphLearningState() {
+  if (!selectedCourse.value) return
+  try {
+    const [resourceRes, pathRes, statsRes, progressRes] = await Promise.all([
+      api.getUserResources(user.value.id, { limit: 200 }), api.getPaths(user.value.id),
+      api.getPracticeStatistics(user.value.id), api.getLearningProgress(user.value.id)
+    ])
+    resources.value = resourceRes.resources || []
+    paths.value = pathRes.paths || []
+    stats.value = statsRes || stats.value
+    progresses.value = progressRes || []
+    if (selectedCourse.value.kind === 'material' && activeMaterialDetail.value) buildMaterialGraph(activeMaterialDetail.value)
+    else buildSubjectGraph(selectedCourse.value.subject)
+  } catch {}
+}
+
 async function selectCourse(course) {
   selectedCourse.value = course
+  selectedCourseId.value = course.id
   activeNode.value = null
-  drawerVisible.value = false
   nodeInsights.value = []
+  expandedChapterIds.value = new Set()
+  try {
+    const result = await api.getKnowledgeGraphAnnotations(user.value.id, course.id)
+    graphAnnotations.value = result.items || []
+  } catch {
+    graphAnnotations.value = []
+  }
 
   if (course.kind === 'material') {
     try {
@@ -349,6 +317,11 @@ async function selectCourse(course) {
   buildSubjectGraph(course.subject)
 }
 
+function selectCourseById(courseId) {
+  const course = courseCards.value.find(item => item.id === courseId)
+  if (course) selectCourse(course)
+}
+
 function buildMaterialGraph(detail) {
   const categoryMeta = questionCategories.value.find(item => item.subject === detail.subject)
   const matchedPath = paths.value.find(item => item.subject === detail.subject)
@@ -356,13 +329,14 @@ function buildMaterialGraph(detail) {
   const nodes = []
   const links = []
   const rootId = `root-${detail.id}`
+  const chapterGroups = deriveChapterTopics(detail)
 
   nodes.push(attachNodeFeedback({
     id: rootId,
     label: detail.title,
     type: 'root',
     description: `${detail.subject} 的核心课程节点，汇聚章节、知识点、题库专题和学习阶段。`,
-    related: detail.knowledge_points || [],
+    related: uniqueTexts(chapterGroups.flatMap(group => group.topics)),
     recommendation: '先看课程核心结构，再顺着章节节点逐层展开。',
     goal: '把导入资料与练习专题连接起来，形成完整的知识地图。',
     status: progressMeta.status,
@@ -370,14 +344,14 @@ function buildMaterialGraph(detail) {
     progress_note: progressMeta.summary
   }, detail.subject))
 
-  const chapterNodes = (detail.chapters || []).slice(0, 6).map((chapter, index) => attachNodeFeedback({
+  const chapterNodes = chapterGroups.map((group, index) => attachNodeFeedback({
     id: `chapter-${detail.id}-${index}`,
-    label: chapter.title || `章节 ${index + 1}`,
+    label: group.title,
     type: 'chapter',
-    description: chapter.summary || '该章节承载一组相邻知识点，适合顺序展开学习。',
-    related: (detail.knowledge_points || []).slice(index * 3, index * 3 + 4),
-    recommendation: '先读章节，再用右侧知识点和资源入口补充。',
-    goal: '完成一个章节后，再进入对应练习专题检验理解。',
+    description: group.summary || '该章节承载一组有来源的知识点，适合顺序展开学习。',
+    related: group.topics,
+    recommendation: group.topics.length ? '先读章节，再按本章知识点展开学习和练习。' : '先阅读章节内容，再补充可识别的知识点。',
+    goal: group.topics.length ? `本章已归纳 ${group.topics.length} 个知识点，完成后进入对应练习。` : '完成章节阅读后，再进入对应练习专题检验理解。',
     status: nodeStatusByIndex(progressMeta, index),
     strength: nodeStrengthByIndex(progressMeta, index),
     progress_note: `${progressMeta.summary} · 建议从本章节开始建立结构感`
@@ -388,23 +362,31 @@ function buildMaterialGraph(detail) {
     links.push({ source: rootId, target: node.id, color: '#4f87d6' })
   })
 
-  ;(detail.knowledge_points || []).slice(0, 16).forEach((point, index) => {
-    const ownerChapter = chapterNodes[index % Math.max(chapterNodes.length, 1)]
-    const chunk = (detail.chunks || [])[index % Math.max((detail.chunks || []).length, 1)]
-    const node = attachNodeFeedback({
-      id: `topic-${detail.id}-${index}`,
-      label: point,
-      type: 'topic',
-      description: chunk?.chapter_title ? `来自 ${chunk.chapter_title} 的重点知识点。` : '当前课程中的重点知识点。',
-      related: chunk?.keywords || detail.knowledge_points || [],
-      recommendation: '建议结合知识片段与题库专题一起理解这个知识点。',
-      goal: chunk?.content ? chunk.content.slice(0, 120) : '打开知识片段后继续阅读上下文。',
-      status: nodeStatusByIndex(progressMeta, index + 1),
-      strength: nodeStrengthByIndex(progressMeta, index + 1),
-      progress_note: topicProgressNote(progressMeta, point)
-    }, detail.subject)
-    nodes.push(node)
-    if (ownerChapter) links.push({ source: ownerChapter.id, target: node.id, color: '#36a176' })
+  chapterGroups.forEach((group, chapterIndex) => {
+    const ownerChapter = chapterNodes[chapterIndex]
+    group.topics.forEach((point, topicIndex) => {
+      const sourceChunk = group.chunks.find(chunk => chunkKeywords(chunk).includes(point)) || group.chunks[0]
+      const node = attachNodeFeedback({
+        id: `topic-${detail.id}-${chapterIndex}-${topicIndex}`,
+        label: point,
+        type: 'topic',
+        parent_id: ownerChapter?.id || rootId,
+        parent_label: ownerChapter?.label || detail.title,
+        description: sourceChunk?.chapter_title
+          ? `依据“${sourceChunk.chapter_title}”中的课程片段归纳。`
+          : `依据“${group.title}”的课程片段归纳。`,
+        related: group.topics,
+        source: '课程资料关键词（按章节归属）',
+        confidence: 0.86,
+        recommendation: '建议结合本章节片段与题库专题一起理解这个知识点。',
+        goal: sourceChunk?.content ? sourceChunk.content.slice(0, 120) : '打开课程片段后继续阅读上下文。',
+        status: nodeStatusByIndex(progressMeta, chapterIndex + topicIndex + 1),
+        strength: nodeStrengthByIndex(progressMeta, chapterIndex + topicIndex + 1),
+        progress_note: topicProgressNote(progressMeta, point)
+      }, detail.subject)
+      nodes.push(node)
+      if (ownerChapter) links.push({ source: ownerChapter.id, target: node.id, color: '#36a176' })
+    })
   })
 
   ;(categoryMeta?.specializations || []).slice(0, 5).forEach((spec, index) => {
@@ -442,8 +424,76 @@ function buildMaterialGraph(detail) {
     links.push({ source: rootId, target: node.id, color: '#8b74eb' })
   })
 
-  graphNodes.value = nodes
-  graphLinks.value = links
+  commitGraph(nodes, links)
+}
+
+const GENERIC_TOPIC_WORDS = new Set([
+  '知识点', '基础', '进阶', '课程', '学习', '内容', '方法', '概念', '总结', '介绍',
+  '示例', '练习', '重点', '要点', '通用词', '其他', '相关', '章节', '资料', '分析'
+])
+const NOISY_TOPIC_PATTERN = /我们|你们|用户|系统|本章|本文|这里|可以|通过|进行|需要|如果|以及|所以|因为|其中|当前|相关|课程内容|学习内容/
+
+function cleanTopicLabel(value) {
+  return String(value || '')
+    .replace(/^[-*#\d.、\s]+/, '')
+    .replace(/[：:，,；;。！？!?]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function isMeaningfulTopic(value, chapterTitle = '') {
+  const topic = cleanTopicLabel(value)
+  const normalizedTopic = normalizeText(topic)
+  const normalizedChapter = normalizeText(chapterTitle)
+  if (topic.length < 2 || topic.length > 14 || !normalizedTopic) return false
+  if (GENERIC_TOPIC_WORDS.has(topic) || GENERIC_TOPIC_WORDS.has(normalizedTopic)) return false
+  if (normalizedTopic === normalizedChapter) return false
+  if (NOISY_TOPIC_PATTERN.test(topic)) return false
+  if (/^(第?[一二三四五六七八九十\d]+[章节课]|[a-z]\.?\s*)$/i.test(topic)) return false
+  return /[\u4e00-\u9fffA-Za-z]/.test(topic)
+}
+
+function chunkKeywords(chunk) {
+  return uniqueTexts((Array.isArray(chunk?.keywords) ? chunk.keywords : [])
+    .map(cleanTopicLabel)
+    .filter(keyword => isMeaningfulTopic(keyword, chunk?.chapter_title)))
+}
+
+function deriveChapterTopics(detail) {
+  const rawChapters = Array.isArray(detail?.chapters) && detail.chapters.length
+    ? detail.chapters
+    : uniqueTexts((detail?.chunks || []).map(chunk => chunk?.chapter_title)).map(title => ({ title }))
+  const allChunks = Array.isArray(detail?.chunks) ? detail.chunks : []
+  const fallbackPoints = Array.isArray(detail?.knowledge_points) ? detail.knowledge_points : []
+
+  return rawChapters.slice(0, 8).map((chapter, index) => {
+    const title = cleanTopicLabel(chapter?.title) || `章节 ${index + 1}`
+    const normalizedTitle = normalizeText(title)
+    const chunks = allChunks.filter(chunk => normalizeText(chunk?.chapter_title) === normalizedTitle)
+    const chapterChunks = chunks.length ? chunks : allChunks.filter(chunk => !chunk?.chapter_title && index === 0)
+    const scoreByTopic = new Map()
+
+    chapterChunks.forEach((chunk) => {
+      chunkKeywords(chunk).forEach((topic) => scoreByTopic.set(topic, (scoreByTopic.get(topic) || 0) + 3))
+      fallbackPoints.forEach((point) => {
+        const cleaned = cleanTopicLabel(point)
+        const content = normalizeText([chunk?.content, ...(chunk?.keywords || [])].join(' '))
+        if (isMeaningfulTopic(cleaned, title) && content.includes(normalizeText(cleaned))) {
+          scoreByTopic.set(cleaned, (scoreByTopic.get(cleaned) || 0) + 1)
+        }
+      })
+    })
+
+    return {
+      title,
+      summary: chapter?.summary || (chapterChunks.length ? `依据 ${chapterChunks.length} 个本章课程片段归纳知识点。` : '尚未识别到可用的本章知识点。'),
+      chunks: chapterChunks,
+      topics: [...scoreByTopic.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'))
+        .slice(0, 6)
+        .map(([topic]) => topic)
+    }
+  })
 }
 
 function buildSubjectGraph(subject) {
@@ -488,6 +538,8 @@ function buildSubjectGraph(subject) {
       id: `topic-${subject}-${index}`,
       label: `${spec.name} 高频知识点`,
       type: 'topic',
+      parent_id: chapterNode.id,
+      parent_label: chapterNode.label,
       description: `这是从 ${spec.name} 专题中提炼出的高频知识簇。`,
       related: [spec.name, `${spec.total} 道题`, '题库专项'],
       recommendation: specMeta.recommendation,
@@ -535,13 +587,41 @@ function buildSubjectGraph(subject) {
     links.push({ source: rootId, target: node.id, color: '#8b74eb' })
   })
 
-  graphNodes.value = nodes
-  graphLinks.value = links
+  commitGraph(nodes, links)
+}
+
+function commitGraph(nodes, links) {
+  const nodeMap = new Map(nodes.map(item => [item.id, item]))
+  const mergedLinks = [...links]
+  graphAnnotations.value.forEach((entry) => {
+    const payload = entry.payload || {}
+    if (entry.entry_type === 'node' && payload.id && !nodeMap.has(payload.id)) {
+      nodeMap.set(payload.id, attachNodeFeedback({
+        ...payload,
+        status: payload.status || 'building',
+        type: payload.type || 'topic',
+        source: entry.source,
+        confidence: entry.confidence,
+        review_status: entry.review_status,
+        parent_label: payload.parent_label || selectedCourse.value?.title || '',
+      }, selectedCourse.value?.subject))
+    }
+    if (entry.entry_type === 'relation' && payload.source && payload.target) {
+      mergedLinks.push({ source: payload.source, target: payload.target, color: payload.color || '#8b9abb', source_meta: entry.source, confidence: entry.confidence, review_status: entry.review_status })
+    }
+  })
+  graphNodes.value = [...nodeMap.values()]
+  graphLinks.value = mergedLinks.filter((link, index, list) => list.findIndex(item => item.source === link.source && item.target === link.target) === index)
 }
 
 async function handleNodeSelect(node) {
   activeNode.value = node
-  drawerVisible.value = true
+  if (node.type === 'chapter') {
+    const next = new Set(expandedChapterIds.value)
+    if (next.has(node.id)) next.delete(node.id)
+    else next.add(node.id)
+    expandedChapterIds.value = next
+  }
   nodeInsights.value = []
   try {
     const result = await api.searchKnowledge({
@@ -554,6 +634,32 @@ async function handleNodeSelect(node) {
   } catch (error) {
     nodeInsights.value = []
   }
+}
+
+function focusCurrentChapter() {
+  const current = activeNode.value?.type === 'chapter'
+    ? activeNode.value
+    : graphNodes.value.find(node => node.type === 'chapter' && node.status === 'weak') || graphNodes.value.find(node => node.type === 'chapter')
+  if (!current) return
+  expandedChapterIds.value = new Set([...expandedChapterIds.value, current.id])
+  activeNode.value = current
+}
+
+function resetGraph() {
+  searchQuery.value = ''
+  typeFilters.value = []
+  masteryFilter.value = ''
+  expandedChapterIds.value = new Set()
+  activeNode.value = null
+  resetToken.value += 1
+}
+
+function closeNodeDetail() {
+  activeNode.value = null
+}
+
+function runPrimaryNodeAction() {
+  primaryNodeAction.value.run()
 }
 
 function nodeCountByType(type) {
@@ -579,6 +685,14 @@ function progressText(status) {
     strong: '掌握较好'
   }
   return map[status] || '待学习'
+}
+
+function reviewStatusText(status) {
+  return ({ pending_review: '待审核', approved: '已审核', rejected: '未采纳' })[status] || '待审核'
+}
+
+function percent(value) {
+  return `${Math.round(Number(value || 0) * 100)}%`
 }
 
 function progressTagType(status) {
@@ -757,9 +871,17 @@ function buildFeedbackMeta(node, subject) {
 
 function attachNodeFeedback(node, subject) {
   const feedback = buildFeedbackMeta(node, subject)
+  const category = questionCategories.value.find(item => item.subject === subject)
+  const relatedText = normalizeText([node.label, ...(node.related || [])].join(' '))
+  const matchedSpecialization = (category?.specializations || []).find(item => relatedText.includes(normalizeText(item.name)))
   const next = {
     ...node,
-    ...feedback
+    ...feedback,
+    source: node.source || (selectedCourse.value?.kind === 'material' ? '课程资料结构提取' : '系统题库专题结构'),
+    confidence: Number(node.confidence ?? (selectedCourse.value?.kind === 'material' ? 0.86 : 0.78)),
+    review_status: node.review_status || 'approved',
+    question_count: Number(node.question_count || matchedSpecialization?.total || 0),
+    is_focus: Boolean(node.is_focus || node.status === 'weak'),
   }
   if (next.status === 'unstarted' && (feedback.resource_count > 0 || feedback.path_count > 0)) {
     next.status = 'building'
@@ -1338,4 +1460,34 @@ function topicProgressNote(meta, point) {
     flex-direction: column;
   }
 }
+
+.knowledge-graph-page { gap: 14px; }
+.graph-toolbar {
+  display: grid;
+  grid-template-columns: minmax(220px, .72fr) minmax(0, 1.9fr);
+  gap: 18px;
+  align-items: center;
+  padding: 15px 18px;
+  border: 1px solid rgba(214, 221, 234, .78);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, .84);
+  box-shadow: 0 12px 28px rgba(62, 79, 107, .06);
+}
+.toolbar-title span { display: block; color: #263248; font-weight: 800; font-size: 17px; }
+.toolbar-title small { display: block; margin-top: 5px; color: var(--ink-soft); line-height: 1.45; }
+.toolbar-controls { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: end; min-width: 0; }
+.toolbar-view-controls, .toolbar-action-controls { display: flex; flex: 0 0 auto; align-items: end; gap: 8px; }
+.toolbar-filter-controls { display: grid; flex: 1 1 610px; grid-template-columns: minmax(130px, 1.25fr) minmax(120px, 1fr) minmax(110px, .9fr) minmax(110px, .9fr); gap: 9px; min-width: 0; }
+.toolbar-controls label { display: grid; min-width: 0; gap: 5px; color: #758198; font-size: 11px; white-space: nowrap; }
+.toolbar-controls label :deep(.el-select), .toolbar-controls label :deep(.el-input) { min-width: 0; width: 100%; }
+.toolbar-controls .switch-control { display: flex; align-items: center; gap: 7px; min-height: 32px; padding-bottom: 1px; }
+.toolbar-action-controls :deep(.el-button), .view-mode-switch { white-space: nowrap; }
+.graph-workspace { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 680px; }.graph-workspace.with-detail { grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; }
+.graph-stage { position: relative; min-width: 0; min-height: 680px; }.graph-stage :deep(.sphere-shell), .graph-stage :deep(.sphere-canvas) { min-height: 680px; height: 680px; }
+.graph-load-hint { position: absolute; left: 18px; bottom: 18px; max-width: 430px; padding: 9px 12px; color: #60708a; font-size: 12px; line-height: 1.5; background: rgba(255,255,255,.76); border: 1px solid rgba(214,221,234,.8); border-radius: 12px; backdrop-filter: blur(10px); }
+.node-detail-panel { max-height: 680px; overflow-y: auto; padding: 18px; border: 1px solid rgba(214, 221, 234, .78); border-radius: 20px; background: rgba(255,255,255,.9); box-shadow: 0 14px 32px rgba(62,79,107,.06); }
+.detail-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }.detail-heading h3 { margin: 5px 0 0; color: #29364b; font-size: 19px; }.node-description { margin: 10px 0; color: #617088; line-height: 1.65; }.detail-tags, .relation-block > div, .detail-links { display: flex; flex-wrap: wrap; gap: 7px; }.detail-block { padding: 13px 0; border-top: 1px solid #edf0f5; }.detail-block > span, .primary-action > span { display: block; margin-bottom: 6px; color: #7b8799; font-size: 12px; }.detail-block p { margin: 0; color: #54627a; font-size: 13px; line-height: 1.6; }.relation-block :deep(.el-tag) { cursor: pointer; }.relation-block i { color: #9ca6b5; font-size: 12px; font-style: normal; }.primary-action { display: grid; gap: 5px; margin-top: 8px; padding-top: 14px; border-top: 1px solid #edf0f5; }.primary-action :deep(.el-button) { width: 100%; }
+@media (max-width: 1380px) { .graph-toolbar { grid-template-columns: 1fr; }.graph-workspace.with-detail { grid-template-columns: minmax(0, 1fr) 310px; } }
+@media (max-width: 960px) { .graph-workspace.with-detail { grid-template-columns: 1fr; }.node-detail-panel { max-height: none; }.toolbar-filter-controls { flex-basis: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); order: 3; }.toolbar-action-controls { margin-left: auto; }.graph-stage, .graph-stage :deep(.sphere-shell), .graph-stage :deep(.sphere-canvas) { min-height: 580px; height: 580px; } }
+@media (max-width: 620px) { .toolbar-view-controls, .toolbar-action-controls { flex-wrap: wrap; }.toolbar-action-controls { margin-left: 0; }.toolbar-filter-controls { grid-template-columns: 1fr; }.toolbar-action-controls :deep(.el-button) { flex: 1 1 auto; } }
 </style>
