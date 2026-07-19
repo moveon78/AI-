@@ -6,7 +6,7 @@
         <strong>{{ title }}</strong>
         <p>{{ subtitle }}</p>
       </div>
-      <el-tag effect="dark" type="primary">{{ nodes.length }} 个知识节点</el-tag>
+      <el-tag effect="dark" type="primary">{{ nodes.length + galaxyNodes.length }} 个知识星体</el-tag>
     </div>
 
     <div class="sphere-overlay bottom">
@@ -38,6 +38,14 @@ const props = defineProps({
     default: () => []
   },
   links: {
+    type: Array,
+    default: () => []
+  },
+  galaxyNodes: {
+    type: Array,
+    default: () => []
+  },
+  galaxyLinks: {
     type: Array,
     default: () => []
   },
@@ -112,7 +120,7 @@ onBeforeUnmount(() => {
   scene?.clear()
 })
 
-watch(() => [props.nodes, props.links], () => {
+watch(() => [props.nodes, props.links, props.galaxyNodes, props.galaxyLinks], () => {
   buildGraph()
 }, { deep: true })
 
@@ -134,8 +142,8 @@ function initScene() {
   const height = host.clientHeight || 620
 
   scene = new THREE.Scene()
-  scene.background = new THREE.Color('#edf3fb')
-  scene.fog = new THREE.Fog('#edf3fb', 12, 20)
+  scene.background = new THREE.Color('#07111f')
+  scene.fog = new THREE.Fog('#07111f', 13, 25)
 
   camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100)
   camera.position.set(0, 0, 11.5)
@@ -146,10 +154,10 @@ function initScene() {
   host.innerHTML = ''
   host.appendChild(renderer.domElement)
 
-  const ambient = new THREE.AmbientLight('#f8fbff', 2.4)
-  const key = new THREE.PointLight('#8fb6ff', 38, 40, 2)
+  const ambient = new THREE.AmbientLight('#c7dcff', 1.8)
+  const key = new THREE.PointLight('#7499ff', 42, 42, 2)
   key.position.set(7, 5, 10)
-  const rim = new THREE.PointLight('#b5c7ff', 24, 40, 2)
+  const rim = new THREE.PointLight('#b46cff', 28, 42, 2)
   rim.position.set(-8, -5, -6)
   scene.add(ambient, key, rim)
 
@@ -179,6 +187,7 @@ function initScene() {
     })
   )
   graphGroup.add(core)
+  graphGroup.add(createGalaxyOrbit())
 
   controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
@@ -196,7 +205,7 @@ function initScene() {
 function createStars() {
   const geometry = new THREE.BufferGeometry()
   const positions = []
-  for (let i = 0; i < 320; i += 1) {
+  for (let i = 0; i < 520; i += 1) {
     positions.push(
       THREE.MathUtils.randFloatSpread(34),
       THREE.MathUtils.randFloatSpread(24),
@@ -205,12 +214,30 @@ function createStars() {
   }
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
   const material = new THREE.PointsMaterial({
-    color: '#9ab2dd',
-    size: 0.04,
+    color: '#b7cfff',
+    size: 0.05,
     transparent: true,
     opacity: 0.65
   })
   return new THREE.Points(geometry, material)
+}
+
+function createGalaxyOrbit() {
+  const group = new THREE.Group()
+  ;[
+    { radius: 4.85, color: '#5f92ff', tilt: 0.34 },
+    { radius: 6.45, color: '#bb7cff', tilt: -0.48 },
+    { radius: 7.7, color: '#5ce1c7', tilt: 0.72 }
+  ].forEach((orbit) => {
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(orbit.radius, 0.012, 8, 100),
+      new THREE.MeshBasicMaterial({ color: orbit.color, transparent: true, opacity: 0.26 })
+    )
+    ring.rotation.x = Math.PI / 2 + orbit.tilt
+    ring.rotation.z = orbit.tilt * 0.6
+    group.add(ring)
+  })
+  return group
 }
 
 function buildGraph() {
@@ -238,10 +265,12 @@ function buildGraph() {
     graphGroup.remove(child)
   })
 
+  const allNodes = [...props.nodes, ...props.galaxyNodes]
+  const allLinks = [...props.links, ...props.galaxyLinks]
   const nodeMap = new Map()
-  props.nodes.forEach((node) => nodeMap.set(node.id, node))
-  props.nodes.forEach((node, index) => {
-    const mesh = createNodeMesh(node, index, props.nodes.length)
+  allNodes.forEach((node) => nodeMap.set(node.id, node))
+  allNodes.forEach((node, index) => {
+    const mesh = createNodeMesh(node, index, allNodes.length)
     nodeMeshes.set(node.id, mesh)
     graphGroup.add(mesh)
     const sprite = createLabelSprite(node, mesh.position)
@@ -249,7 +278,7 @@ function buildGraph() {
     graphGroup.add(sprite)
   })
 
-  props.links.forEach((link) => {
+  allLinks.forEach((link) => {
     const source = nodeMap.get(link.source)
     const target = nodeMap.get(link.target)
     const sourceMesh = nodeMeshes.get(link.source)
@@ -259,21 +288,22 @@ function buildGraph() {
     const line = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([sourceMesh.position.clone(), targetMesh.position.clone()]),
       new THREE.LineBasicMaterial({
-        color: link.color || '#31506b',
+        color: link.color || '#4b6f9d',
         transparent: true,
-        opacity: 0.22
+        opacity: link.inter_galaxy ? 0.62 : 0.22
       })
     )
-    line.userData = { generated: true, source: link.source, target: link.target, baseOpacity: 0.22 }
+    line.userData = { generated: true, source: link.source, target: link.target, baseOpacity: link.inter_galaxy ? 0.62 : 0.22, inter_galaxy: Boolean(link.inter_galaxy) }
     linkObjects.set(`${link.source}->${link.target}`, line)
     graphGroup.add(line)
   })
 
+  updateRootLabelPositions()
   updateVisualFocus()
 }
 
 function createNodeMesh(node, index, total) {
-  const baseRadius = node.type === 'root' ? 0.36 : node.type === 'chapter' ? 0.24 : 0.18
+  const baseRadius = node.type === 'root' ? 0.36 : node.type === 'galaxy' ? 0.31 : node.type === 'chapter' ? 0.24 : 0.18
   const strength = Number(node.strength || 0.5)
   const radius = baseRadius * (0.92 + strength * 0.38)
   const nodeColor = getNodeColor(node.type)
@@ -289,7 +319,9 @@ function createNodeMesh(node, index, total) {
     opacity: 1
   })
   const mesh = new THREE.Mesh(geometry, material)
-  const position = node.position || fibonacciPosition(index, total, node.type === 'root' ? 0 : 4.8)
+  const position = node.position || (node.type === 'galaxy'
+    ? galaxyPosition(Number(node.galaxy_index || index), Math.max(1, props.galaxyNodes.length))
+    : fibonacciPosition(index, total, node.type === 'root' ? 0 : 4.8))
   mesh.position.set(position.x, position.y, position.z)
   mesh.userData = { node, baseIntensity }
 
@@ -299,7 +331,7 @@ function createNodeMesh(node, index, total) {
       new THREE.MeshBasicMaterial({
         color: statusColor,
         transparent: true,
-        opacity: 0.08 + strength * 0.08
+        opacity: node.type === 'galaxy' ? 0.24 : 0.08 + strength * 0.08
       })
     )
     halo.userData.generated = true
@@ -309,10 +341,23 @@ function createNodeMesh(node, index, total) {
   return mesh
 }
 
+function galaxyPosition(index, total) {
+  const angle = (index / total) * Math.PI * 2 + 0.55
+  const radius = 6.5 + (index % 2) * 1.05
+  return {
+    x: Math.cos(angle) * radius,
+    y: Math.sin(angle * 1.7) * 1.6,
+    z: Math.sin(angle) * radius * 0.7
+  }
+}
+
 function createLabelSprite(node, position) {
+  const isRoot = node.type === 'root'
+  const fullLabel = String(node.label || '')
+  const label = isRoot ? fullLabel : fullLabel.slice(0, 20)
   const canvas = document.createElement('canvas')
-  canvas.width = 512
-  canvas.height = 128
+  canvas.width = isRoot ? 1536 : 512
+  canvas.height = isRoot ? 160 : 128
   const ctx = canvas.getContext('2d')
   if (!ctx) {
     const fallback = new THREE.Sprite(new THREE.SpriteMaterial({ color: '#ffffff' }))
@@ -322,18 +367,19 @@ function createLabelSprite(node, position) {
 
   const statusColor = getStatusColor(node.status)
   ctx.clearRect(0, 0, canvas.width, canvas.height)
-  roundRect(ctx, 8, 18, 496, 92, 30, 'rgba(8, 17, 31, 0.72)', 'rgba(148, 163, 184, 0.22)')
+  const badgeY = isRoot ? 20 : 18
+  const badgeHeight = isRoot ? 120 : 92
+  roundRect(ctx, 8, badgeY, canvas.width - 16, badgeHeight, isRoot ? 38 : 30, 'rgba(8, 17, 31, 0.82)', 'rgba(148, 163, 184, 0.3)')
   ctx.fillStyle = statusColor
   ctx.beginPath()
-  ctx.arc(34, 64, 10, 0, Math.PI * 2)
+  ctx.arc(isRoot ? 52 : 34, canvas.height / 2, isRoot ? 14 : 10, 0, Math.PI * 2)
   ctx.fill()
 
-  ctx.fillStyle = '#f8fafc'
   ctx.fillStyle = '#eff5ff'
-  ctx.font = '600 28px "Microsoft YaHei", sans-serif'
+  const fontSize = isRoot ? Math.max(30, Math.min(46, Math.floor(1250 / Math.max(label.length, 1)))) : 28
+  ctx.font = `600 ${fontSize}px "Microsoft YaHei", sans-serif`
   ctx.textBaseline = 'middle'
-  const label = String(node.label || '').slice(0, 20)
-  ctx.fillText(label, 56, 64)
+  ctx.fillText(label, isRoot ? 86 : 56, canvas.height / 2)
 
   const texture = new THREE.CanvasTexture(canvas)
   texture.needsUpdate = true
@@ -342,12 +388,27 @@ function createLabelSprite(node, position) {
     transparent: true,
     depthWrite: false
   })
+  material.depthTest = false
   const sprite = new THREE.Sprite(material)
   const strength = Number(node.strength || 0.5)
-  sprite.scale.set(2.3 + strength * 0.7, 0.58 + strength * 0.16, 1)
+  sprite.scale.set(isRoot ? 5.8 : 2.3 + strength * 0.7, isRoot ? 0.74 : 0.58 + strength * 0.16, 1)
   sprite.position.set(position.x, position.y + 0.5 + strength * 0.2, position.z)
-  sprite.userData = { nodeId: node.id, baseScaleX: sprite.scale.x, baseScaleY: sprite.scale.y }
+  sprite.renderOrder = isRoot ? 10 : 1
+  sprite.userData = { nodeId: node.id, isRoot, baseScaleX: sprite.scale.x, baseScaleY: sprite.scale.y }
   return sprite
+}
+
+function updateRootLabelPositions() {
+  if (!camera || !graphGroup) return
+  labelSprites.forEach((sprite) => {
+    if (!sprite.userData?.isRoot) return
+    const rootMesh = nodeMeshes.get(sprite.userData.nodeId)
+    if (!rootMesh) return
+    const rootWorldPosition = rootMesh.getWorldPosition(new THREE.Vector3())
+    const viewerDirection = camera.position.clone().sub(rootWorldPosition).normalize()
+    const labelWorldPosition = rootWorldPosition.add(viewerDirection.multiplyScalar(1.48))
+    sprite.position.copy(graphGroup.worldToLocal(labelWorldPosition))
+  })
 }
 
 function roundRect(ctx, x, y, width, height, radius, fill, stroke) {
@@ -389,7 +450,8 @@ function getNodeColor(type) {
     chapter: '#7da8ff',
     topic: '#71c8c3',
     practice: '#f0b04c',
-    path: '#9fa7ff'
+    path: '#9fa7ff',
+    galaxy: '#d7a3ff'
   }
   return palette[type] || '#94a3b8'
 }
@@ -408,7 +470,7 @@ function getRelatedNodeIds() {
   const activeId = props.activeNodeId || hoveredNodeId
   if (!activeId) return new Set()
   const relatedNodeIds = new Set([activeId])
-  props.links.forEach((link) => {
+  ;[...props.links, ...props.galaxyLinks].forEach((link) => {
     if (link.source === activeId) relatedNodeIds.add(link.target)
     if (link.target === activeId) relatedNodeIds.add(link.source)
   })
@@ -416,10 +478,10 @@ function getRelatedNodeIds() {
 }
 
 function shouldShowLabel(nodeId) {
-  const node = props.nodes.find(item => item.id === nodeId)
+  const node = [...props.nodes, ...props.galaxyNodes].find(item => item.id === nodeId)
   if (!node) return false
   const relatedNodeIds = getRelatedNodeIds()
-  return ['root', 'chapter'].includes(node.type) || node.is_focus || relatedNodeIds.has(nodeId) || hoveredNodeId === nodeId
+  return ['root', 'chapter', 'galaxy'].includes(node.type) || node.is_focus || relatedNodeIds.has(nodeId) || hoveredNodeId === nodeId
 }
 
 function updateVisualFocus() {
@@ -454,9 +516,9 @@ function onPointerMove(event) {
   pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
   raycaster.setFromCamera(pointer, camera)
-  const intersects = raycaster.intersectObjects([...nodeMeshes.values()])
+  const intersects = raycaster.intersectObjects(getInteractiveNodeMeshes(), true)
   host.style.cursor = intersects.length ? 'pointer' : 'grab'
-  const nextHoveredNodeId = intersects[0]?.object?.userData?.node?.id || ''
+  const nextHoveredNodeId = resolveNodeFromIntersection(intersects[0])?.id || ''
   if (nextHoveredNodeId !== hoveredNodeId) {
     hoveredNodeId = nextHoveredNodeId
     emit('hover', hoveredNodeId)
@@ -477,10 +539,33 @@ function onPointerClick(event) {
   pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
   raycaster.setFromCamera(pointer, camera)
-  const intersects = raycaster.intersectObjects([...nodeMeshes.values()])
+  const intersects = raycaster.intersectObjects(getInteractiveNodeMeshes(), true)
   if (!intersects.length) return
-  const node = intersects[0].object.userData.node
+  const node = resolveNodeFromIntersection(intersects[0])
   if (node) emit('select', node)
+}
+
+function resolveNodeFromIntersection(intersection) {
+  let object = intersection?.object
+  while (object) {
+    if (object.userData?.node) return object.userData.node
+    object = object.parent
+  }
+  return null
+}
+
+function getInteractiveNodeMeshes() {
+  return [...nodeMeshes.values()].filter(isNodeFacingViewer)
+}
+
+function isNodeFacingViewer(mesh) {
+  if (!mesh || !camera || !graphGroup) return false
+  if (mesh.userData?.node?.type === 'root') return true
+
+  const graphCenter = graphGroup.getWorldPosition(new THREE.Vector3())
+  const nodeDirection = mesh.getWorldPosition(new THREE.Vector3()).sub(graphCenter).normalize()
+  const viewerDirection = camera.position.clone().sub(graphCenter).normalize()
+  return nodeDirection.dot(viewerDirection) > 0
 }
 
 function handleResize() {
@@ -509,6 +594,7 @@ function animate() {
     stars.rotation.x += 0.00035
   }
   controls?.update()
+  updateRootLabelPositions()
   renderer?.render(scene, camera)
 }
 </script>
@@ -518,14 +604,14 @@ function animate() {
   position: relative;
   min-height: 620px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.78);
+  border: 1px solid rgba(151, 185, 255, 0.35);
   border-radius: 30px;
   background:
-    radial-gradient(circle at top left, rgba(138, 174, 255, 0.26), transparent 26%),
-    radial-gradient(circle at top right, rgba(255, 255, 255, 0.92), transparent 24%),
-    radial-gradient(circle at bottom right, rgba(191, 212, 255, 0.28), transparent 26%),
-    linear-gradient(180deg, #f4f8ff 0%, #ebf1f9 100%);
-  box-shadow: 0 24px 54px rgba(15, 23, 42, 0.08);
+    radial-gradient(circle at 18% 16%, rgba(72, 112, 235, 0.34), transparent 26%),
+    radial-gradient(circle at 82% 26%, rgba(190, 109, 255, 0.22), transparent 30%),
+    radial-gradient(circle at 60% 92%, rgba(59, 213, 190, 0.14), transparent 27%),
+    linear-gradient(155deg, #07111f 0%, #0a1830 52%, #101633 100%);
+  box-shadow: 0 24px 54px rgba(2, 8, 23, 0.28);
 }
 
 .sphere-canvas {
@@ -550,13 +636,13 @@ function animate() {
 
 .sphere-overlay.top strong {
   display: block;
-  color: #132238;
+  color: #eff6ff;
   font-size: 18px;
 }
 
 .sphere-overlay.top p {
   margin: 6px 0 0;
-  color: rgba(35, 54, 79, 0.72);
+  color: rgba(215, 229, 255, 0.74);
   line-height: 1.7;
 }
 
@@ -574,7 +660,7 @@ function animate() {
   display: flex;
   gap: 12px;
   flex-wrap: wrap;
-  color: rgba(35, 54, 79, 0.76);
+  color: rgba(221, 233, 255, 0.82);
   font-size: 12px;
 }
 
@@ -583,15 +669,15 @@ function animate() {
   align-items: center;
   gap: 6px;
   padding: 8px 10px;
-  background: rgba(255, 255, 255, 0.68);
-  border: 1px solid rgba(255, 255, 255, 0.82);
+  background: rgba(12, 27, 53, 0.68);
+  border: 1px solid rgba(171, 195, 255, 0.25);
   border-radius: 999px;
-  box-shadow: 0 12px 24px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 12px 24px rgba(2, 8, 23, 0.22);
   backdrop-filter: blur(10px);
 }
 
 .status-legend span {
-  background: rgba(248, 250, 255, 0.72);
+  background: rgba(20, 35, 63, 0.72);
 }
 
 .legend i {
@@ -603,12 +689,12 @@ function animate() {
 
 .hint {
   padding: 8px 10px;
-  color: rgba(35, 54, 79, 0.72);
+  color: rgba(221, 233, 255, 0.78);
   font-size: 12px;
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.82);
+  background: rgba(12, 27, 53, 0.72);
+  border: 1px solid rgba(171, 195, 255, 0.25);
   border-radius: 999px;
-  box-shadow: 0 12px 24px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 12px 24px rgba(2, 8, 23, 0.22);
   backdrop-filter: blur(10px);
 }
 

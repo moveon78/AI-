@@ -1,6 +1,6 @@
 from fastapi import FastAPI, Depends, HTTPException, Request, status, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import case, func, text
 from passlib.context import CryptContext
@@ -14,6 +14,9 @@ import re
 import uuid
 from pathlib import Path
 import zipfile
+import shutil
+import subprocess
+import tempfile
 
 from database import (
     get_db, init_db, SessionLocal, User, Question, QuestionBank, PracticeRecord, LearningProgress, LearningDiagnosis, ReviewTask, ReviewHistory,
@@ -3648,8 +3651,9 @@ def delete_knowledge_card(card_id: int, user_id: int, db: Session = Depends(get_
 # --- 学习资源工作台 ---
 
 RESOURCE_WORKBENCH_TYPES = {
-    "lecture_doc", "mind_map", "code_example", "reading_material", "animation_script",
+    "lecture_doc", "mind_map", "code_example", "reading_material", "animation_script", "presentation_deck",
 }
+PRESENTATION_TEMPLATES = {"classic", "mint", "dark", "warm"}
 RESOURCE_GENERATION_CONTEXT_MAX_CHARS = 2600
 RESOURCE_RAG_CONTEXT_MAX_CHARS = 900
 RESOURCE_CHATDOC_CONTEXT_MAX_CHARS = 900
@@ -3675,6 +3679,75 @@ def _compact_resource_text(value: object, limit: int) -> str:
     head = max(1, int(limit * 0.72))
     tail = max(1, limit - head - 16)
     return f"{text_value[:head]}\n…[上下文已压缩]…\n{text_value[-tail:]}"
+
+
+def normalize_presentation_payload(content: object, topic: str, reference_titles: list[str] | None = None,
+                                   template: str = "classic") -> dict:
+    """Convert model output into a small, editable learning-deck outline."""
+    value = content
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            value = {"slides": [{"title": f"{topic}核心要点", "bullets": [value]}]}
+    if not isinstance(value, dict):
+        value = {"slides": []}
+    raw_slides = value.get("slides") or value.get("pages") or []
+    slides = []
+    for index, raw_slide in enumerate(raw_slides[:7], start=1):
+        if not isinstance(raw_slide, dict):
+            raw_slide = {"title": f"知识点 {index}", "bullets": [str(raw_slide)]}
+        bullets = raw_slide.get("bullets") or raw_slide.get("points") or raw_slide.get("content") or []
+        if isinstance(bullets, str):
+            bullets = [line.lstrip("-• ").strip() for line in bullets.splitlines() if line.strip()]
+        slides.append({
+            "title": str(raw_slide.get("title") or f"{topic}知识点 {index}").strip(),
+            "subtitle": str(raw_slide.get("subtitle") or "").strip(),
+            "bullets": [str(item).strip() for item in bullets if str(item).strip()][:6],
+            "note": str(raw_slide.get("note") or raw_slide.get("speaker_note") or "").strip(),
+            "example": str(raw_slide.get("example") or "").strip(),
+            "layout": "content",
+        })
+    cover = {
+        "title": f"{topic}学习课件",
+        "subtitle": "结合当前学习状态生成的可编辑学习材料",
+        "bullets": _resource_unique_texts([topic, *(slides[0].get("bullets") if slides else [])], 3),
+        "layout": "cover",
+    }
+    references = _resource_unique_texts(reference_titles or [], 5)
+    reference_slide = {
+        "title": "资料来源与延伸学习",
+        "bullets": references or ["本课件依据当前学习状态与已保存的学习资料生成。"],
+        "layout": "references",
+    }
+    selected_template = template if template in PRESENTATION_TEMPLATES else "classic"
+    return {
+        "title": cover["title"], "topic": topic, "template": selected_template,
+        "slides": [cover, *slides, reference_slide],
+    }
+
+
+def export_resource_presentation(payload: dict, user_id: int, resource_id: int) -> str:
+    """Generate an editable PPTX through the frontend's Node-based deck exporter."""
+    node_binary = shutil.which("node")
+    exporter = Path(__file__).parent.parent / "frontend" / "scripts" / "generate-resource-presentation.mjs"
+    if not node_binary or not exporter.exists():
+        raise RuntimeError("PPT 导出组件不可用")
+    output_dir = Path(__file__).with_name("uploads") / "resources" / str(user_id)
+    output_path = output_dir / f"resource_{resource_id}.pptx"
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".json", encoding="utf-8", delete=False) as handle:
+        json.dump(payload, handle, ensure_ascii=False)
+        input_path = Path(handle.name)
+    try:
+        result = subprocess.run(
+            [node_binary, str(exporter), str(input_path), str(output_path)],
+            cwd=str(exporter.parent.parent), capture_output=True, text=True, timeout=45, check=False,
+        )
+        if result.returncode != 0 or not output_path.exists():
+            raise RuntimeError("PPT 文件生成失败")
+    finally:
+        input_path.unlink(missing_ok=True)
+    return str(output_path.relative_to(Path(__file__).with_name("uploads"))).replace("\\", "/")
 
 
 def _resource_stage(path: LearningPath | None) -> dict:
@@ -3974,7 +4047,10 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="请先登录后再生成资源")
     resource_type = str(body.get("resource_type") or "lecture_doc").strip()
     if resource_type not in RESOURCE_WORKBENCH_TYPES:
-        raise HTTPException(status_code=400, detail="仅支持文档、导图、代码、阅读和动画资源")
+        raise HTTPException(status_code=400, detail="仅支持文档、导图、代码、阅读、动画和 PPT 资源")
+    presentation_template = str(body.get("presentation_template") or "classic").strip().lower()
+    if presentation_template not in PRESENTATION_TEMPLATES:
+        presentation_template = "classic"
     difficulty = str(body.get("difficulty") or "medium").strip()
     if difficulty not in {"easy", "medium", "hard"}:
         difficulty = "medium"
@@ -4078,11 +4154,22 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
         "question_bank_scope": context_snapshot.get("question_bank", {}).get("scope") or "all",
         "question_bank_id": context_snapshot.get("question_bank", {}).get("id"),
         "question_bank_name": context_snapshot.get("question_bank", {}).get("label") or "",
-        "presentation_mode": resource.get("presentation_mode") or ("animation_plan" if resource_type == "animation_script" else "standard"),
+        "presentation_mode": resource.get("presentation_mode") or ("animation_plan" if resource_type == "animation_script" else "pptx" if resource_type == "presentation_deck" else "standard"),
     }
+    if resource_type == "presentation_deck":
+        generation_params["presentation_template"] = presentation_template
+    resource_content = str(resource.get("content", ""))
+    presentation_payload = None
+    if resource_type == "presentation_deck":
+        presentation_payload = normalize_presentation_payload(
+            resource.get("content"), topic,
+            [item.get("title") or item.get("source") for item in citations if isinstance(item, dict)],
+            presentation_template,
+        )
+        resource_content = json.dumps(presentation_payload, ensure_ascii=False)
     db_resource = GeneratedResource(
         user_id=user_id, resource_type=resource_type, title=resource.get("title", topic),
-        content=str(resource.get("content", "")), tags=resource.get("tags", []) or related_topics[:3],
+        content=resource_content, tags=resource.get("tags", []) or related_topics[:3],
         difficulty=difficulty, subject=subject, topic=topic, estimated_minutes=estimated_minutes,
         safety_status=resource.get("safety_status", "passed"), source_agent=f"ResourceAgent-{resource_type}",
         citations=citations, workflow_id=workflow_id, generation_params=generation_params,
@@ -4090,6 +4177,14 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
         is_favorited=False, interaction_state={}, learning_status="active", progress_percent=0,
     )
     db.add(db_resource)
+    db.flush()
+    if presentation_payload:
+        presentation_params = dict(generation_params)
+        try:
+            presentation_params["presentation_file"] = export_resource_presentation(presentation_payload, user_id, db_resource.id)
+        except Exception:
+            presentation_params["presentation_error"] = "课件文件生成失败，请重新生成后再下载。"
+        db_resource.generation_params = presentation_params
     db.commit()
     db.refresh(db_resource)
     return _serialize_generated_resource(db_resource, include_content=True)
@@ -4127,6 +4222,30 @@ def get_resource_detail(resource_id: int, user_id: int, db: Session = Depends(ge
     if not resource:
         raise HTTPException(status_code=404, detail="资源不存在")
     return _serialize_generated_resource(resource, include_content=True)
+
+
+@app.get("/api/resources/{resource_id}/presentation")
+def download_resource_presentation(resource_id: int, user_id: int, db: Session = Depends(get_db)):
+    resource = db.query(GeneratedResource).filter(
+        GeneratedResource.id == resource_id,
+        GeneratedResource.user_id == user_id,
+        GeneratedResource.resource_type == "presentation_deck",
+        GeneratedResource.deleted_at.is_(None),
+    ).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="课件资源不存在")
+    relative_path = str((resource.generation_params or {}).get("presentation_file") or f"resources/{user_id}/resource_{resource_id}.pptx")
+    upload_root = Path(__file__).with_name("uploads").resolve()
+    target = (upload_root / relative_path).resolve()
+    if not target or upload_root not in target.parents or not target.exists():
+        raise HTTPException(status_code=409, detail="课件文件暂未生成，请重新生成资源")
+    if not (resource.generation_params or {}).get("presentation_file"):
+        recovered_params = dict(resource.generation_params or {})
+        recovered_params["presentation_file"] = relative_path
+        resource.generation_params = recovered_params
+        db.commit()
+    filename = f"{re.sub(r'[^\w\u4e00-\u9fff-]+', '_', resource.title or '学习课件')}.pptx"
+    return FileResponse(str(target), media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation", filename=filename)
 
 
 @app.post("/api/resources/{resource_id}/progress")

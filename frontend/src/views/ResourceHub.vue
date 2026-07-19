@@ -23,9 +23,12 @@
         <span v-if="sourceText" class="context-token source">资料：{{ sourceText }}</span>
       </div>
 
-      <div class="generator-form">
+      <div class="generator-form" :class="{ 'with-presentation-template': genType === 'presentation_deck' }">
         <el-select v-model="genType" aria-label="资源类型">
           <el-option v-for="type in resourceTypes" :key="type.value" :label="type.label" :value="type.value" />
+        </el-select>
+        <el-select v-if="genType === 'presentation_deck'" v-model="presentationTemplate" aria-label="PPT 模板">
+          <el-option v-for="template in presentationTemplates" :key="template.value" :label="template.label" :value="template.value" />
         </el-select>
         <el-select v-model="genQuestionBankKey" aria-label="题库范围" @change="changeQuestionBank">
           <el-option v-for="bank in questionBankOptions" :key="questionBankKey(bank)" :label="bank.label" :value="questionBankKey(bank)">
@@ -69,10 +72,18 @@
         </div>
       </header>
 
+      <div class="resource-category-tabs" role="tablist" aria-label="资源分类">
+        <button type="button" :class="{ active: resourceCategory === 'all' }" @click="resourceCategory = 'all'">全部</button>
+        <button v-for="type in resourceTypes" :key="type.value" type="button"
+                :class="{ active: resourceCategory === type.value }" @click="resourceCategory = type.value">
+          {{ type.label }} <span>{{ resourceTypeCount(type.value) }}</span>
+        </button>
+      </div>
+
       <p v-if="loading" class="loading-line">正在读取已保存的学习资源…</p>
 
       <div v-else-if="visibleResources.length" class="resource-grid">
-        <article v-for="resource in visibleResources" :key="resource.id" class="resource-card">
+        <article v-for="resource in visibleResources" :key="resource.id" class="resource-card resource-card-clickable" @click="openResource(resource, false)">
           <div class="resource-card-top">
             <span class="type-label" :class="typeMeta(resource.resource_type).tone">{{ typeMeta(resource.resource_type).label }}</span>
             <span class="path-label">{{ resource.source_path || resource.subject || '当前学习路径' }}</span>
@@ -94,12 +105,12 @@
           </dl>
           <el-progress :percentage="Number(resource.progress_percent || 0)" :show-text="false" :stroke-width="6" />
           <div class="resource-card-actions">
-            <button type="button" class="subtle-button" @click="openResource(resource, false)">查看</button>
-            <button v-if="resource.learning_status !== 'completed'" type="button" class="primary-button small" @click="openResource(resource, true)">
+            <span class="card-hint">点击卡片查看详情</span>
+            <button v-if="resource.learning_status !== 'completed'" type="button" class="primary-button small" @click.stop="openResource(resource, true)">
               {{ resource.progress_percent > 0 ? '继续学习' : '开始学习' }}
             </button>
-            <button v-else type="button" class="subtle-button" @click="reopenResource(resource)">再次学习</button>
-            <button type="button" class="subtle-button danger-button" @click="moveResourceToTrash(resource)">删除</button>
+            <button v-else type="button" class="primary-button small" @click.stop="reopenResource(resource)">再次学习</button>
+            <button type="button" class="subtle-button danger-button" @click.stop="moveResourceToTrash(resource)">删除</button>
           </div>
         </article>
       </div>
@@ -145,6 +156,13 @@
             <button type="button" class="subtle-button" :disabled="animationStepIndex === 0" @click="previousAnimationStep">上一步</button>
             <button type="button" class="subtle-button" :disabled="animationStepIndex >= animationSteps.length - 1" @click="nextAnimationStep">下一步</button>
             <button type="button" class="subtle-button" @click="replayAnimation">重新播放</button>
+            <button type="button" class="subtle-button" @click="addResourceToReview">加入复盘</button>
+          </template>
+          <template v-else-if="selectedResource.resource_type === 'presentation_deck'">
+            <button type="button" class="primary-button small" @click="beginLearning">{{ selectedResource.progress_percent > 0 ? '继续学习' : '开始学习' }}</button>
+            <button type="button" class="subtle-button" @click="openPresentationPreview">全屏预览</button>
+            <button type="button" class="subtle-button" @click="downloadPresentation">下载 PPT</button>
+            <button type="button" class="subtle-button" @click="regenerateResource">重新生成</button>
             <button type="button" class="subtle-button" @click="addResourceToReview">加入复盘</button>
           </template>
           <button type="button" class="subtle-button danger-button" @click="moveResourceToTrash(selectedResource)">移入回收站</button>
@@ -195,6 +213,26 @@
           <div v-else class="markdown-body" v-html="renderMarkdown(fullContent)"></div>
         </section>
 
+        <section v-else-if="selectedResource.resource_type === 'presentation_deck'" class="resource-content presentation-content">
+          <div class="presentation-notice">
+            <strong>可编辑 PPT 学习课件</strong>
+            <span>课件已按当前学习状态生成；下载后可在 PowerPoint、WPS 等软件中继续修改。</span>
+          </div>
+          <ol v-if="presentationSlides.length" class="presentation-outline">
+            <li v-for="(slide, index) in presentationSlides" :key="`${slide.title}-${index}`">
+              <span>第 {{ index + 1 }} 页</span>
+              <div>
+                <h3>{{ slide.title }}</h3>
+                <p v-if="slide.subtitle">{{ slide.subtitle }}</p>
+                <ul v-if="slide.bullets.length">
+                  <li v-for="(bullet, bulletIndex) in slide.bullets" :key="bulletIndex">{{ bullet }}</li>
+                </ul>
+              </div>
+            </li>
+          </ol>
+          <p v-else class="collapsed-note">课件结构正在整理，请重新生成后下载。</p>
+        </section>
+
         <section v-else class="resource-content markdown-body" v-html="renderMarkdown(fullContent)"></section>
 
         <section v-if="selectedResource.resource_type === 'reading_material'" class="reading-info">
@@ -219,6 +257,34 @@
           <p v-if="!(selectedResource.citations || []).length" class="muted">当前资源没有可展示的外部引用来源。</p>
         </section>
       </div>
+    </el-dialog>
+
+    <el-dialog v-model="presentationPreviewVisible" title="PPT 课件预览" width="min(1280px, 96vw)" top="2vh" append-to-body class="presentation-preview-dialog">
+      <div class="presentation-preview-shell" :class="`template-${activePresentationTemplate}`">
+        <aside class="presentation-slide-list" aria-label="幻灯片目录">
+          <button v-for="(slide, index) in presentationSlides" :key="`${slide.title}-${index}`" type="button"
+                  :class="{ active: presentationSlideIndex === index }" @click="presentationSlideIndex = index">
+            <span>{{ index + 1 }}</span>{{ slide.title }}
+          </button>
+        </aside>
+        <section v-if="activePresentationSlide" class="presentation-stage" :class="{ cover: activePresentationSlide.layout === 'cover' }">
+          <p class="presentation-stage-kicker">{{ activePresentationSlide.layout === 'references' ? '资料来源' : activePresentationSlide.layout === 'cover' ? '个性化学习课件' : `第 ${presentationSlideIndex + 1} 页` }}</p>
+          <h2>{{ activePresentationSlide.title }}</h2>
+          <p v-if="activePresentationSlide.subtitle" class="presentation-stage-subtitle">{{ activePresentationSlide.subtitle }}</p>
+          <ul v-if="activePresentationSlide.bullets.length" class="presentation-stage-bullets">
+            <li v-for="(bullet, index) in activePresentationSlide.bullets" :key="index">{{ bullet }}</li>
+          </ul>
+          <div v-if="activePresentationSlide.note || activePresentationSlide.example" class="presentation-stage-note">
+            <strong>{{ activePresentationSlide.example ? '示例与提示' : '学习提示' }}</strong>
+            <p>{{ activePresentationSlide.example || activePresentationSlide.note }}</p>
+          </div>
+          <footer><span>智能刷题学习平台</span><span>{{ presentationSlideIndex + 1 }} / {{ presentationSlides.length }}</span></footer>
+        </section>
+      </div>
+      <template #footer>
+        <button type="button" class="subtle-button" :disabled="presentationSlideIndex === 0" @click="presentationSlideIndex -= 1">上一页</button>
+        <button type="button" class="primary-button small" :disabled="presentationSlideIndex >= presentationSlides.length - 1" @click="presentationSlideIndex += 1">下一页</button>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="trashVisible" title="资源回收站" width="min(720px, 94vw)">
@@ -257,6 +323,7 @@ const loading = ref(false)
 const contextLoading = ref(false)
 const generating = ref(false)
 const activeStatus = ref('ongoing')
+const resourceCategory = ref('all')
 const resourceContext = ref({
   subject: '', current_stage: {}, weak_points: [], wrong_questions: [], reviews: [],
   recent_tutor_summary: '', topic_options: [], available_sources: [], source_path: '',
@@ -267,8 +334,11 @@ const genQuestionBankKey = ref('official')
 const genTopic = ref('')
 const genDifficulty = ref('medium')
 const genMinutes = ref(15)
+const presentationTemplate = ref('classic')
 const detailVisible = ref(false)
 const trashVisible = ref(false)
+const presentationPreviewVisible = ref(false)
+const presentationSlideIndex = ref(0)
 const selectedResource = ref(null)
 const fullContent = ref('')
 const progressDraft = ref(0)
@@ -286,12 +356,22 @@ const resourceTypes = [
   { value: 'mind_map', label: '导图', tone: 'green' },
   { value: 'code_example', label: '代码', tone: 'violet' },
   { value: 'reading_material', label: '阅读', tone: 'amber' },
-  { value: 'animation_script', label: '动画', tone: 'rose' }
+  { value: 'animation_script', label: '动画', tone: 'rose' },
+  { value: 'presentation_deck', label: 'PPT', tone: 'cyan' }
+]
+const presentationTemplates = [
+  { value: 'classic', label: '简约蓝' },
+  { value: 'mint', label: '薄荷绿' },
+  { value: 'dark', label: '深色科技' },
+  { value: 'warm', label: '暖色课堂' }
 ]
 const durationOptions = [5, 10, 15, 20, 30, 45, 60]
 const ongoingResources = computed(() => resources.value.filter(item => item.learning_status !== 'completed'))
 const completedResources = computed(() => resources.value.filter(item => item.learning_status === 'completed'))
-const visibleResources = computed(() => activeStatus.value === 'completed' ? completedResources.value : ongoingResources.value)
+const filteredResources = computed(() => resources.value.filter(item => resourceCategory.value === 'all' || item.resource_type === resourceCategory.value))
+const visibleResources = computed(() => filteredResources.value.filter(item => (
+  activeStatus.value === 'completed' ? item.learning_status === 'completed' : item.learning_status !== 'completed'
+)))
 const topicOptions = computed(() => resourceContext.value.topic_options || [])
 const questionBankOptions = computed(() => resourceContext.value.question_bank_options || [])
 const questionBankScope = computed(() => genQuestionBankKey.value.startsWith('custom:') ? 'custom' : 'official')
@@ -303,6 +383,10 @@ const sourceText = computed(() => (resourceContext.value.available_sources || []
 const isDocumentOrReading = computed(() => ['lecture_doc', 'reading_material'].includes(selectedResource.value?.resource_type))
 const animationSteps = computed(() => buildAnimationSteps(fullContent.value))
 const mindMapOutline = computed(() => buildMindMapOutline(fullContent.value))
+const presentationPayload = computed(() => parsePresentationPayload(fullContent.value))
+const presentationSlides = computed(() => presentationPayload.value.slides)
+const activePresentationTemplate = computed(() => presentationPayload.value.template || presentationTemplate.value)
+const activePresentationSlide = computed(() => presentationSlides.value[presentationSlideIndex.value] || null)
 
 onMounted(async () => {
   const requestedSubject = typeof route.query.subject === 'string' ? route.query.subject : ''
@@ -321,7 +405,7 @@ function questionBankKey(bank) {
   return bank?.scope === 'custom' ? `custom:${bank.id}` : 'official'
 }
 
-async function loadResourceContext(subject = '', resetTopic = false) {
+async function loadResourceContext(subject = '', resetTopic = false, notify = true) {
   if (!user.value.id) return
   contextLoading.value = true
   try {
@@ -335,7 +419,7 @@ async function loadResourceContext(subject = '', resetTopic = false) {
     if (questionBankOptions.value.some(item => questionBankKey(item) === selectedKey)) genQuestionBankKey.value = selectedKey
     if ((resetTopic || !genTopic.value) && data.topic_options?.length) genTopic.value = data.topic_options[0]
   } catch {
-    ElMessage.warning('暂时无法读取完整学习状态，仍可手动生成资源')
+    if (notify) ElMessage.warning('暂时无法读取完整学习状态，仍可手动生成资源')
   } finally {
     contextLoading.value = false
   }
@@ -377,12 +461,17 @@ async function generateResource() {
       question_bank_scope: questionBankScope.value,
       question_bank_id: questionBankId.value,
       difficulty: genDifficulty.value,
-      expected_minutes: Number(genMinutes.value)
+      expected_minutes: Number(genMinutes.value),
+      presentation_template: genType.value === 'presentation_deck' ? presentationTemplate.value : undefined
     })
     resources.value.unshift(resource)
     activeStatus.value = 'ongoing'
     ElMessage.success(`${typeMeta(resource.resource_type).label}已生成`)
-    await loadResourceContext(resource.subject || '')
+    try {
+      await loadResourceContext(resource.subject || '', false, false)
+    } catch {
+      // 刷新失败不影响已保存的资源。
+    }
   } catch (error) {
     ElMessage.error(error.response?.data?.detail || '生成失败，请稍后重试')
   } finally {
@@ -403,6 +492,7 @@ async function openResource(resource, begin = false) {
     Number(resource.interaction_state?.animation_step || 0),
     Math.max(buildAnimationSteps(fullContent.value).length - 1, 0)
   )
+  presentationSlideIndex.value = 0
   mermaidSvg.value = ''
   detailVisible.value = true
   try {
@@ -522,11 +612,38 @@ async function regenerateResource() {
   genDifficulty.value = selectedResource.value.difficulty || 'medium'
   genMinutes.value = Number(selectedResource.value.estimated_minutes || 15)
   const params = selectedResource.value.generation_params || {}
+  presentationTemplate.value = params.presentation_template || parsePresentationPayload(fullContent.value).template || 'classic'
   genQuestionBankKey.value = params.question_bank_scope === 'custom' && params.question_bank_id
     ? `custom:${params.question_bank_id}` : 'official'
   detailVisible.value = false
   await loadResourceContext(selectedResource.value.subject || '', true)
   await generateResource()
+}
+
+function openPresentationPreview() {
+  presentationSlideIndex.value = 0
+  presentationPreviewVisible.value = true
+}
+
+async function downloadPresentation() {
+  if (!selectedResource.value?.id) return
+  try {
+    const data = await api.downloadPresentation(selectedResource.value.id, user.value.id)
+    const blob = data instanceof Blob
+      ? data
+      : new Blob([data], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `${safePresentationFilename(selectedResource.value.title || '学习课件')}.pptx`
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    ElMessage.success('PPT 已开始下载')
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || 'PPT 下载失败，请重新生成课件后再试')
+  }
 }
 
 async function moveResourceToTrash(resource) {
@@ -687,6 +804,10 @@ function typeMeta(type) {
   return resourceTypes.find(item => item.value === type) || resourceTypes[0]
 }
 
+function resourceTypeCount(type) {
+  return resources.value.filter(resource => resource.resource_type === type).length
+}
+
 function relatedPoints(resource) {
   const points = Array.isArray(resource?.related_knowledge_points) ? resource.related_knowledge_points : []
   return [...new Set([resource?.topic, ...points].filter(Boolean))]
@@ -721,6 +842,38 @@ function contentOf(resource) {
   } catch {
     return extractEmbeddedResourceContent(trimmed) || trimmed
   }
+}
+
+function parsePresentationPayload(content) {
+  const source = String(content || '').trim()
+  if (!source) return { template: 'classic', slides: [] }
+  try {
+    const parsed = JSON.parse(source)
+    const slides = Array.isArray(parsed?.slides) ? parsed.slides : []
+    return {
+      template: presentationTemplates.some(item => item.value === parsed?.template) ? parsed.template : 'classic',
+      slides: slides.map((slide, index) => {
+      const rawBullets = slide?.bullets || slide?.points || []
+      const bullets = Array.isArray(rawBullets)
+        ? rawBullets.map(item => String(item).trim()).filter(Boolean)
+        : String(rawBullets).split(/\n|；|;/).map(item => item.replace(/^[-•]\s*/, '').trim()).filter(Boolean)
+      return {
+        title: String(slide?.title || `知识点 ${index + 1}`).trim(),
+        subtitle: String(slide?.subtitle || '').trim(),
+        bullets: bullets.slice(0, 6),
+        note: String(slide?.note || '').trim(),
+        example: String(slide?.example || '').trim(),
+        layout: String(slide?.layout || 'content').trim()
+      }
+      })
+    }
+  } catch {
+    return { template: 'classic', slides: [] }
+  }
+}
+
+function safePresentationFilename(title) {
+  return String(title || '学习课件').replace(/[\\/:*?"<>|]/g, '_').slice(0, 80) || '学习课件'
 }
 
 function extractEmbeddedResourceContent(payload) {
@@ -811,7 +964,7 @@ function renderMarkdown(text) {
 .context-token { max-width: 100%; padding: 6px 10px; border: 1px solid #dbe4f0; border-radius: 999px; color: #526072; background: #f8fafc; font-size: 12px; line-height: 1.35; }
 .context-token.wide { border-color: #d9d6fe; background: #f7f5ff; color: #5b4bb7; }
 .context-token.source { border-color: #c7e8da; background: #f1fbf6; color: #16704e; }
-.generator-form { display: grid; grid-template-columns: .82fr 1.25fr 1.55fr .72fr .82fr auto; gap: 10px; align-items: center; }
+.generator-form { display: grid; grid-template-columns: .82fr 1.25fr 1.55fr .72fr .82fr auto; gap: 10px; align-items: center; }.generator-form.with-presentation-template { grid-template-columns: .72fr .72fr 1.15fr 1.35fr .68fr .75fr auto; }
 .generator-form :deep(.el-select__option) { display: flex; justify-content: space-between; gap: 12px; }
 .generator-form :deep(.el-select__option small) { color: var(--el-text-color-secondary); white-space: nowrap; }
 .primary-button, .subtle-button, .text-button, .status-switch button { border: 0; font: inherit; cursor: pointer; }
@@ -828,21 +981,21 @@ function renderMarkdown(text) {
 .status-switch button { min-height: 32px; padding: 0 11px; border-radius: 7px; color: #667085; background: transparent; font-size: 13px; }
 .status-switch button.active { color: #3730a3; background: #fff; box-shadow: 0 1px 3px rgba(15, 23, 42, .12); font-weight: 700; }
 .status-switch span { margin-left: 4px; }
-.resource-list-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; }.recycle-button span { margin-left: 4px; color: #7a5b18; font-weight: 700; }
+.resource-list-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 9px; }.recycle-button span { margin-left: 4px; color: #7a5b18; font-weight: 700; }.resource-category-tabs { display: flex; gap: 7px; overflow-x: auto; padding: 1px 0 5px; scrollbar-width: thin; }.resource-category-tabs button { flex: 0 0 auto; min-height: 31px; padding: 0 10px; border: 1px solid #e1e6ee; border-radius: 999px; color: #667085; background: #fff; font: inherit; font-size: 12px; cursor: pointer; }.resource-category-tabs button:hover { border-color: #b9b5f1; color: #4f46e5; }.resource-category-tabs button.active { border-color: #d9d6fe; color: #4538b7; background: #f2f1ff; font-weight: 800; }.resource-category-tabs span { margin-left: 4px; opacity: .78; }
 .loading-line, .muted { margin: 0; color: var(--color-muted); font-size: 14px; }
 .resource-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.resource-card { display: grid; gap: 13px; min-width: 0; padding: 17px; border: 1px solid #e3e7ee; border-radius: 15px; background: #fff; }
+.resource-card { display: grid; gap: 13px; min-width: 0; padding: 17px; border: 1px solid #e3e7ee; border-radius: 15px; background: #fff; }.resource-card-clickable { cursor: pointer; transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease; }.resource-card-clickable:hover { transform: translateY(-2px); border-color: #cbc8f6; box-shadow: 0 10px 22px rgba(60, 68, 100, .09); }
 .resource-card-top, .resource-card-actions, .detail-overview, .detail-action-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .trash-list { display: grid; gap: 10px; }.trash-item { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px; border: 1px solid #e4e8ef; border-radius: 12px; background: #fbfcfe; }.trash-item > div:first-child { display: grid; gap: 7px; min-width: 0; }.trash-item strong { overflow: hidden; color: #344054; text-overflow: ellipsis; white-space: nowrap; }.trash-item p { margin: 0; color: #768196; font-size: 12px; }
 .type-label { display: inline-flex; padding: 4px 8px; border-radius: 7px; font-size: 12px; font-weight: 800; }
-.type-label.blue { background: #eaf1ff; color: #315ca7; }.type-label.green { background: #e8f7ef; color: #19724e; }.type-label.violet { background: #f0ecff; color: #6742b1; }.type-label.amber { background: #fff5df; color: #a86206; }.type-label.rose { background: #fff0f4; color: #b64b6c; }
+.type-label.blue { background: #eaf1ff; color: #315ca7; }.type-label.green { background: #e8f7ef; color: #19724e; }.type-label.violet { background: #f0ecff; color: #6742b1; }.type-label.amber { background: #fff5df; color: #a86206; }.type-label.rose { background: #fff0f4; color: #b64b6c; }.type-label.cyan { background: #e8f8fb; color: #12738a; }
 .path-label { overflow: hidden; color: #748094; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .resource-card h3 { margin: 0; color: #263244; font-size: 17px; line-height: 1.45; }
 .resource-facts { display: grid; gap: 10px; margin: 0; }.resource-facts div { display: grid; gap: 3px; }.resource-facts dt { color: #8a94a5; font-size: 12px; }.resource-facts dd { margin: 0; overflow: hidden; color: #526072; font-size: 13px; line-height: 1.5; text-overflow: ellipsis; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }.resource-facts .fact-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; color: #667085; font-size: 12px; }
-.resource-card-actions { justify-content: flex-end; }
+.resource-card-actions { justify-content: flex-end; }.card-hint { margin-right: auto; color: #8a94a5; font-size: 12px; }
 .concise-empty { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 0 2px; color: var(--color-muted); }.concise-empty p { margin: 0; }
 .resource-detail { display: grid; gap: 16px; }.detail-overview { padding-bottom: 12px; border-bottom: 1px solid #ebedf2; color: #697586; font-size: 13px; }.detail-action-bar { padding: 2px 0; }.progress-panel { display: grid; grid-template-columns: auto minmax(160px, 1fr) auto; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid #e4e7ee; border-radius: 12px; background: #fafbfc; }.progress-panel span { display: block; color: #768196; font-size: 12px; }.progress-panel strong { color: #344054; font-size: 15px; }
-.resource-content { min-height: 120px; }.markdown-body { color: #344054; line-height: 1.8; }.markdown-body :deep(h1), .markdown-body :deep(h2), .markdown-body :deep(h3) { color: #283446; }.markdown-body :deep(pre) { padding: 14px; overflow: auto; border-radius: 10px; color: #d7e1ff; background: #182033; }.code-content pre, .map-fallback { margin: 0; padding: 16px; overflow: auto; border-radius: 11px; color: #d7e1ff; background: #182033; line-height: 1.7; }.code-guide, .related-knowledge, .reading-info, .animation-notice { padding: 14px; border: 1px solid #dfe5ef; border-radius: 11px; background: #fafcff; }.code-guide { margin-top: 12px; }.code-guide p { margin: 7px 0 0; color: #667085; line-height: 1.65; }.collapsed-note { margin: 0; padding: 16px; color: #667085; border: 1px dashed #ccd4e0; border-radius: 11px; }.mermaid-shell { overflow: auto; padding: 14px; border: 1px solid #e1e6ee; border-radius: 11px; background: #fafcff; }.mermaid-shell :deep(svg) { display: block; min-width: 680px; max-width: none; margin: auto; }.related-knowledge { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }.related-knowledge strong { margin-right: 4px; }.related-knowledge span { padding: 4px 8px; border-radius: 999px; color: #4f46a8; background: #eeefff; font-size: 12px; }.animation-content { display: grid; gap: 12px; }.animation-notice { display: grid; gap: 4px; border-color: #cbead9; background: #f4fbf7; color: #1d6f4d; }.animation-notice span { color: #4c7765; font-size: 13px; }.animation-step { padding: 16px; border: 1px solid #dfe5ef; border-radius: 12px; }.animation-step > span { color: #697586; font-size: 12px; }.animation-step h3 { margin: 7px 0; color: #2f3b4c; }.reading-info { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }.reading-info div { display: grid; gap: 5px; }.reading-info span { color: #7b8798; font-size: 12px; }.reading-info strong { color: #48566a; font-size: 13px; line-height: 1.55; }.source-panel { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid #e6eaf0; }.source-panel-heading h3 { margin: 0; color: #344054; font-size: 16px; }.citation-item { padding: 12px; border: 1px solid #e1e6ed; border-radius: 10px; background: #fbfcfe; }.citation-item strong, .citation-item span { display: block; }.citation-item span { margin-top: 4px; color: #768196; font-size: 12px; }.citation-item p { margin: 8px 0 0; color: #556276; font-size: 13px; line-height: 1.65; }
-@media (max-width: 900px) { .generator-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }.resource-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.generator-form .primary-button { grid-column: span 2; }.reading-info { grid-template-columns: 1fr; } }
-@media (max-width: 640px) { .resource-generator, .resource-list-section { padding: 16px; }.generator-heading, .resource-list-heading, .concise-empty, .source-panel-heading { align-items: stretch; flex-direction: column; }.generator-form, .resource-grid { grid-template-columns: 1fr; }.generator-form .primary-button { grid-column: auto; }.status-switch { width: fit-content; }.progress-panel { grid-template-columns: 1fr; }.resource-card-actions { justify-content: flex-start; } }
+.resource-content { min-height: 120px; }.markdown-body { color: #344054; line-height: 1.8; }.markdown-body :deep(h1), .markdown-body :deep(h2), .markdown-body :deep(h3) { color: #283446; }.markdown-body :deep(pre) { padding: 14px; overflow: auto; border-radius: 10px; color: #d7e1ff; background: #182033; }.code-content pre, .map-fallback { margin: 0; padding: 16px; overflow: auto; border-radius: 11px; color: #d7e1ff; background: #182033; line-height: 1.7; }.code-guide, .related-knowledge, .reading-info, .animation-notice, .presentation-notice { padding: 14px; border: 1px solid #dfe5ef; border-radius: 11px; background: #fafcff; }.code-guide { margin-top: 12px; }.code-guide p { margin: 7px 0 0; color: #667085; line-height: 1.65; }.collapsed-note { margin: 0; padding: 16px; color: #667085; border: 1px dashed #ccd4e0; border-radius: 11px; }.mermaid-shell { overflow: auto; padding: 14px; border: 1px solid #e1e6ee; border-radius: 11px; background: #fafcff; }.mermaid-shell :deep(svg) { display: block; min-width: 680px; max-width: none; margin: auto; }.related-knowledge { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; align-items: center; }.related-knowledge strong { margin-right: 4px; }.related-knowledge span { padding: 4px 8px; border-radius: 999px; color: #4f46a8; background: #eeefff; font-size: 12px; }.animation-content, .presentation-content { display: grid; gap: 12px; }.animation-notice { display: grid; gap: 4px; border-color: #cbead9; background: #f4fbf7; color: #1d6f4d; }.animation-notice span, .presentation-notice span { color: #4c7765; font-size: 13px; }.animation-step { padding: 16px; border: 1px solid #dfe5ef; border-radius: 12px; }.animation-step > span { color: #697586; font-size: 12px; }.animation-step h3 { margin: 7px 0; color: #2f3b4c; }.presentation-notice { display: grid; gap: 4px; border-color: #c7e8ef; background: #f2fbfd; color: #126b82; }.presentation-outline { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }.presentation-outline > li { display: grid; grid-template-columns: 64px 1fr; gap: 12px; padding: 13px; border: 1px solid #e1e6ee; border-radius: 12px; background: #fff; }.presentation-outline > li > span { padding-top: 3px; color: #14809a; font-size: 12px; font-weight: 800; }.presentation-outline h3 { margin: 0; color: #344054; font-size: 15px; }.presentation-outline p { margin: 5px 0; color: #718096; font-size: 13px; }.presentation-outline ul { margin: 7px 0 0; padding-left: 18px; color: #526072; font-size: 13px; line-height: 1.65; }.presentation-preview-shell { display: grid; grid-template-columns: 220px minmax(0, 1fr); min-height: min(70vh, 690px); border: 1px solid #dce4f1; border-radius: 14px; overflow: hidden; }.presentation-slide-list { display: grid; align-content: start; gap: 5px; max-height: min(70vh, 690px); overflow: auto; padding: 12px; background: #f6f8fc; }.presentation-slide-list button { display: grid; grid-template-columns: 24px 1fr; gap: 7px; align-items: center; min-height: 43px; padding: 8px; border: 1px solid transparent; border-radius: 9px; color: #526072; background: transparent; text-align: left; font: inherit; font-size: 12px; cursor: pointer; }.presentation-slide-list button span { display: inline-grid; width: 22px; height: 22px; place-items: center; border-radius: 6px; color: #748094; background: #e6ebf3; font-size: 11px; }.presentation-slide-list button.active { border-color: #b9c8ff; color: #253b78; background: #fff; font-weight: 800; }.presentation-slide-list button.active span { color: #fff; background: #4f72df; }.presentation-stage { position: relative; display: flex; flex-direction: column; min-height: 480px; padding: clamp(30px, 5vw, 70px); color: #26364e; background: #fff; overflow: hidden; }.presentation-stage::after { position: absolute; right: -90px; bottom: -110px; width: 280px; height: 280px; border: 34px solid rgba(65, 105, 225, .09); border-radius: 50%; content: ''; }.presentation-stage.cover { color: #fff; background: #17233a; }.presentation-stage.cover::after { border-color: rgba(116, 153, 255, .25); }.presentation-stage-kicker { margin: 0 0 12px; color: #4b70d8; font-size: 13px; font-weight: 800; letter-spacing: .08em; }.presentation-stage.cover .presentation-stage-kicker { color: #a9c1ff; }.presentation-stage h2 { position: relative; z-index: 1; max-width: 900px; margin: 0; font-size: clamp(26px, 4vw, 44px); line-height: 1.22; }.presentation-stage-subtitle { position: relative; z-index: 1; max-width: 760px; margin: 16px 0 8px; color: #6c7d94; font-size: 17px; line-height: 1.6; }.presentation-stage.cover .presentation-stage-subtitle { color: #d4e0ff; }.presentation-stage-bullets { position: relative; z-index: 1; display: grid; gap: 12px; max-width: 820px; margin: 28px 0; padding-left: 24px; font-size: clamp(15px, 1.7vw, 20px); line-height: 1.65; white-space: pre-line; }.presentation-stage-note { position: relative; z-index: 1; max-width: 430px; margin-top: auto; padding: 15px; border: 1px solid #d9e2f0; border-radius: 11px; color: #526072; background: rgba(248, 250, 255, .85); }.presentation-stage-note strong { color: #4169e1; }.presentation-stage-note p { margin: 7px 0 0; line-height: 1.6; white-space: pre-line; }.presentation-stage footer { position: relative; z-index: 1; display: flex; justify-content: space-between; margin-top: 24px; padding-top: 14px; border-top: 1px solid rgba(126, 145, 178, .25); color: #8794aa; font-size: 12px; }.template-mint .presentation-stage { color: #183b38; background: #fcfffd; }.template-mint .presentation-stage::after { border-color: rgba(35, 139, 122, .12); }.template-mint .presentation-stage-kicker, .template-mint .presentation-stage-note strong { color: #238b7a; }.template-dark .presentation-slide-list { background: #121b2a; }.template-dark .presentation-slide-list button { color: #b8c5d8; }.template-dark .presentation-slide-list button.active { border-color: #57a4ff; color: #f1f5f9; background: #202c41; }.template-dark .presentation-stage { color: #f1f5f9; background: #172033; }.template-dark .presentation-stage::after { border-color: rgba(87, 164, 255, .16); }.template-dark .presentation-stage-kicker, .template-dark .presentation-stage-note strong { color: #75b7ff; }.template-dark .presentation-stage-subtitle, .template-dark .presentation-stage-note { color: #b8c5d8; }.template-dark .presentation-stage-note { border-color: #3b4a63; background: rgba(32, 44, 65, .85); }.template-warm .presentation-stage { color: #4a3026; background: #fffcf8; }.template-warm .presentation-stage::after { border-color: rgba(201, 104, 49, .12); }.template-warm .presentation-stage-kicker, .template-warm .presentation-stage-note strong { color: #c96831; }.reading-info { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }.reading-info div { display: grid; gap: 5px; }.reading-info span { color: #7b8798; font-size: 12px; }.reading-info strong { color: #48566a; font-size: 13px; line-height: 1.55; }.source-panel { display: grid; gap: 10px; padding-top: 14px; border-top: 1px solid #e6eaf0; }.source-panel-heading h3 { margin: 0; color: #344054; font-size: 16px; }.citation-item { padding: 12px; border: 1px solid #e1e6ed; border-radius: 10px; background: #fbfcfe; }.citation-item strong, .citation-item span { display: block; }.citation-item span { margin-top: 4px; color: #768196; font-size: 12px; }.citation-item p { margin: 8px 0 0; color: #556276; font-size: 13px; line-height: 1.65; }
+@media (max-width: 900px) { .generator-form, .generator-form.with-presentation-template { grid-template-columns: repeat(2, minmax(0, 1fr)); }.resource-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }.generator-form .primary-button { grid-column: span 2; }.reading-info { grid-template-columns: 1fr; }.presentation-preview-shell { grid-template-columns: 1fr; }.presentation-slide-list { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 170px; } }
+@media (max-width: 640px) { .resource-generator, .resource-list-section { padding: 16px; }.generator-heading, .resource-list-heading, .concise-empty, .source-panel-heading { align-items: stretch; flex-direction: column; }.generator-form, .generator-form.with-presentation-template, .resource-grid { grid-template-columns: 1fr; }.generator-form .primary-button { grid-column: auto; }.status-switch { width: fit-content; }.progress-panel { grid-template-columns: 1fr; }.resource-card-actions { justify-content: flex-start; }.card-hint { display: none; }.presentation-stage { min-height: 440px; padding: 30px 24px; }.presentation-slide-list { grid-template-columns: 1fr; } }
 </style>

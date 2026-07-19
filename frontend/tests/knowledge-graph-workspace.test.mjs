@@ -56,3 +56,45 @@ test('material graph derives chapter-owned concepts and filters generic keyword 
   assert.match(graph, /chapter_title/)
   assert.match(graph, /通用词/)
 })
+
+test('3D knowledge graph presents a course galaxy with on-demand cross-graph routes', () => {
+  assert.match(graph, /跨课程航线/)
+  assert.match(graph, /showGalaxyLinks/)
+  assert.match(graph, /galaxyNeighbors/)
+  assert.match(graph, /galaxyLinks/)
+  assert.match(graph, /galaxy_course_id/)
+  assert.match(sphere, /galaxyNodes/)
+  assert.match(sphere, /galaxyLinks/)
+  assert.match(sphere, /inter_galaxy/)
+  assert.match(sphere, /createGalaxyOrbit/)
+})
+
+test('3D node clicks resolve a halo hit back to its owning knowledge node', () => {
+  assert.match(sphere, /function resolveNodeFromIntersection/)
+  assert.match(sphere, /object = object\.parent/)
+  assert.match(sphere, /const node = resolveNodeFromIntersection\(intersects\[0\]\)/)
+})
+
+test('3D graph only raycasts nodes on the viewer-facing hemisphere', () => {
+  assert.match(sphere, /function getInteractiveNodeMeshes/)
+  assert.match(sphere, /function isNodeFacingViewer/)
+  assert.match(sphere, /getInteractiveNodeMeshes\(\)/)
+  assert.match(sphere, /dot\(viewerDirection\) > 0/)
+})
+
+test('course core uses a full, viewer-facing title label instead of being hidden by the sphere', () => {
+  assert.match(sphere, /const isRoot = node\.type === 'root'/)
+  assert.match(sphere, /const label = isRoot \? fullLabel : fullLabel\.slice\(0, 20\)/)
+  assert.match(sphere, /function updateRootLabelPositions/)
+  assert.match(sphere, /material\.depthTest = false/)
+})
+
+test('graph data excludes structural metadata labels before they become learning nodes', () => {
+  assert.match(graph, /INVALID_TOPIC_PATTERN/)
+  assert.match(graph, /display_\?name/)
+  assert.match(graph, /display_\?value/)
+  assert.match(graph, /addr/)
+  assert.match(graph, /txt\|md\|markdown\|pdf/)
+  assert.match(graph, /function isUsableAnnotationNode/)
+  assert.match(graph, /isUsableAnnotationNode\(payload\)/)
+})

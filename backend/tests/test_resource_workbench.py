@@ -1,5 +1,7 @@
 import unittest
 import uuid
+import zipfile
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from database import (
@@ -289,6 +291,106 @@ class ResourceWorkbenchTests(unittest.IsolatedAsyncioTestCase):
             animation = await agent.generate("animation_script", "递归", {}, difficulty="easy")
         self.assertEqual(animation["presentation_mode"], "animation_plan")
         self.assertIn("动画演示方案", animation["title"])
+
+        with patch("agents.resource_agent.ai_client.chat", new=AsyncMock(return_value=(
+            '{"title":"递归学习课件","content":{"slides":[{"title":"递归是什么","bullets":["基线条件","递推关系"]}]},"tags":["递归"],"estimated_minutes":10}'
+        ))):
+            presentation = await agent.generate("presentation_deck", "递归", {}, difficulty="easy")
+        self.assertEqual(presentation["presentation_mode"], "pptx")
+        self.assertIn("slides", presentation["content"])
+
+    def test_presentation_payload_keeps_cover_teaching_and_reference_slides(self):
+        from main import normalize_presentation_payload
+
+        payload = normalize_presentation_payload({
+            "slides": [
+                {"title": "递归定义", "bullets": ["函数调用自身", "需要终止条件"]},
+                {"title": "课堂练习", "bullets": ["写出基线条件"]},
+            ]
+        }, "递归", ["Python 算法教材"])
+
+        self.assertEqual(payload["slides"][0]["layout"], "cover")
+        self.assertTrue(any(slide["layout"] == "references" for slide in payload["slides"]))
+        self.assertIn("递归", payload["slides"][0]["title"])
+
+    def test_presentation_payload_keeps_the_selected_template(self):
+        from main import normalize_presentation_payload
+
+        payload = normalize_presentation_payload({"slides": []}, "递归", template="dark")
+
+        self.assertEqual(payload["template"], "dark")
+
+    async def test_generated_presentation_persists_download_file_metadata(self):
+        from main import generate_resource, get_resource_detail
+
+        generated = {
+            "type": "presentation_deck",
+            "title": "递归学习课件",
+            "content": {"slides": [{"title": "递归定义", "bullets": ["函数调用自身"]}]},
+            "tags": ["递归"],
+            "presentation_mode": "pptx",
+            "estimated_minutes": 10,
+        }
+        with patch("main.orchestrator.generate_resources", new=AsyncMock(return_value=generated)), patch(
+            "main.export_resource_presentation", return_value=f"resources/{self.user.id}/resource_991.pptx"
+        ):
+            result = await generate_resource({
+                "user_id": self.user.id,
+                "resource_type": "presentation_deck",
+                "topic": "递归",
+                "subject": "Python",
+                "presentation_template": "warm",
+            }, self.db)
+
+        self.assertEqual(
+            result["generation_params"].get("presentation_file"),
+            f"resources/{self.user.id}/resource_991.pptx",
+        )
+        detail = get_resource_detail(result["id"], self.user.id, self.db)
+        self.assertEqual(detail["generation_params"].get("presentation_file"), f"resources/{self.user.id}/resource_991.pptx")
+        self.assertEqual(detail["generation_params"].get("presentation_template"), "warm")
+        self.assertEqual(__import__("json").loads(detail["content"])["template"], "warm")
+
+    def test_presentation_export_creates_an_openable_editable_pptx(self):
+        from main import export_resource_presentation, normalize_presentation_payload
+
+        payload = normalize_presentation_payload({
+            "slides": [{"title": "递归定义", "bullets": ["函数调用自身", "每次调用靠近基线条件"]}]
+        }, "递归", ["Python 算法教材"])
+        relative_path = export_resource_presentation(payload, self.user.id, 990000 + self.user.id)
+        exported_path = Path(__file__).resolve().parents[1] / "uploads" / relative_path
+        try:
+            self.assertTrue(exported_path.exists())
+            with zipfile.ZipFile(exported_path) as archive:
+                self.assertIn("ppt/presentation.xml", archive.namelist())
+                self.assertTrue(any(name.startswith("ppt/slides/slide") for name in archive.namelist()))
+        finally:
+            exported_path.unlink(missing_ok=True)
+
+    def test_presentation_download_recovers_metadata_for_an_existing_deck_file(self):
+        from main import download_resource_presentation, export_resource_presentation, normalize_presentation_payload
+
+        resource = GeneratedResource(
+            user_id=self.user.id,
+            resource_type="presentation_deck",
+            title="递归学习课件",
+            content='{"slides": []}',
+            generation_params={"presentation_mode": "pptx"},
+        )
+        self.db.add(resource)
+        self.db.commit()
+        self.db.refresh(resource)
+        relative_path = export_resource_presentation(
+            normalize_presentation_payload({"slides": []}, "递归"), self.user.id, resource.id
+        )
+        exported_path = Path(__file__).resolve().parents[1] / "uploads" / relative_path
+        try:
+            response = download_resource_presentation(resource.id, self.user.id, self.db)
+            self.assertEqual(response.status_code, 200)
+            self.db.refresh(resource)
+            self.assertEqual(resource.generation_params.get("presentation_file"), relative_path)
+        finally:
+            exported_path.unlink(missing_ok=True)
 
     async def test_animation_content_and_resource_deletion_are_recoverable(self):
         from agents.resource_agent import normalize_resource_content

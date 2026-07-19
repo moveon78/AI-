@@ -328,9 +328,13 @@ export default {
   deleteTutorAttachment: (id, userId) => api.delete(`/tutor/attachments/${id}`, { params: { user_id: userId } }),
 
   generateResource: (data) => api.post('/resources/generate', data),
-  getResourceContext: (userId, params) => api.get(`/resources/context/${userId}`, { params }),
+  getResourceContext: (userId, params) => api.get(`/resources/context/${userId}`, withSilentError({ params })),
   getUserResources: (userId, params) => api.get(`/resources/${userId}`, { params }),
   getResourceDetail: (resourceId, userId) => api.get(`/resources/detail/${resourceId}`, { params: { user_id: userId } }),
+  downloadPresentation: (resourceId, userId) => api.get(`/resources/${resourceId}/presentation`, {
+    params: { user_id: userId },
+    responseType: 'blob'
+  }),
   updateResourceProgress: (resourceId, data) => api.post(`/resources/${resourceId}/progress`, data, withSilentError()),
   deleteResource: (resourceId, userId) => api.delete(`/resources/${resourceId}`, withSilentError({ params: { user_id: userId } })),
   restoreResource: (resourceId, userId) => api.post(`/resources/${resourceId}/restore`, null, withSilentError({ params: { user_id: userId } })),

@@ -5,11 +5,11 @@ import { readFileSync } from 'node:fs'
 const hub = readFileSync(new URL('../src/views/ResourceHub.vue', import.meta.url), 'utf8')
 const api = readFileSync(new URL('../src/api.js', import.meta.url), 'utf8')
 
-test('resource workbench uses a compact state-aware generator and only five resource types', () => {
+test('resource workbench uses a compact state-aware generator and preserves the six resource types', () => {
   assert.match(hub, /根据当前学习状态生成资源/)
   assert.match(hub, /getResourceContext/)
   assert.match(hub, /expected_minutes/)
-  for (const type of ['lecture_doc', 'mind_map', 'code_example', 'reading_material', 'animation_script']) {
+  for (const type of ['lecture_doc', 'mind_map', 'code_example', 'reading_material', 'animation_script', 'presentation_deck']) {
     assert.match(hub, new RegExp(`value: '${type}'`))
   }
   assert.doesNotMatch(hub, /resource-hero-stats/)
@@ -64,4 +64,35 @@ test('animation resources normalize escaped or nested payloads before rendering 
   assert.match(hub, /normalizeAnimationContent/)
   assert.match(hub, /animationSteps/)
   assert.match(hub, /String\.fromCharCode/)
+})
+
+test('resource workbench generates and downloads editable PPT learning decks', () => {
+  assert.match(hub, /presentation_deck/)
+  assert.match(hub, /下载 PPT/)
+  assert.match(hub, /downloadPresentation/)
+  assert.match(api, /downloadPresentation/)
+})
+
+test('resource generation keeps a saved resource successful when the follow-up context refresh fails', () => {
+  assert.match(hub, /ElMessage\.success\(`\$\{typeMeta\(resource\.resource_type\)\.label\}已生成`\)/)
+  assert.match(hub, /await loadResourceContext\(resource\.subject \|\| '', false, false\)/)
+  assert.match(hub, /刷新失败不影响已保存的资源。/)
+  assert.match(api, /getResourceContext: \(userId, params\) => api\.get\(`\/resources\/context\/\$\{userId\}`, withSilentError\(\{ params \}\)\)/)
+})
+
+test('resource cards use one learning action and compact type categories', () => {
+  assert.match(hub, /resourceCategory/)
+  assert.match(hub, /filteredResources/)
+  assert.doesNotMatch(hub, /@click="openResource\(resource, false\)">查看<\/button>/)
+  assert.match(hub, /@click\.stop="openResource\(resource, true\)"/)
+})
+
+test('PPT resources offer persistent templates and an enlarged in-page preview', () => {
+  assert.match(hub, /presentationTemplate/)
+  assert.match(hub, /简约蓝/)
+  assert.match(hub, /薄荷绿/)
+  assert.match(hub, /深色科技/)
+  assert.match(hub, /暖色课堂/)
+  assert.match(hub, /presentationPreviewVisible/)
+  assert.match(hub, /全屏预览/)
 })

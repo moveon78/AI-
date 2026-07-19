@@ -2,8 +2,8 @@
   <div class="page-stack knowledge-graph-page">
     <section class="graph-toolbar">
       <div class="toolbar-title">
-        <span>课程知识图谱 · {{ viewMode === '3d' ? '3D' : '2D' }}</span>
-        <small>展示课程知识结构；知识探索树用于查看你的 AI 对话分支。</small>
+        <span>课程知识星系 · {{ viewMode === '3d' ? '3D' : '2D' }}</span>
+        <small>展示课程知识结构与跨图谱航线；知识探索树用于查看你的 AI 对话分支。</small>
       </div>
       <div class="toolbar-controls">
         <div class="toolbar-view-controls">
@@ -34,6 +34,7 @@
         </div>
         <div class="toolbar-action-controls">
           <label v-if="viewMode === '3d'" class="switch-control">自动旋转 <el-switch v-model="autoRotate" /></label>
+          <label v-if="viewMode === '3d'" class="switch-control">跨课程航线 <el-switch v-model="showGalaxyLinks" /></label>
           <el-button plain @click="focusCurrentChapter">聚焦当前章节</el-button>
           <el-button plain @click="resetGraph">复位图谱</el-button>
         </div>
@@ -46,6 +47,8 @@
           v-if="viewMode === '3d'"
           :nodes="visibleGraphNodes"
           :links="visibleGraphLinks"
+          :galaxy-nodes="galaxyNeighbors"
+          :galaxy-links="galaxyLinks"
           :active-node-id="activeNode?.id || ''"
           :auto-rotate="autoRotate"
           :reset-token="resetToken"
@@ -70,7 +73,7 @@
           <div><span class="side-label">节点详情</span><h3>{{ activeNode.label }}</h3></div>
           <el-button text @click="closeNodeDetail">收起</el-button>
         </div>
-        <p class="node-description">{{ activeNode.description }}</p>
+        <section class="detail-introduction"><span>知识简介</span><p class="node-description">{{ activeNode.description || '该节点来自当前课程结构，可结合关联题目和学习资源继续理解。' }}</p></section>
         <div class="detail-tags"><el-tag :type="nodeTagType(activeNode.type)" effect="plain">{{ nodeTypeText(activeNode.type) }}</el-tag><el-tag effect="plain" :type="progressTagType(activeNode.status)">{{ progressText(activeNode.status) }}</el-tag></div>
 
         <section class="detail-block"><span>所属路径</span><p>{{ activeNode.parent_label || selectedCourse?.title || '当前课程核心' }}</p></section>
@@ -78,8 +81,8 @@
         <section class="detail-block"><span>来源与审核</span><p>{{ activeNode.source || '课程资料 / 系统题库' }} · 可信度 {{ percent(activeNode.confidence) }} · {{ reviewStatusText(activeNode.review_status) }}</p></section>
         <section class="detail-block relation-block"><span>前置知识</span><div><el-tag v-for="item in prerequisiteNodes" :key="item.id" size="small" effect="plain" @click="handleNodeSelect(item)">{{ item.label }}</el-tag><i v-if="!prerequisiteNodes.length">暂无</i></div></section>
         <section class="detail-block relation-block"><span>后续知识</span><div><el-tag v-for="item in followupNodes" :key="item.id" size="small" effect="plain" @click="handleNodeSelect(item)">{{ item.label }}</el-tag><i v-if="!followupNodes.length">暂无</i></div></section>
-        <section class="detail-block"><span>关联题目</span><p>{{ activeNode.question_count || 0 }} 道题目可用于专项练习</p><el-button link type="primary" @click="goToQuestions">查看题目</el-button></section>
-        <section class="detail-block"><span>资源与学习路径位置</span><p>{{ activeNode.feedback_summary || '尚未建立专属资源或路径。' }}</p><div class="detail-links"><el-button link type="primary" @click="goToResources(false)">查看资源</el-button><el-button v-for="stage in (activeNode.stage_refs || []).slice(0, 2)" :key="`${stage.path_id}-${stage.stage_index}`" link @click="goToPathStage(stage)">{{ stage.label }}</el-button></div></section>
+        <section class="detail-block"><span>关联题目</span><p>{{ activeNode.question_count || 0 }} 道题目可用于专项练习</p><el-button link type="primary" @click="goToQuestions">前往题库练习</el-button></section>
+        <section class="detail-block"><span>资源与学习路径位置</span><p>{{ activeNode.feedback_summary || '尚未建立专属资源或路径。' }}</p><div class="detail-links"><el-button link type="primary" @click="goToResources(false)">前往学习资源</el-button><el-button link type="primary" @click="goToTutor">询问 AI</el-button><el-button v-for="stage in (activeNode.stage_refs || []).slice(0, 2)" :key="`${stage.path_id}-${stage.stage_index}`" link @click="goToPathStage(stage)">{{ stage.label }}</el-button></div></section>
         <div class="primary-action"><span>主要操作</span><el-button type="primary" @click="runPrimaryNodeAction">{{ primaryNodeAction.label }}</el-button></div>
       </aside>
     </section>
@@ -119,6 +122,7 @@ const searchQuery = ref('')
 const typeFilters = ref([])
 const masteryFilter = ref('')
 const autoRotate = ref(true)
+const showGalaxyLinks = ref(true)
 const viewMode = ref('3d')
 const expandedChapterIds = ref(new Set())
 const resetToken = ref(0)
@@ -170,6 +174,40 @@ const visibleGraphNodes = computed(() => {
 const visibleGraphLinks = computed(() => {
   const ids = new Set(visibleGraphNodes.value.map(item => item.id))
   return graphLinks.value.filter(link => ids.has(link.source) && ids.has(link.target))
+})
+
+const galaxyNeighbors = computed(() => {
+  if (!showGalaxyLinks.value || !selectedCourse.value) return []
+  const currentSubject = selectedCourse.value.subject || ''
+  return courseCards.value
+    .filter(course => course.id !== selectedCourse.value.id)
+    .sort((left, right) => Number(right.subject === currentSubject) - Number(left.subject === currentSubject))
+    .slice(0, 5)
+    .map((course, index) => ({
+      id: `galaxy:${course.id}`,
+      label: course.title,
+      type: 'galaxy',
+      description: course.subject === currentSubject ? '同学科知识星系，可切换查看其课程结构。' : '可探索的跨课程知识星系；按需切换后加载完整结构。',
+      related: [course.subject || '综合', course.summary || '课程图谱'],
+      status: course.subject === currentSubject ? 'building' : 'unstarted',
+      strength: course.subject === currentSubject ? 0.8 : 0.55,
+      galaxy_course_id: course.id,
+      galaxy_index: index,
+      source: '课程图谱索引',
+      confidence: 1,
+      review_status: 'approved'
+    }))
+})
+
+const galaxyLinks = computed(() => {
+  const rootNode = graphNodes.value.find(node => node.type === 'root')
+  if (!rootNode) return []
+  return galaxyNeighbors.value.map(node => ({
+    source: rootNode.id,
+    target: node.id,
+    color: '#b46cff',
+    inter_galaxy: true
+  }))
 })
 
 const directRelatedIds = computed(() => {
@@ -319,7 +357,7 @@ async function selectCourse(course) {
 
 function selectCourseById(courseId) {
   const course = courseCards.value.find(item => item.id === courseId)
-  if (course) selectCourse(course)
+  return course ? selectCourse(course) : Promise.resolve()
 }
 
 function buildMaterialGraph(detail) {
@@ -432,6 +470,7 @@ const GENERIC_TOPIC_WORDS = new Set([
   '示例', '练习', '重点', '要点', '通用词', '其他', '相关', '章节', '资料', '分析'
 ])
 const NOISY_TOPIC_PATTERN = /我们|你们|用户|系统|本章|本文|这里|可以|通过|进行|需要|如果|以及|所以|因为|其中|当前|相关|课程内容|学习内容/
+const INVALID_TOPIC_PATTERN = /^(?:begin|end|root|全文|addr|display_?name|display_?value|id|type|content|children|nodes|links|metadata|title|label|name|value|key|data|source|target)$/i
 
 function cleanTopicLabel(value) {
   return String(value || '')
@@ -447,6 +486,8 @@ function isMeaningfulTopic(value, chapterTitle = '') {
   const normalizedChapter = normalizeText(chapterTitle)
   if (topic.length < 2 || topic.length > 14 || !normalizedTopic) return false
   if (GENERIC_TOPIC_WORDS.has(topic) || GENERIC_TOPIC_WORDS.has(normalizedTopic)) return false
+  if (INVALID_TOPIC_PATTERN.test(topic) || INVALID_TOPIC_PATTERN.test(normalizedTopic)) return false
+  if (/\.(?:txt|md|markdown|pdf|docx?|pptx?)$/i.test(topic)) return false
   if (normalizedTopic === normalizedChapter) return false
   if (NOISY_TOPIC_PATTERN.test(topic)) return false
   if (/^(第?[一二三四五六七八九十\d]+[章节课]|[a-z]\.?\s*)$/i.test(topic)) return false
@@ -595,9 +636,10 @@ function commitGraph(nodes, links) {
   const mergedLinks = [...links]
   graphAnnotations.value.forEach((entry) => {
     const payload = entry.payload || {}
-    if (entry.entry_type === 'node' && payload.id && !nodeMap.has(payload.id)) {
+    if (entry.entry_type === 'node' && isUsableAnnotationNode(payload) && !nodeMap.has(payload.id)) {
       nodeMap.set(payload.id, attachNodeFeedback({
         ...payload,
+        label: cleanTopicLabel(payload.label),
         status: payload.status || 'building',
         type: payload.type || 'topic',
         source: entry.source,
@@ -614,7 +656,17 @@ function commitGraph(nodes, links) {
   graphLinks.value = mergedLinks.filter((link, index, list) => list.findIndex(item => item.source === link.source && item.target === link.target) === index)
 }
 
+function isUsableAnnotationNode(payload) {
+  const label = cleanTopicLabel(payload?.label)
+  return Boolean(payload?.id && isMeaningfulTopic(label))
+}
+
 async function handleNodeSelect(node) {
+  if (node.galaxy_course_id) {
+    await selectCourseById(node.galaxy_course_id)
+    ElMessage.success(`已进入「${node.label}」知识星系`)
+    return
+  }
   activeNode.value = node
   if (node.type === 'chapter') {
     const next = new Set(expandedChapterIds.value)
@@ -672,7 +724,8 @@ function nodeTypeText(type) {
     chapter: '章节结构',
     topic: '知识点',
     practice: '练习专题',
-    path: '学习阶段'
+    path: '学习阶段',
+    galaxy: '关联星系'
   }
   return map[type] || '节点'
 }

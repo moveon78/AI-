@@ -134,6 +134,8 @@ def normalize_animation_content(content) -> str:
 
 
 def normalize_resource_content(resource_type: str, content):
+    if resource_type == "presentation_deck":
+        return normalize_presentation_content(content)
     if resource_type == "animation_script":
         return normalize_animation_content(content)
     if isinstance(content, str):
@@ -142,8 +144,37 @@ def normalize_resource_content(resource_type: str, content):
         return json.dumps(content, ensure_ascii=False, indent=2)
     return str(content or "")
 
+
+def normalize_presentation_content(content) -> str:
+    value = content
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (TypeError, ValueError):
+            value = {"slides": [{"title": "学习要点", "bullets": [value]}]}
+    if isinstance(value, list):
+        value = {"slides": value}
+    if not isinstance(value, dict):
+        value = {"slides": []}
+    slides = value.get("slides") or value.get("pages") or []
+    normalized = []
+    for index, slide in enumerate(slides[:8], start=1):
+        if not isinstance(slide, dict):
+            slide = {"title": f"知识点 {index}", "bullets": [str(slide)]}
+        bullets = slide.get("bullets") or slide.get("points") or slide.get("content") or []
+        if isinstance(bullets, str):
+            bullets = [line.lstrip("-• ").strip() for line in bullets.splitlines() if line.strip()]
+        normalized.append({
+            "title": str(slide.get("title") or f"知识点 {index}").strip(),
+            "subtitle": str(slide.get("subtitle") or "").strip(),
+            "bullets": [str(item).strip() for item in bullets if str(item).strip()][:6],
+            "note": str(slide.get("note") or slide.get("speaker_note") or "").strip(),
+            "example": str(slide.get("example") or "").strip(),
+        })
+    return json.dumps({"slides": normalized}, ensure_ascii=False)
+
 class ResourceAgent:
-    """多智能体协同的资源生成 Agent：文档、导图、代码、阅读与动画方案。"""
+    """多智能体协同的资源生成 Agent：文档、导图、代码、阅读、动画与 PPT 课件。"""
 
     SYSTEM_PROMPT = """你是一位资深的教育资源设计师和课程开发专家。请根据学生的画像、学习状态和给定资料，生成高质量、个性化的学习资源。
 
@@ -153,9 +184,10 @@ class ResourceAgent:
 3. code_example - 面向 Python、数据结构和算法的最小可运行示例。
 4. reading_material - 短篇拓展材料、案例分析或有明确来源的相关资料。
 5. animation_script - 动画演示方案和图文分镜，不是视频文件，绝不能声称已经生成视频。
+6. presentation_deck - 可编辑 PPT 学习课件，包含封面、知识讲解、例题或练习、总结与资料来源页。
 
 输出格式必须是严格 JSON：
-{"type":"资源类型","title":"标题","content":"内容（Markdown/Mermaid等）","tags":["标签1","标签2"],"difficulty":"easy|medium|hard","estimated_minutes":数字,"presentation_mode":"animation_script 时为 animation_plan"}
+{"type":"资源类型","title":"标题","content":"内容（Markdown/Mermaid/PPT JSON 等）","tags":["标签1","标签2"],"difficulty":"easy|medium|hard","estimated_minutes":数字,"presentation_mode":"animation_script 时为 animation_plan，presentation_deck 时为 pptx"}
 
 思维导图的 content 必须是可解析的 Mermaid 层级结构。
 代码示例必须包含“最小可运行示例”“运行说明”“输入输出示例”“常见错误”小节，并给出关键注释。
@@ -168,6 +200,7 @@ class ResourceAgent:
         "code_example": "主要面向 Python、数据结构和算法。必须给出最小可运行示例、关键注释、运行说明、输入输出示例和常见错误。",
         "reading_material": "生成短篇拓展材料或案例分析，明确展示预计阅读时间、推荐原因和资料来源；没有可靠资料时如实说明为 AI 生成的拓展阅读。",
         "animation_script": "只生成动画演示方案或图文步骤，不生成或声称生成视频；必须按 Markdown 的“## 步骤 N：标题”输出分镜、状态变化和交互演示。content 不能再包裹 JSON、代码块或转义字符。",
+        "presentation_deck": "生成 5-8 页可编辑学习课件。content 必须是 JSON 对象：{\"slides\":[{\"title\":\"页标题\",\"subtitle\":\"可选副标题\",\"bullets\":[\"要点\"],\"note\":\"学习提示\",\"example\":\"示例\"}]}。第 1 页为封面，第 2-6 页讲解与例题，最后一页概括资料来源或延伸学习；不要输出 Markdown、代码块或图片 URL。",
     }
 
     async def generate(self, resource_type: str, topic: str, profile: dict,
@@ -211,6 +244,10 @@ class ResourceAgent:
                     parsed["presentation_mode"] = "animation_plan"
                     if "动画演示方案" not in parsed.get("title", ""):
                         parsed["title"] = f"{topic}动画演示方案"
+                if resource_type == "presentation_deck":
+                    parsed["presentation_mode"] = "pptx"
+                    if "课件" not in parsed.get("title", ""):
+                        parsed["title"] = f"{topic}学习课件"
                 return parsed
         except:
             pass
@@ -225,6 +262,9 @@ class ResourceAgent:
         if resource_type == "animation_script":
             fallback["title"] = f"{topic}动画演示方案"
             fallback["presentation_mode"] = "animation_plan"
+        if resource_type == "presentation_deck":
+            fallback["title"] = f"{topic}学习课件"
+            fallback["presentation_mode"] = "pptx"
         return fallback
 
     async def generate_resource_pack(self, subject: str, weak_points: list,
