@@ -55,17 +55,38 @@ class Question(Base):
     subject = Column(String)  # math, physics, chemistry, etc.
     subject_category_id = Column(Integer, ForeignKey("subject_categories.id"), nullable=True, index=True)
     category = Column(String, index=True)  # 专业方向/专题题库
+    question_bank_id = Column(Integer, ForeignKey("question_banks.id"), nullable=True, index=True)
     ai_generated = Column(Boolean, default=False, index=True)
     source_topic = Column(String, nullable=True)
     source_document_id = Column(Integer, ForeignKey("knowledge_documents.id"), nullable=True, index=True)
     owner_user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     source_key = Column(String, nullable=True, index=True)
     options = Column(Text)  # JSON string for options
+    type_config = Column(Text, nullable=True)
+    answer_config = Column(Text, nullable=True)
     correct_answer = Column(Text)
     explanation = Column(Text)
     created_at = Column(DateTime, default=datetime.utcnow)
+    deleted_at = Column(DateTime, nullable=True, index=True)
 
     practice_records = relationship("PracticeRecord", back_populates="question")
+
+
+class QuestionBank(Base):
+    __tablename__ = "question_banks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    name = Column(String, nullable=False)
+    subject = Column(String, nullable=False)
+    parent_id = Column(Integer, ForeignKey("question_banks.id"), nullable=True, index=True)
+    node_type = Column(String, default="bank", nullable=False)  # directory / bank
+    topic = Column(String, nullable=True)
+    difficulty = Column(String, default="medium")
+    question_type = Column(String, default="single_choice")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    deleted_at = Column(DateTime, nullable=True, index=True)
 
 class PracticeRecord(Base):
     __tablename__ = "practice_records"
@@ -74,13 +95,94 @@ class PracticeRecord(Base):
     user_id = Column(Integer, ForeignKey("users.id"))
     question_id = Column(Integer, ForeignKey("questions.id"))
     user_answer = Column(Text)
+    answer_data = Column(Text, nullable=True)
     is_correct = Column(Boolean)
+    score = Column(Float, nullable=True)
+    grading_detail = Column(Text, nullable=True)
+    ai_feedback = Column(Text, nullable=True)
     time_spent = Column(Integer)  # seconds
     ai_analysis = Column(Text)  # AI-generated analysis
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", back_populates="practice_records")
     question = relationship("Question", back_populates="practice_records")
+
+
+class WrongQuestion(Base):
+    __tablename__ = "wrong_questions"
+    __table_args__ = (UniqueConstraint("user_id", "question_id", name="uq_wrong_question_user_question"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    question_id = Column(Integer, ForeignKey("questions.id"), index=True, nullable=False)
+    user_answer = Column(Text, default="")
+    correct_answer = Column(Text, default="")
+    error_time = Column(DateTime, default=datetime.utcnow, index=True)
+    question_type = Column(String, nullable=False)
+    subject = Column(String, index=True, nullable=True)
+    question_bank_path = Column(String, index=True, nullable=True)
+    knowledge_point = Column(String, index=True, nullable=True)
+    error_count = Column(Integer, default=1, nullable=False)
+    latest_error_reason = Column(Text, default="")
+    mastery_status = Column(String, default="needs_reinforcement", index=True)
+    correct_streak = Column(Integer, default=0, nullable=False)
+    last_correct_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="wrong_questions")
+    question = relationship("Question", backref="wrong_question_entries")
+
+
+class ReviewTask(Base):
+    __tablename__ = "review_tasks"
+    __table_args__ = (UniqueConstraint("user_id", "source_type", "source_id", name="uq_review_task_user_source"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    question_id = Column(Integer, ForeignKey("questions.id"), index=True, nullable=True)
+    source_type = Column(String, index=True, nullable=False)
+    source_id = Column(String, index=True, nullable=False)
+    title = Column(String, nullable=False)
+    subject = Column(String, nullable=True)
+    source_content = Column(Text, default="")
+    correct_answer = Column(Text, nullable=True)
+    explanation = Column(Text, default="")
+    options = Column(Text, nullable=True)
+    question_type = Column(String, nullable=True)
+    type_config = Column(Text, nullable=True)
+    answer_config = Column(Text, nullable=True)
+    review_stage = Column(Integer, default=0, nullable=False)
+    current_interval = Column(Integer, default=10, nullable=False)
+    last_review_at = Column(DateTime, nullable=True)
+    next_review_at = Column(DateTime, index=True, nullable=False, default=datetime.utcnow)
+    lapse_count = Column(Integer, default=0, nullable=False)
+    status = Column(String, index=True, default="active")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="review_tasks")
+    question = relationship("Question", backref="review_tasks")
+    histories = relationship("ReviewHistory", back_populates="task", cascade="all, delete-orphan")
+
+
+class ReviewHistory(Base):
+    __tablename__ = "review_histories"
+
+    id = Column(Integer, primary_key=True, index=True)
+    task_id = Column(Integer, ForeignKey("review_tasks.id"), index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    user_answer = Column(Text, default="")
+    answer_data = Column(Text, nullable=True)
+    is_correct = Column(Boolean, nullable=True)
+    score = Column(Float, nullable=True)
+    grading_detail = Column(Text, nullable=True)
+    rating = Column(String, nullable=False)
+    time_spent = Column(Integer, default=0, nullable=False)
+    reviewed_at = Column(DateTime, default=datetime.utcnow)
+
+    task = relationship("ReviewTask", back_populates="histories")
+    user = relationship("User", backref="review_histories")
 
 class LearningProgress(Base):
     __tablename__ = "learning_progress"
@@ -193,6 +295,62 @@ def _run_lightweight_migrations():
                         f"ALTER TABLE {table_name} ADD COLUMN {column_name} {declaration}"
                     ))
 
+    source_learning_columns = {
+        "questions": {
+            "question_bank_id": "INTEGER",
+            "type_config": "TEXT",
+            "answer_config": "TEXT",
+            "deleted_at": "DATETIME",
+        },
+        "practice_records": {
+            "answer_data": "TEXT",
+            "score": "FLOAT",
+            "grading_detail": "TEXT",
+            "ai_feedback": "TEXT",
+        },
+        "student_profiles": {
+            "portrait_dimensions": "JSON",
+            "portrait_history": "JSON",
+            "portrait_settings": "JSON",
+        },
+        "generated_resources": {
+            "generation_params": "JSON",
+            "related_knowledge_points": "JSON",
+            "generation_reason": "TEXT DEFAULT ''",
+            "source_path": "VARCHAR",
+            "is_favorited": "BOOLEAN DEFAULT 0",
+            "interaction_state": "JSON",
+            "deleted_at": "DATETIME",
+        },
+        "learning_paths": {"question_bank_id": "INTEGER"},
+        "course_materials": {
+            "chatdoc_file_id": "VARCHAR",
+            "chatdoc_status": "VARCHAR",
+        },
+    }
+    for table_name, declarations in source_learning_columns.items():
+        if table_name not in inspector.get_table_names():
+            continue
+        existing = {column["name"] for column in inspector.get_columns(table_name)}
+        with engine.begin() as connection:
+            for column_name, declaration in declarations.items():
+                if column_name not in existing:
+                    connection.execute(text(
+                        f"ALTER TABLE {table_name} ADD COLUMN {column_name} {declaration}"
+                    ))
+
+    with engine.begin() as connection:
+        if "questions" in inspector.get_table_names():
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_questions_question_bank_id "
+                "ON questions (question_bank_id)"
+            ))
+        if "learning_paths" in inspector.get_table_names():
+            connection.execute(text(
+                "CREATE INDEX IF NOT EXISTS ix_learning_paths_question_bank_id "
+                "ON learning_paths (question_bank_id)"
+            ))
+
 
 class StudentProfile(Base):
     __tablename__ = "student_profiles"
@@ -206,11 +364,33 @@ class StudentProfile(Base):
     goal_orientation = Column(String, nullable=True)
     subject_interests = Column(JSON, default=list)
     chat_history = Column(JSON, default=list)
+    portrait_dimensions = Column(JSON, default=dict)
+    portrait_history = Column(JSON, default=list)
+    portrait_settings = Column(JSON, default=dict)
     profile_completeness = Column(Float, default=0.0)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User", backref="profile")
+
+
+class KnowledgeGraphAnnotation(Base):
+    __tablename__ = "knowledge_graph_annotations"
+    __table_args__ = (UniqueConstraint("user_id", "course_key", "entry_key", name="uq_graph_annotation_entry"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    course_key = Column(String, index=True, nullable=False)
+    entry_key = Column(String, nullable=False)
+    entry_type = Column(String, default="node", nullable=False)
+    payload = Column(JSON, default=dict)
+    source = Column(String, default="AI 生成", nullable=False)
+    confidence = Column(Float, default=0.5)
+    review_status = Column(String, default="pending_review", index=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="knowledge_graph_annotations")
 
 
 class ChatConversation(Base):
@@ -231,11 +411,92 @@ class ChatConversation(Base):
     user = relationship("User", backref="chat_conversations")
 
 
+class TutorKnowledgeCard(Base):
+    __tablename__ = "tutor_knowledge_cards"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    conversation_key = Column(String, index=True, nullable=True)
+    subject = Column(String, nullable=True)
+    title = Column(String, default="本轮知识概括", nullable=False)
+    summary = Column(Text, default="", nullable=False)
+    keywords = Column(JSON, default=list)
+    source_messages = Column(JSON, default=list)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="tutor_knowledge_cards")
+
+
+class KnowledgeTree(Base):
+    __tablename__ = "knowledge_trees"
+    __table_args__ = (UniqueConstraint("user_id", "question_id", name="uq_knowledge_tree_user_question"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    question_id = Column(Integer, ForeignKey("questions.id"), index=True, nullable=False)
+    root_node_id = Column(Integer, nullable=True)
+    last_viewed_card_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="knowledge_trees")
+    question = relationship("Question", backref="knowledge_trees")
+    cards = relationship("KnowledgeCard", back_populates="tree", cascade="all, delete-orphan")
+
+
+class KnowledgeCard(Base):
+    __tablename__ = "knowledge_cards"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tree_id = Column(Integer, ForeignKey("knowledge_trees.id"), index=True, nullable=False)
+    question_id = Column(Integer, ForeignKey("questions.id"), index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    parent_id = Column(Integer, ForeignKey("knowledge_cards.id"), index=True, nullable=True)
+    title = Column(String, default="知识探索")
+    summary = Column(Text, default="")
+    keywords = Column(JSON, default=list)
+    source_content = Column(Text, default="")
+    source_message_id = Column(Integer, nullable=True)
+    depth = Column(Integer, default=0)
+    child_count = Column(Integer, default=0)
+    sort_order = Column(Integer, default=0)
+    status = Column(String, default="active")
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    deleted_at = Column(DateTime, nullable=True)
+
+    tree = relationship("KnowledgeTree", back_populates="cards")
+    user = relationship("User", backref="knowledge_cards")
+    question = relationship("Question", backref="knowledge_cards")
+    parent = relationship("KnowledgeCard", remote_side=[id], backref="children")
+    messages = relationship("KnowledgeCardMessage", back_populates="card", cascade="all, delete-orphan")
+
+
+class KnowledgeCardMessage(Base):
+    __tablename__ = "knowledge_card_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    card_id = Column(Integer, ForeignKey("knowledge_cards.id"), index=True, nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    role = Column(String, nullable=False)
+    content = Column(Text, default="")
+    sequence = Column(Integer, default=1)
+    context_snapshot = Column(Text, default="")
+    citations = Column(JSON, default=list)
+    status = Column(String, default="completed")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    card = relationship("KnowledgeCard", back_populates="messages")
+    user = relationship("User", backref="knowledge_card_messages")
+
+
 class LearningPath(Base):
     __tablename__ = "learning_paths"
 
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id"), index=True)
+    question_bank_id = Column(Integer, ForeignKey("question_banks.id"), nullable=True, index=True)
     subject = Column(String, nullable=True)
     title = Column(String)
     description = Column(Text)
@@ -269,10 +530,17 @@ class GeneratedResource(Base):
     workflow_id = Column(String, nullable=True, index=True)
     source_document_id = Column(Integer, ForeignKey("knowledge_documents.id"), nullable=True, index=True)
     source_key = Column(String, nullable=True, index=True)
+    generation_params = Column(JSON, default=dict)
+    related_knowledge_points = Column(JSON, default=list)
+    generation_reason = Column(Text, default="")
+    source_path = Column(String, nullable=True)
+    is_favorited = Column(Boolean, default=False, index=True)
+    interaction_state = Column(JSON, default=dict)
     learning_status = Column(String, default="active", index=True)  # active / in_progress / completed
     progress_percent = Column(Integer, default=0)
     last_studied_at = Column(DateTime, nullable=True)
     completed_at = Column(DateTime, nullable=True)
+    deleted_at = Column(DateTime, nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     user = relationship("User", backref="generated_resources")
@@ -422,10 +690,33 @@ class CourseMaterial(Base):
     knowledge_points = Column(JSON, default=list)
     content = Column(Text)
     chunk_count = Column(Integer, default=0)
+    chatdoc_file_id = Column(String, nullable=True, index=True)
+    chatdoc_status = Column(String, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User", backref="course_materials")
+
+
+class TutorAttachment(Base):
+    __tablename__ = "tutor_attachments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    file_name = Column(String, nullable=False)
+    file_type = Column(String, nullable=False)
+    size_bytes = Column(Integer, default=0)
+    storage_path = Column(String, nullable=True)
+    status = Column(String, default="processing", index=True)
+    error_message = Column(Text, nullable=True)
+    extracted_text = Column(Text, default="")
+    material_id = Column(Integer, ForeignKey("course_materials.id"), nullable=True, index=True)
+    chatdoc_file_id = Column(String, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    user = relationship("User", backref="tutor_attachments")
+    material = relationship("CourseMaterial", backref="tutor_attachments")
 
 
 class KnowledgeChunk(Base):
