@@ -192,8 +192,12 @@
       :subject="genSubject"
       :resource-type="genType"
       :difficulty="genDifficulty"
+      :expected-minutes="genMinutes"
       :document-id="documentIdFromQuery"
+      :resource-context="resourceContext"
+      :bank-key="resourceBankKey"
       @submit="onGenerateSubmit"
+      @bank-change="changeResourceBank"
     />
 
     <!-- G. Detail dialog -->
@@ -274,6 +278,7 @@ const keyword = ref('')
 const genType = ref('lecture_doc')
 const genSubject = ref('')
 const genDifficulty = ref('medium')
+const genMinutes = ref(15)
 const genTopic = ref('')
 const detailVisible = ref(false)
 const selectedResource = ref(null)
@@ -287,6 +292,11 @@ const stagePreparationError = ref('')
 const recycleVisible = ref(false)
 const recycleLoading = ref(false)
 const recycleItems = ref([])
+const resourceContext = ref(null)
+const resourceBankScope = ref('all')
+const resourceBankId = ref(null)
+
+const resourceBankKey = computed(() => `${resourceBankScope.value}:${resourceBankId.value || 'all'}`)
 
 const ongoingResources = computed(() =>
   resources.value.filter((item) => item.learning_status !== 'completed')
@@ -738,6 +748,11 @@ onMounted(async () => {
     filterType.value = route.query.type
   }
   await Promise.all([loadSubjects(), loadLearningContext()])
+  if (route.query.bank_id) {
+    resourceBankScope.value = 'custom'
+    resourceBankId.value = String(route.query.bank_id)
+  }
+  await loadResourceContext()
   await autoPrepareStageResources()
   await loadResources()
   await openRequestedResource()
@@ -761,6 +776,32 @@ async function loadSubjects() {
   } catch {
     /* ignore */
   }
+}
+
+async function loadResourceContext() {
+  if (!user.value.id) return
+  try {
+    const data = await api.getResourceContext(user.value.id, {
+      subject: genSubject.value || filterSubject.value || undefined,
+      question_bank_scope: resourceBankScope.value,
+      question_bank_id: resourceBankScope.value === 'custom' ? resourceBankId.value : undefined
+    })
+    resourceContext.value = data
+    if (data.subject && resourceBankScope.value === 'custom') {
+      genSubject.value = data.subject
+      if (!filterSubject.value) filterSubject.value = data.subject
+    }
+    if (!genTopic.value && data.topic_options?.length) genTopic.value = data.topic_options[0]
+  } catch (error) {
+    console.error(error)
+    resourceContext.value = null
+  }
+}
+
+async function changeResourceBank(selection) {
+  resourceBankScope.value = selection?.scope || 'all'
+  resourceBankId.value = selection?.scope === 'custom' ? selection.id : null
+  await loadResourceContext()
 }
 
 async function loadLearningContext() {
@@ -877,6 +918,7 @@ async function onGenerateSubmit(payload) {
   genType.value = payload.resource_type
   genSubject.value = payload.subject
   genDifficulty.value = payload.difficulty
+  genMinutes.value = Number(payload.expected_minutes) || 15
   genTopic.value = payload.topic
 
   let profileData = null
@@ -895,13 +937,16 @@ async function onGenerateSubmit(payload) {
       user_id: user.value.id,
       profile: profileData,
       difficulty: payload.difficulty,
+      expected_minutes: payload.expected_minutes,
       subject: payload.subject,
       presentation_template: payload.presentation_template,
+      question_bank_scope: payload.question_bank_scope || resourceBankScope.value,
+      question_bank_id: payload.question_bank_scope === 'custom' ? payload.question_bank_id : undefined,
       document_ids: documentIdFromQuery.value ? [documentIdFromQuery.value] : []
     })
     ElMessage.success(`${typeMeta(payload.resource_type).label}已生成！`)
     generateOpen.value = false
-    await loadResources()
+    await Promise.all([loadResources(), loadResourceContext()])
   } catch {
     ElMessage.error('生成失败')
   } finally {

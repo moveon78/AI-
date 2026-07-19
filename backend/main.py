@@ -20,11 +20,12 @@ import subprocess
 import tempfile
 
 from database import (
-    get_db, init_db, SessionLocal, User, Question, QuestionBank, PracticeRecord, LearningProgress,
+    get_db, init_db, SessionLocal, User, Question, QuestionBank, PracticeRecord, LearningProgress, LearningDiagnosis,
     StudentProfile, LearningPath, GeneratedResource, ImportRecord,
     CourseMaterial, KnowledgeChunk, AgentWorkflowLog, LearningEvaluation, ChatConversation,
     KnowledgeDocument, KnowledgeDocumentChunk, StageAssessmentAttempt, StageObjective, StageResourceBinding,
-    SubjectCategory, WrongQuestion, ReviewTask, ReviewHistory, TutorAttachment, TutorKnowledgeCard
+    SubjectCategory, WrongQuestion, ReviewTask, ReviewHistory, TutorAttachment, TutorKnowledgeCard,
+    KnowledgeTree, KnowledgeCard, KnowledgeCardMessage, KnowledgeGraphAnnotation
 )
 from knowledge.repository import PENDING_SUBJECT
 from knowledge.subject_categories import SubjectCategoryRegistry
@@ -79,6 +80,14 @@ from practice_service import (
     submit_review_attempt,
 )
 from question_grading import grade_question
+from learning_analytics import VALID_DIMENSIONS, VALID_RANGE_KEYS, build_learning_analytics
+from learning_path_service import (
+    build_direct_directory_scope,
+    build_directory_outline,
+    get_owned_directory,
+    merge_unfinished_stages,
+    normalize_stage,
+)
 
 MASTERY_AI_TIMEOUT_SECONDS = 45
 _stage_prepare_locks: dict[str, asyncio.Lock] = {}
@@ -1617,6 +1626,64 @@ def get_or_create_conversation(db: Session, user_id: int, scenario: str,
     db.flush()
     return conversation
 
+
+def _serialize_knowledge_graph_annotation(item: KnowledgeGraphAnnotation) -> dict:
+    return {
+        "id": item.id,
+        "course_key": item.course_key,
+        "entry_key": item.entry_key,
+        "entry_type": item.entry_type,
+        "payload": item.payload or {},
+        "source": item.source,
+        "confidence": round(float(item.confidence or 0), 2),
+        "review_status": item.review_status,
+        "created_at": item.created_at.isoformat() if item.created_at else None,
+        "updated_at": item.updated_at.isoformat() if item.updated_at else None,
+    }
+
+
+@app.get("/api/knowledge-graph/{user_id}/annotations")
+def get_knowledge_graph_annotations(user_id: int, course_key: str, db: Session = Depends(get_db)):
+    items = db.query(KnowledgeGraphAnnotation).filter(
+        KnowledgeGraphAnnotation.user_id == user_id,
+        KnowledgeGraphAnnotation.course_key == course_key,
+        KnowledgeGraphAnnotation.review_status != "rejected",
+    ).order_by(KnowledgeGraphAnnotation.updated_at.desc()).all()
+    return {"items": [_serialize_knowledge_graph_annotation(item) for item in items]}
+
+
+@app.post("/api/knowledge-graph/{user_id}/annotations")
+def upsert_knowledge_graph_annotation(user_id: int, body: dict, db: Session = Depends(get_db)):
+    course_key = str(body.get("course_key") or "").strip()
+    entry_key = str(body.get("entry_key") or "").strip()
+    entry_type = str(body.get("entry_type") or "node").strip()
+    if not course_key or not entry_key or entry_type not in {"node", "relation"}:
+        raise HTTPException(status_code=400, detail="请提供课程、节点或关系标识")
+    if not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+    item = db.query(KnowledgeGraphAnnotation).filter(
+        KnowledgeGraphAnnotation.user_id == user_id,
+        KnowledgeGraphAnnotation.course_key == course_key,
+        KnowledgeGraphAnnotation.entry_key == entry_key,
+    ).first()
+    if not item:
+        item = KnowledgeGraphAnnotation(user_id=user_id, course_key=course_key, entry_key=entry_key)
+        db.add(item)
+    try:
+        confidence = float(body.get("confidence") or 0.5)
+    except (TypeError, ValueError):
+        confidence = 0.5
+    item.entry_type = entry_type
+    item.payload = body.get("payload") if isinstance(body.get("payload"), dict) else {}
+    item.source = str(body.get("source") or "AI 生成")[:300]
+    item.confidence = max(0.0, min(confidence, 1.0))
+    status_value = str(body.get("review_status") or "pending_review")
+    item.review_status = status_value if status_value in {"pending_review", "approved", "rejected"} else "pending_review"
+    item.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(item)
+    return _serialize_knowledge_graph_annotation(item)
+
 @app.on_event("startup")
 async def startup_event():
     init_db()
@@ -2161,6 +2228,7 @@ def _get_learning_context_subjects(db: Session, user_id: int) -> list[str]:
 def _build_learning_context(db: Session, user: User) -> dict:
     paths = db.query(LearningPath).filter(
         LearningPath.user_id == user.id,
+        LearningPath.question_bank_id.is_(None),
         LearningPath.status == "active",
         LearningPath.subject.isnot(None),
         LearningPath.subject != "",
@@ -2837,6 +2905,30 @@ async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = 
         "created_at": practice_record.created_at,
     }
 
+@app.get("/api/practice/records/{record_id}")
+def get_practice_record(record_id: int, user_id: int, db: Session = Depends(get_db)):
+    """Restore one submitted attempt for its owner when returning from review pages."""
+    record = db.query(PracticeRecord).filter(
+        PracticeRecord.id == record_id,
+        PracticeRecord.user_id == user_id,
+    ).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="答题记录不存在或无权访问")
+    return {
+        "id": record.id,
+        "question_id": record.question_id,
+        "user_answer": record.user_answer,
+        "answer_data": json.loads(record.answer_data) if record.answer_data else None,
+        "is_correct": record.is_correct,
+        "score": record.score,
+        "grading_detail": json.loads(record.grading_detail) if record.grading_detail else None,
+        "ai_feedback": record.ai_feedback,
+        "time_spent": record.time_spent,
+        "ai_analysis": record.ai_analysis,
+        "created_at": str(record.created_at),
+    }
+
+
 @app.get("/api/practice/history/{user_id}")
 def get_practice_history(user_id: int, skip: int = 0, limit: int = 50, db: Session = Depends(get_db)):
     records = db.query(PracticeRecord).filter(PracticeRecord.user_id == user_id)\
@@ -2871,6 +2963,146 @@ def get_practice_statistics(user_id: int, db: Session = Depends(get_db)):
     for p in progresses:
         subject_stats[p.subject] = {"total": p.total_questions, "correct": p.correct_count, "accuracy": p.accuracy_rate * 100}
     return {"total_questions": total, "correct_count": correct, "accuracy": accuracy, "subject_stats": subject_stats}
+
+
+def _analytics_scope_or_400(dimension: str, range_key: str):
+    if dimension not in VALID_DIMENSIONS or range_key not in VALID_RANGE_KEYS:
+        raise HTTPException(status_code=400, detail="学习分析筛选条件无效")
+
+
+def _serialize_learning_diagnosis(record: LearningDiagnosis) -> dict:
+    return {
+        "id": record.id,
+        "dimension": record.dimension,
+        "range_key": record.range_key,
+        "snapshot": json.loads(record.data_snapshot),
+        "diagnosis": json.loads(record.diagnosis),
+        "created_at": record.created_at.isoformat() if record.created_at else None,
+    }
+
+
+def _normalize_learning_diagnosis(payload: dict, snapshot: dict) -> dict:
+    """Accept only AI actions that are grounded in the persisted snapshot."""
+    if not isinstance(payload, dict):
+        raise ValueError("讯飞诊断结果格式异常")
+    overview = str(payload.get("overview") or "").strip()[:600]
+    if not overview:
+        raise ValueError("讯飞诊断未返回学习状态概述")
+
+    source_weak_points = snapshot.get("weak_points") or []
+    known_targets = {
+        (str(item.get("subject") or ""), str(item.get("topic") or ""), item.get("question_bank_id")): item
+        for item in source_weak_points
+    }
+    known_question_ids = {question_id for item in source_weak_points for question_id in (item.get("question_ids") or [])}
+    weak_points = []
+    for item in payload.get("weak_points") or []:
+        if not isinstance(item, dict):
+            continue
+        target = known_targets.get((str(item.get("subject") or ""), str(item.get("topic") or ""), item.get("question_bank_id")))
+        if not target:
+            continue
+        weak_points.append({
+            "subject": target["subject"], "topic": target["topic"], "question_bank_id": target["question_bank_id"],
+            "wrong_count": target["wrong_count"], "accuracy": target["accuracy"],
+        })
+        if len(weak_points) == 3:
+            break
+    if not weak_points:
+        weak_points = [{
+            "subject": item["subject"], "topic": item["topic"], "question_bank_id": item["question_bank_id"],
+            "wrong_count": item["wrong_count"], "accuracy": item["accuracy"],
+        } for item in source_weak_points[:3]]
+
+    reasons = [str(item).strip()[:300] for item in payload.get("reasons") or [] if str(item).strip()][:3]
+    recommendations = []
+    for item in payload.get("recommendations") or []:
+        if not isinstance(item, dict) or item.get("action") not in {"practice", "review"}:
+            continue
+        target = known_targets.get((
+            str(item.get("subject") or ""), str(item.get("topic") or ""), item.get("question_bank_id"),
+        ))
+        if not target:
+            continue
+        review_ids = [value for value in item.get("review_question_ids") or [] if value in known_question_ids][:5]
+        recommendations.append({
+            "action": item["action"], "subject": target["subject"], "topic": target["topic"],
+            "question_bank_id": target["question_bank_id"],
+            "recommended_count": max(1, min(20, int(item.get("recommended_count") or 5))),
+            "review_question_ids": review_ids,
+            "text": str(item.get("text") or "").strip()[:300] or f"完成 {target['topic']} 专项练习",
+        })
+        if len(recommendations) == 3:
+            break
+    return {"overview": overview, "weak_points": weak_points, "reasons": reasons, "recommendations": recommendations}
+
+
+@app.get("/api/learning-analytics/{user_id}")
+def get_learning_analytics(user_id: int, dimension: str = "subject", range_key: str = "7d", db: Session = Depends(get_db)):
+    _analytics_scope_or_400(dimension, range_key)
+    if not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return build_learning_analytics(db, user_id, dimension, range_key)
+
+
+@app.get("/api/learning-diagnoses/{user_id}")
+def get_learning_diagnosis(user_id: int, dimension: str = "subject", range_key: str = "7d", db: Session = Depends(get_db)):
+    _analytics_scope_or_400(dimension, range_key)
+    if not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+    record = db.query(LearningDiagnosis).filter(
+        LearningDiagnosis.user_id == user_id,
+        LearningDiagnosis.dimension == dimension,
+        LearningDiagnosis.range_key == range_key,
+    ).order_by(LearningDiagnosis.created_at.desc()).first()
+    if not record:
+        return {
+            "cached": False,
+            "diagnosis": None,
+            "snapshot": build_learning_analytics(db, user_id, dimension, range_key),
+            "created_at": None,
+        }
+    return {"cached": True, **_serialize_learning_diagnosis(record)}
+
+
+@app.post("/api/learning-diagnoses/{user_id}")
+async def generate_learning_diagnosis(user_id: int, payload: dict, db: Session = Depends(get_db)):
+    dimension = str(payload.get("dimension") or "subject")
+    range_key = str(payload.get("range_key") or "7d")
+    _analytics_scope_or_400(dimension, range_key)
+    if not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+    snapshot = build_learning_analytics(db, user_id, dimension, range_key)
+    prompt = (
+        "请严格依据以下数据快照生成学习诊断。不得补造任何学习记录、题目、正确率、耗时或复盘信息。"
+        "仅输出 JSON 对象：overview（字符串）、weak_points（最多3项，含subject、topic、question_bank_id）、"
+        "reasons（最多3条字符串）、recommendations（最多3项，含action=practice/review、subject、topic、"
+        "question_bank_id、recommended_count、review_question_ids、text）。"
+        "建议必须具体到现有学科/知识点、题量或真实错题；没有依据时返回空数组。\n\n数据快照：\n"
+        + json.dumps(snapshot, ensure_ascii=False)
+    )
+    try:
+        result = await ai_client.chat(
+            "你是严谨的学习数据分析助手，只能依据提供的数据快照作答。",
+            prompt,
+            temperature=0.2,
+            max_tokens=1000,
+            json_mode=True,
+        )
+        diagnosis = _normalize_learning_diagnosis(extract_json_payload(result) or {}, snapshot)
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail="讯飞诊断结果格式异常，请重新生成") from exc
+    record = LearningDiagnosis(
+        user_id=user_id,
+        dimension=dimension,
+        range_key=range_key,
+        data_snapshot=json.dumps(snapshot, ensure_ascii=False),
+        diagnosis=json.dumps(diagnosis, ensure_ascii=False),
+    )
+    db.add(record)
+    db.commit()
+    db.refresh(record)
+    return {"cached": False, **_serialize_learning_diagnosis(record), "data_limited": snapshot["data_limited"]}
 
 
 @app.get("/api/wrong-questions/{user_id}")
@@ -2946,10 +3178,96 @@ def remove_wrong_question(wrong_id: int, user_id: int, db: Session = Depends(get
     return {"message": "已移出错题库"}
 
 
+def _review_source_values(db: Session, user_id: int, source_type: str, source_id: str) -> dict:
+    try:
+        numeric_id = int(source_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="复盘内容标识无效") from exc
+    if source_type == "knowledge_card":
+        card = db.query(KnowledgeCard).filter(
+            KnowledgeCard.id == numeric_id,
+            KnowledgeCard.user_id == user_id,
+            KnowledgeCard.deleted_at.is_(None),
+        ).first()
+        if not card:
+            raise HTTPException(status_code=404, detail="知识卡片不存在或无权访问")
+        return {
+            "question_id": card.question_id,
+            "title": card.title or "知识探索卡片",
+            "subject": card.question.subject if card.question else "",
+            "source_content": card.source_content or card.summary or "请回忆这个知识点的核心内容。",
+            "correct_answer": None,
+            "explanation": card.summary or "请用自己的话复述核心内容。",
+            "options": None,
+            "question_type": "short_answer",
+            "type_config": None,
+            "answer_config": None,
+        }
+    if source_type == "resource":
+        resource = db.query(GeneratedResource).filter(
+            GeneratedResource.id == numeric_id,
+            GeneratedResource.user_id == user_id,
+            GeneratedResource.deleted_at.is_(None),
+        ).first()
+        if not resource:
+            raise HTTPException(status_code=404, detail="学习资源不存在或无权访问")
+        knowledge_points = "、".join(resource.related_knowledge_points or [])
+        return {
+            "question_id": None,
+            "title": f"资源复盘：{resource.title or '学习资源'}",
+            "subject": resource.subject or "",
+            "source_content": resource.content or f"请回忆资源《{resource.title or '学习资源'}》的核心内容。",
+            "correct_answer": None,
+            "explanation": resource.generation_reason or (f"关联知识点：{knowledge_points}" if knowledge_points else "请用自己的话复述核心内容。"),
+            "options": None,
+            "question_type": "short_answer",
+            "type_config": None,
+            "answer_config": None,
+        }
+    raise HTTPException(status_code=400, detail="暂不支持该复盘内容类型")
+
+
+def _ensure_content_review_task(db: Session, user_id: int, source_type: str, source_id: str) -> ReviewTask:
+    source = _review_source_values(db, user_id, source_type, source_id)
+    task = db.query(ReviewTask).filter(
+        ReviewTask.user_id == user_id,
+        ReviewTask.source_type == source_type,
+        ReviewTask.source_id == source_id,
+    ).first()
+    now = datetime.utcnow()
+    if task:
+        for key, value in source.items():
+            setattr(task, key, value)
+        if task.status == "completed":
+            task.status = "active"
+            task.review_stage = 0
+            task.current_interval = 10
+            task.next_review_at = now
+        db.flush()
+        return task
+    task = ReviewTask(
+        user_id=user_id,
+        source_type=source_type,
+        source_id=source_id,
+        review_stage=0,
+        current_interval=10,
+        next_review_at=now,
+        status="active",
+        **source,
+    )
+    db.add(task)
+    db.flush()
+    return task
+
+
 @app.post("/api/review-tasks")
 def create_review_task(payload: ReviewTaskCreate, db: Session = Depends(get_db)):
-    if payload.source_type != "question":
-        raise HTTPException(status_code=400, detail="当前仅支持将题目加入该复盘队列")
+    source_type = str(payload.source_type or "").strip().lower()
+    if source_type != "question":
+        task = _ensure_content_review_task(db, payload.user_id, source_type, str(payload.source_id))
+        db.commit()
+        db.refresh(task)
+        return {"task": serialize_review_task(task)}
     try:
         question_id = int(payload.source_id)
     except (TypeError, ValueError) as exc:
@@ -3038,6 +3356,37 @@ def submit_review_task(task_id: int, payload: ReviewSubmit, db: Session = Depend
             "reviewed_at": history.reviewed_at.isoformat() if history.reviewed_at else None,
         },
     }
+
+
+# 源项目曾使用 /reviews；保留为同一复盘服务的兼容入口，避免迁移组件再造一套任务数据。
+@app.post("/api/reviews")
+def create_review_task_legacy(payload: ReviewTaskCreate, db: Session = Depends(get_db)):
+    return create_review_task(payload, db)
+
+
+@app.get("/api/reviews/due")
+async def get_due_mastery_reviews_legacy(user_id: int, db: Session = Depends(get_db)):
+    return {"reviews": list_due_mastery_reviews(db, user_id)}
+
+
+@app.get("/api/reviews/task/{task_id}")
+def get_review_task_legacy(task_id: int, user_id: int, db: Session = Depends(get_db)):
+    return get_review_task(task_id, user_id, db)
+
+
+@app.post("/api/reviews/{task_id}/check")
+def check_review_answer_legacy(task_id: int, payload: ReviewAnswerCheck, db: Session = Depends(get_db)):
+    return check_review_answer(task_id, payload, db)
+
+
+@app.post("/api/reviews/{task_id}/submit")
+def submit_review_task_legacy(task_id: int, payload: ReviewSubmit, db: Session = Depends(get_db)):
+    return submit_review_task(task_id, payload, db)
+
+
+@app.get("/api/reviews/{user_id}")
+def get_review_tasks_legacy(user_id: int, scope: str = "today", db: Session = Depends(get_db)):
+    return get_review_tasks(user_id, scope, db)
 
 @app.get("/api/progress/{user_id}", response_model=List[LearningProgressResponse])
 def get_learning_progress(user_id: int, db: Session = Depends(get_db)):
@@ -3460,6 +3809,11 @@ def ensure_conversation(user_id: int, body: dict, db: Session = Depends(get_db))
     conversation_key = body.get("conversation_key")
     title = body.get("title")
     subject = body.get("subject")
+    try:
+        requested_minutes = int(body.get("expected_minutes") or 0)
+    except (TypeError, ValueError):
+        requested_minutes = 0
+    requested_minutes = max(3, min(90, requested_minutes)) if requested_minutes else 0
     context_summary = body.get("context_summary")
     initial_messages = body.get("initial_messages", [])
     extra = body.get("extra", {})
@@ -3512,6 +3866,26 @@ def get_conversations(user_id: int, scenario: str, conversation_key: Optional[st
             "updated_at": str(conversation.updated_at)
         }
     }
+
+
+@app.get("/api/conversations/{user_id}/list")
+def list_conversations(user_id: int, scenario: str = "tutor", db: Session = Depends(get_db)):
+    conversations = db.query(ChatConversation).filter(
+        ChatConversation.user_id == user_id,
+        ChatConversation.scenario == scenario,
+    ).order_by(ChatConversation.updated_at.desc()).limit(30).all()
+    return {"conversations": [{
+        "id": item.id,
+        "conversation_key": item.conversation_key,
+        "title": item.title or "AI 辅导",
+        "subject": item.subject,
+        "preview": next((
+            str(message.get("content") or "")[:60]
+            for message in reversed(normalize_chat_messages(item.messages))
+            if message.get("content")
+        ), ""),
+        "updated_at": str(item.updated_at),
+    } for item in conversations]}
 
 
 @app.delete("/api/conversations/{user_id}")
@@ -3898,9 +4272,661 @@ async def tutor_stream(body: dict, db: Session = Depends(get_db)):
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+# --- 题后知识探索树与分支卡片 ---
+
+MAX_KNOWLEDGE_CARD_CHILDREN = 5
+
+
+def _knowledge_card_metadata(text_value: str, title_hint: str = "") -> dict:
+    clean = re.sub(r"\s+", " ", str(text_value or "")).strip()
+    first_sentence = re.split(r"[。！？.!?]\s*", clean)[0].strip()
+    title = (title_hint or first_sentence or "知识探索").strip()[:48]
+    return {
+        "title": title or "知识探索",
+        "keywords": extract_keywords(clean, 3),
+        "summary": clean[:180] or "围绕当前知识点继续深入探索。",
+    }
+
+
+def _serialize_knowledge_card(card: KnowledgeCard, latest_message: KnowledgeCardMessage | None = None) -> dict:
+    return {
+        "id": card.id,
+        "tree_id": card.tree_id,
+        "question_id": card.question_id,
+        "parent_id": card.parent_id,
+        "title": card.title or "知识探索",
+        "summary": card.summary or "",
+        "keywords": card.keywords or [],
+        "source_content": card.source_content or "",
+        "source_message_id": card.source_message_id,
+        "depth": card.depth or 0,
+        "child_count": card.child_count or 0,
+        "sort_order": card.sort_order or 0,
+        "status": card.status or "active",
+        "created_at": card.created_at.isoformat() if card.created_at else None,
+        "updated_at": card.updated_at.isoformat() if card.updated_at else None,
+        "has_unanswered_question": bool(latest_message and latest_message.role == "user"),
+    }
+
+
+def _get_user_knowledge_tree(db: Session, user_id: int, question_id: int) -> KnowledgeTree | None:
+    return db.query(KnowledgeTree).filter(
+        KnowledgeTree.user_id == user_id,
+        KnowledgeTree.question_id == question_id,
+    ).first()
+
+
+def _get_user_knowledge_card(db: Session, card_id: int, user_id: int) -> KnowledgeCard:
+    card = db.query(KnowledgeCard).filter(
+        KnowledgeCard.id == card_id,
+        KnowledgeCard.user_id == user_id,
+        KnowledgeCard.deleted_at.is_(None),
+    ).first()
+    if not card:
+        raise HTTPException(status_code=404, detail="知识卡片不存在或无权访问")
+    return card
+
+
+def _normalize_root_card_messages(raw_messages: object, fallback_content: str) -> list[dict]:
+    messages = []
+    for item in raw_messages if isinstance(raw_messages, list) else []:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip()
+        content = str(item.get("content") or "").strip()
+        if role in {"user", "assistant"} and content:
+            messages.append({
+                "role": role,
+                "content": content,
+                "citations": item.get("citations") if isinstance(item.get("citations"), list) else [],
+                "status": "failed" if item.get("status") == "failed" else "completed",
+            })
+    return messages or [{"role": "assistant", "content": fallback_content, "citations": [], "status": "completed"}]
+
+
+def _next_knowledge_card_sequence(db: Session, card_id: int) -> int:
+    last = db.query(KnowledgeCardMessage).filter(
+        KnowledgeCardMessage.card_id == card_id,
+    ).order_by(KnowledgeCardMessage.sequence.desc()).first()
+    return (last.sequence if last else 0) + 1
+
+
+def _knowledge_card_descendants(db: Session, root_id: int, user_id: int) -> list[KnowledgeCard]:
+    pending, descendants = [root_id], []
+    while pending:
+        current_id = pending.pop()
+        children = db.query(KnowledgeCard).filter(
+            KnowledgeCard.parent_id == current_id,
+            KnowledgeCard.user_id == user_id,
+            KnowledgeCard.deleted_at.is_(None),
+        ).all()
+        descendants.extend(children)
+        pending.extend(child.id for child in children)
+    return descendants
+
+
+def _knowledge_tree_payload(db: Session, tree: KnowledgeTree) -> dict:
+    cards = db.query(KnowledgeCard).filter(
+        KnowledgeCard.tree_id == tree.id,
+        KnowledgeCard.deleted_at.is_(None),
+    ).order_by(KnowledgeCard.depth, KnowledgeCard.sort_order, KnowledgeCard.id).all()
+    latest_by_card = {}
+    if cards:
+        messages = db.query(KnowledgeCardMessage).filter(
+            KnowledgeCardMessage.card_id.in_([card.id for card in cards]),
+        ).order_by(KnowledgeCardMessage.card_id, KnowledgeCardMessage.sequence.desc()).all()
+        for message in messages:
+            latest_by_card.setdefault(message.card_id, message)
+    return {
+        "id": tree.id,
+        "question_id": tree.question_id,
+        "root_node_id": tree.root_node_id,
+        "last_viewed_card_id": tree.last_viewed_card_id,
+        "created_at": tree.created_at.isoformat() if tree.created_at else None,
+        "updated_at": tree.updated_at.isoformat() if tree.updated_at else None,
+        "cards": [_serialize_knowledge_card(card, latest_by_card.get(card.id)) for card in cards],
+    }
+
+
+def _knowledge_card_context(db: Session, card: KnowledgeCard) -> str:
+    question = db.query(Question).filter(Question.id == card.question_id).first()
+    root = db.query(KnowledgeCard).filter(KnowledgeCard.id == card.tree.root_node_id).first()
+    recent = db.query(KnowledgeCardMessage).filter(
+        KnowledgeCardMessage.card_id == card.id,
+    ).order_by(KnowledgeCardMessage.sequence.desc()).limit(6).all()
+    history = "\n".join(
+        f"{'学习者' if item.role == 'user' else 'AI'}：{(item.content or '')[:800]}"
+        for item in reversed(recent)
+    )
+    values = [
+        f"原题：{question.title if question else ''}\n题干：{question.content if question else ''}\n标准答案：{question.correct_answer if question else ''}\n标准解析：{question.explanation if question else ''}",
+        f"原始 AI 详解：{(root.source_content if root else '')[:1400]}",
+        f"父卡片摘要：{(card.parent.summary if card.parent else '')[:500]}",
+        f"当前卡片来源：{(card.source_content or '')[:1200]}",
+        f"当前卡片摘要：{(card.summary or '')[:500]}\n关键词：{'、'.join(card.keywords or [])}",
+        f"当前分支最近对话：\n{history}",
+    ]
+    return "\n\n".join(value for value in values if value)
+
+
+@app.get("/api/knowledge-trees/questions/{question_id}")
+def get_knowledge_tree(question_id: int, user_id: int, db: Session = Depends(get_db)):
+    tree = _get_user_knowledge_tree(db, user_id, question_id)
+    if not tree:
+        return {"exists": False, "tree": None}
+    return {"exists": True, "tree": _knowledge_tree_payload(db, tree)}
+
+
+@app.post("/api/knowledge-trees/cards")
+def create_knowledge_card(body: dict, db: Session = Depends(get_db)):
+    user_id = int(body.get("user_id") or 0)
+    question_id = int(body.get("question_id") or 0)
+    source_content = str(body.get("source_content") or "").strip()
+    if not user_id or not question_id or not source_content:
+        raise HTTPException(status_code=400, detail="请提供用户、题目和需要深入的知识内容")
+    if not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+    question = db.query(Question).filter(Question.id == question_id).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="题目不存在")
+
+    tree = _get_user_knowledge_tree(db, user_id, question_id)
+    parent_id = body.get("parent_id")
+    if not tree:
+        tree = KnowledgeTree(user_id=user_id, question_id=question_id)
+        db.add(tree)
+        db.flush()
+        root_content = str(body.get("root_content") or source_content).strip()
+        root_meta = _knowledge_card_metadata(root_content, f"{question.title} · 知识详解")
+        root = KnowledgeCard(
+            tree_id=tree.id, question_id=question_id, user_id=user_id,
+            title=root_meta["title"], summary=root_meta["summary"], keywords=root_meta["keywords"],
+            source_content=root_content, depth=0, child_count=0, sort_order=0,
+        )
+        db.add(root)
+        db.flush()
+        tree.root_node_id = root.id
+        for sequence, item in enumerate(_normalize_root_card_messages(body.get("root_messages"), root_content), start=1):
+            db.add(KnowledgeCardMessage(
+                card_id=root.id, user_id=user_id, role=item["role"], content=item["content"],
+                sequence=sequence, context_snapshot="题后复盘对话（根节点）",
+                citations=item["citations"], status=item["status"],
+            ))
+        parent_id = parent_id or root.id
+    elif isinstance(body.get("root_messages"), list):
+        root = _get_user_knowledge_card(db, tree.root_node_id, user_id)
+        existing_count = db.query(KnowledgeCardMessage).filter(
+            KnowledgeCardMessage.card_id == root.id,
+            KnowledgeCardMessage.user_id == user_id,
+        ).count()
+        root_messages = _normalize_root_card_messages(body.get("root_messages"), root.source_content or source_content)
+        if existing_count <= 1 and len(root_messages) > 1:
+            db.query(KnowledgeCardMessage).filter(KnowledgeCardMessage.card_id == root.id).delete(synchronize_session=False)
+            for sequence, item in enumerate(root_messages, start=1):
+                db.add(KnowledgeCardMessage(
+                    card_id=root.id, user_id=user_id, role=item["role"], content=item["content"],
+                    sequence=sequence, context_snapshot="题后复盘对话（根节点）",
+                    citations=item["citations"], status=item["status"],
+                ))
+
+    parent = _get_user_knowledge_card(db, int(parent_id or tree.root_node_id), user_id)
+    if parent.tree_id != tree.id:
+        raise HTTPException(status_code=400, detail="父卡片不属于当前题目知识树")
+    child_count = db.query(KnowledgeCard).filter(
+        KnowledgeCard.parent_id == parent.id,
+        KnowledgeCard.deleted_at.is_(None),
+    ).count()
+    if child_count >= MAX_KNOWLEDGE_CARD_CHILDREN:
+        raise HTTPException(status_code=409, detail="当前节点最多支持 5 个深入方向")
+    metadata = _knowledge_card_metadata(source_content)
+    card = KnowledgeCard(
+        tree_id=tree.id, question_id=question_id, user_id=user_id, parent_id=parent.id,
+        title=metadata["title"], summary=metadata["summary"], keywords=metadata["keywords"],
+        source_content=source_content, source_message_id=body.get("source_message_id"),
+        depth=(parent.depth or 0) + 1, child_count=0, sort_order=child_count + 1,
+    )
+    db.add(card)
+    db.flush()
+    parent.child_count = child_count + 1
+    tree.last_viewed_card_id = card.id
+    tree.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(card)
+    return {"card": _serialize_knowledge_card(card), "tree_id": tree.id, "root_node_id": tree.root_node_id}
+
+
+@app.get("/api/knowledge-cards/{card_id}")
+def get_knowledge_card(card_id: int, user_id: int, db: Session = Depends(get_db)):
+    card = _get_user_knowledge_card(db, card_id, user_id)
+    card.tree.last_viewed_card_id = card.id
+    card.tree.updated_at = datetime.utcnow()
+    db.commit()
+    parent = _get_user_knowledge_card(db, card.parent_id, user_id) if card.parent_id else None
+    return {
+        "card": _serialize_knowledge_card(card),
+        "parent": _serialize_knowledge_card(parent) if parent else None,
+        "is_root": card.id == card.tree.root_node_id,
+        "max_children": MAX_KNOWLEDGE_CARD_CHILDREN,
+    }
+
+
+@app.get("/api/knowledge-cards/{card_id}/messages")
+def get_knowledge_card_messages(card_id: int, user_id: int, db: Session = Depends(get_db)):
+    _get_user_knowledge_card(db, card_id, user_id)
+    messages = db.query(KnowledgeCardMessage).filter(
+        KnowledgeCardMessage.card_id == card_id,
+        KnowledgeCardMessage.user_id == user_id,
+    ).order_by(KnowledgeCardMessage.sequence).all()
+    return {"messages": [{
+        "id": item.id, "role": item.role, "content": item.content, "sequence": item.sequence,
+        "context_snapshot": item.context_snapshot or "", "citations": item.citations or [],
+        "status": item.status, "created_at": item.created_at.isoformat() if item.created_at else None,
+    } for item in messages]}
+
+
+@app.patch("/api/knowledge-cards/{card_id}")
+def update_knowledge_card(card_id: int, body: dict, user_id: int, db: Session = Depends(get_db)):
+    card = _get_user_knowledge_card(db, card_id, user_id)
+    title = str(body.get("title") or "").strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="卡片标题不能为空")
+    card.title = title[:48]
+    card.updated_at = datetime.utcnow()
+    db.commit()
+    return {"card": _serialize_knowledge_card(card)}
+
+
+@app.post("/api/knowledge-cards/{card_id}/summary")
+async def refresh_knowledge_card_summary(card_id: int, user_id: int, db: Session = Depends(get_db)):
+    card = _get_user_knowledge_card(db, card_id, user_id)
+    recent = db.query(KnowledgeCardMessage).filter(
+        KnowledgeCardMessage.card_id == card.id,
+    ).order_by(KnowledgeCardMessage.sequence.desc()).limit(8).all()
+    material = "\n".join(item.content or "" for item in reversed(recent)) or card.source_content
+    metadata = _knowledge_card_metadata(material, card.title)
+    try:
+        result = await ai_client.chat(
+            "你是学习内容整理助手。只输出 JSON。",
+            "请为学习知识卡片输出 JSON：title（不超过18字）、keywords（1-3个字符串）、summary（不超过80字）。内容：\n" + material[:4000],
+            temperature=0.2,
+            max_tokens=400,
+            json_mode=True,
+        )
+        parsed = extract_json_payload(result) or {}
+        if isinstance(parsed, dict):
+            metadata["title"] = str(parsed.get("title") or metadata["title"]).strip()[:48]
+            raw_keywords = parsed.get("keywords")
+            if isinstance(raw_keywords, list):
+                metadata["keywords"] = [str(item).strip()[:20] for item in raw_keywords if str(item).strip()][:3] or metadata["keywords"]
+            metadata["summary"] = str(parsed.get("summary") or metadata["summary"]).strip()[:180]
+    except Exception:
+        pass
+    card.title, card.keywords, card.summary = metadata["title"], metadata["keywords"], metadata["summary"]
+    card.updated_at = datetime.utcnow()
+    db.commit()
+    return {"card": _serialize_knowledge_card(card)}
+
+
+@app.post("/api/knowledge-cards/{card_id}/messages")
+async def ask_knowledge_card(card_id: int, body: dict, user_id: int, db: Session = Depends(get_db)):
+    card = _get_user_knowledge_card(db, card_id, user_id)
+    question_text = str(body.get("question") or "").strip()
+    if not question_text:
+        raise HTTPException(status_code=400, detail="请输入要继续追问的问题")
+    context = _knowledge_card_context(db, card)
+    card_question = db.query(Question).filter(Question.id == card.question_id).first()
+    citations, rag_context = await retrieve_learning_context(
+        db, user_id, f"{question_text}\n{context}", card_question.subject if card_question else None, limit=3,
+    )
+    user_message = KnowledgeCardMessage(
+        card_id=card.id, user_id=user_id, role="user", content=question_text,
+        sequence=_next_knowledge_card_sequence(db, card.id), context_snapshot=context[:6000], status="completed",
+    )
+    db.add(user_message)
+    card.updated_at = datetime.utcnow()
+    card.tree.last_viewed_card_id = card.id
+    db.commit()
+    merged_context = "\n\n".join(part for part in [context, rag_context] if part)
+
+    async def generate():
+        response_text = ""
+        yield f"data: {json.dumps({'citations': citations}, ensure_ascii=False)}\n\n"
+        try:
+            upstream = orchestrator.tutoring_agent.tutor_stream(question_text, merged_context, {}, client=get_ai_client())
+            async for chunk in iter_with_heartbeat(upstream):
+                if chunk is None:
+                    yield ": keep-alive\n\n"
+                    continue
+                response_text += chunk or ""
+                yield f"data: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+            if not response_text.strip():
+                raise RuntimeError("讯飞模型未返回有效内容")
+            local_db = SessionLocal()
+            try:
+                local_card = _get_user_knowledge_card(local_db, card_id, user_id)
+                local_db.add(KnowledgeCardMessage(
+                    card_id=card_id, user_id=user_id, role="assistant", content=safety_checker.sanitize_output(response_text),
+                    sequence=_next_knowledge_card_sequence(local_db, card_id), context_snapshot=merged_context[:6000],
+                    citations=citations, status="completed",
+                ))
+                metadata = _knowledge_card_metadata(f"{local_card.source_content}\n{response_text}", local_card.title)
+                local_card.summary = metadata["summary"]
+                local_card.keywords = metadata["keywords"] or local_card.keywords
+                local_card.updated_at = datetime.utcnow()
+                local_db.commit()
+            finally:
+                local_db.close()
+        except Exception as exc:
+            local_db = SessionLocal()
+            try:
+                local_db.add(KnowledgeCardMessage(
+                    card_id=card_id, user_id=user_id, role="assistant",
+                    content="这轮回答暂时没有生成成功，请点击重新生成后再试。",
+                    sequence=_next_knowledge_card_sequence(local_db, card_id), context_snapshot=context[:6000], status="failed",
+                ))
+                local_db.commit()
+            finally:
+                local_db.close()
+            yield f"data: {json.dumps({'error': tutor_stream_error_payload(exc).get('error', 'AI 回复失败，可重新生成')}, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/knowledge-trees/questions/{question_id}/last-viewed")
+def update_knowledge_tree_last_viewed(question_id: int, body: dict, user_id: int, db: Session = Depends(get_db)):
+    tree = _get_user_knowledge_tree(db, user_id, question_id)
+    if not tree:
+        raise HTTPException(status_code=404, detail="知识探索树不存在")
+    card = _get_user_knowledge_card(db, int(body.get("card_id") or 0), user_id)
+    if card.tree_id != tree.id:
+        raise HTTPException(status_code=400, detail="卡片不属于当前知识树")
+    tree.last_viewed_card_id = card.id
+    tree.updated_at = datetime.utcnow()
+    db.commit()
+    return {"last_viewed_card_id": card.id}
+
+
+@app.delete("/api/knowledge-cards/{card_id}")
+def delete_knowledge_card(card_id: int, user_id: int, db: Session = Depends(get_db)):
+    card = _get_user_knowledge_card(db, card_id, user_id)
+    tree = card.tree
+    if card.id == tree.root_node_id:
+        raise HTTPException(status_code=400, detail="根节点不能删除")
+    descendants = _knowledge_card_descendants(db, card.id, user_id)
+    deleting_ids = [card.id, *[item.id for item in descendants]]
+    parent = _get_user_knowledge_card(db, card.parent_id, user_id) if card.parent_id else None
+    db.query(KnowledgeCardMessage).filter(KnowledgeCardMessage.card_id.in_(deleting_ids)).delete(synchronize_session=False)
+    db.query(KnowledgeCard).filter(KnowledgeCard.id.in_(deleting_ids)).delete(synchronize_session=False)
+    if parent:
+        parent.child_count = max(0, (parent.child_count or 1) - 1)
+        parent.updated_at = datetime.utcnow()
+    if tree.last_viewed_card_id in deleting_ids:
+        tree.last_viewed_card_id = parent.id if parent else tree.root_node_id
+    tree.updated_at = datetime.utcnow()
+    db.commit()
+    return {"deleted_count": len(deleting_ids), "return_card_id": parent.id if parent else tree.root_node_id}
+
+
 # --- 资源生成 ---
 
 PRESENTATION_TEMPLATES = {"classic", "mint", "dark", "warm"}
+
+
+def _resource_unique_texts(values, limit: int = 12) -> list[str]:
+    result = []
+    for value in values:
+        text_value = str(value or "").strip()
+        if text_value and text_value not in result:
+            result.append(text_value)
+        if len(result) >= limit:
+            break
+    return result
+
+
+def _resource_question_bank_options(db: Session, user_id: int, subject: str = "") -> list[dict]:
+    custom_banks = db.query(QuestionBank).filter(
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_(None),
+        QuestionBank.node_type != "directory",
+    ).order_by(QuestionBank.updated_at.desc(), QuestionBank.id.desc()).all()
+    bank_ids = [bank.id for bank in custom_banks]
+    counts = dict(
+        db.query(Question.question_bank_id, func.count(Question.id)).filter(
+            Question.question_bank_id.in_(bank_ids),
+            Question.deleted_at.is_(None),
+        ).group_by(Question.question_bank_id).all()
+    ) if bank_ids else {}
+    official_query = db.query(func.count(Question.id)).filter(
+        Question.question_bank_id.is_(None),
+        Question.deleted_at.is_(None),
+    )
+    if subject:
+        official_query = official_query.filter(Question.subject == subject)
+    options = [{
+        "id": "official", "scope": "official",
+        "label": f"官方题库{f' · {subject}' if subject else ''}",
+        "subject": subject, "question_count": int(official_query.scalar() or 0),
+    }]
+    options.extend({
+        "id": bank.id, "scope": "custom", "label": f"我的题库 · {bank.name}",
+        "subject": bank.subject, "topic": bank.topic or "",
+        "question_count": int(counts.get(bank.id, 0)),
+    } for bank in custom_banks)
+    return options
+
+
+def _resolve_resource_question_bank(
+    db: Session,
+    user_id: int,
+    scope: str,
+    bank_id: object = None,
+) -> tuple[str, QuestionBank | None]:
+    normalized_scope = str(scope or "all").strip().lower()
+    if normalized_scope not in {"all", "official", "custom"}:
+        normalized_scope = "all"
+    if normalized_scope != "custom":
+        return normalized_scope, None
+    try:
+        selected_id = int(bank_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="请选择要依据的我的题库") from exc
+    return normalized_scope, _active_user_question_bank(db, selected_id, user_id)
+
+
+def _resource_stage_snapshot(path: LearningPath | None) -> dict:
+    if not path:
+        return {"name": "", "topics": [], "path_id": None, "path_title": ""}
+    stages = path.stages or []
+    active = next((stage for stage in stages if isinstance(stage, dict) and stage.get("status") == "active"), None)
+    index = max(int(path.current_stage or 1) - 1, 0)
+    stage = active or (stages[index] if index < len(stages) else (stages[0] if stages else {}))
+    stage = stage if isinstance(stage, dict) else {}
+    raw_topics = stage.get("topics") or stage.get("goals") or []
+    if not isinstance(raw_topics, list):
+        raw_topics = [raw_topics]
+    return {
+        "name": str(stage.get("name") or "当前阶段"),
+        "topics": _resource_unique_texts(raw_topics, 6),
+        "path_id": path.id,
+        "path_title": path.title or "学习路径",
+    }
+
+
+def _resource_recent_tutor_summary(conversation: ChatConversation | None) -> str:
+    """Return a short, readable, user-owned tutor recap for resource generation."""
+    if not conversation:
+        return ""
+
+    def plain_text(content: object) -> str:
+        value = str(content or "")
+        value = re.sub(r"```[\s\S]*?```", " ", value)
+        value = re.sub(r"!?(?:\[([^\]]*)\])\([^)]*\)", r"\1", value)
+        value = re.sub(r"[`*_#>~]", "", value)
+        return re.sub(r"\s+", " ", value).strip()
+
+    pieces = []
+    for message in normalize_chat_messages(conversation.messages)[-4:]:
+        content = plain_text(message.get("content"))
+        if content:
+            label = "学生" if message.get("role") == "user" else "AI 导师"
+            pieces.append(f"{label}：{content[:72]}")
+    return "；".join(pieces)[:220]
+
+
+def build_resource_generation_context(
+    db: Session,
+    user_id: int,
+    subject: Optional[str] = None,
+    question_bank_scope: str = "all",
+    question_bank_id: object = None,
+) -> dict:
+    """Collect compact, user-scoped evidence used by the resource workbench."""
+    if not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+    scope, selected_bank = _resolve_resource_question_bank(
+        db, user_id, question_bank_scope, question_bank_id
+    )
+    latest_tutor = db.query(ChatConversation).filter(
+        ChatConversation.user_id == user_id,
+        ChatConversation.scenario == "tutor",
+    ).order_by(ChatConversation.updated_at.desc()).first()
+    resolved_subject = str(
+        (selected_bank.subject if selected_bank else "") or subject or
+        (latest_tutor.subject if latest_tutor else "") or ""
+    ).strip()
+    bank_ids = descendant_bank_ids(db, selected_bank.id, user_id) if selected_bank else []
+
+    question_query = db.query(Question).filter(Question.deleted_at.is_(None))
+    if scope == "official":
+        question_query = question_query.filter(Question.question_bank_id.is_(None))
+    elif selected_bank:
+        question_query = question_query.filter(Question.question_bank_id.in_(bank_ids))
+    if resolved_subject:
+        question_query = question_query.filter(Question.subject == resolved_subject)
+    questions = question_query.order_by(Question.created_at.desc()).limit(36).all()
+
+    wrong_query = db.query(WrongQuestion).filter(WrongQuestion.user_id == user_id)
+    if resolved_subject:
+        wrong_query = wrong_query.filter(WrongQuestion.subject == resolved_subject)
+    if bank_ids:
+        wrong_query = wrong_query.join(Question, WrongQuestion.question_id == Question.id).filter(
+            Question.question_bank_id.in_(bank_ids)
+        )
+    elif scope == "official":
+        wrong_query = wrong_query.join(Question, WrongQuestion.question_id == Question.id).filter(
+            Question.question_bank_id.is_(None)
+        )
+    wrong_entries = wrong_query.order_by(WrongQuestion.error_time.desc()).limit(6).all()
+    analytics = build_learning_analytics(db, user_id, "subject", "30d")
+    weak_points = [
+        item for item in analytics.get("weak_points") or []
+        if not resolved_subject or item.get("subject") == resolved_subject
+    ][:5]
+
+    if selected_bank:
+        path = db.query(LearningPath).filter(
+            LearningPath.user_id == user_id,
+            LearningPath.question_bank_id == selected_bank.id,
+        ).order_by(LearningPath.updated_at.desc()).first()
+    else:
+        path_query = db.query(LearningPath).filter(
+            LearningPath.user_id == user_id,
+            LearningPath.question_bank_id.is_(None),
+        )
+        if resolved_subject:
+            path_query = path_query.filter(LearningPath.subject == resolved_subject)
+        path = path_query.order_by(LearningPath.updated_at.desc()).first()
+    stage = _resource_stage_snapshot(path)
+    reviews_query = db.query(ReviewTask).filter(
+        ReviewTask.user_id == user_id,
+        ReviewTask.status == "active",
+    )
+    if resolved_subject:
+        reviews_query = reviews_query.filter(
+            (ReviewTask.subject == resolved_subject) | (ReviewTask.subject.is_(None))
+        )
+    reviews = [{
+        "id": task.id,
+        "title": task.title,
+        "subject": task.subject or "",
+        "source_type": task.source_type,
+    } for task in reviews_query.order_by(ReviewTask.next_review_at.asc()).limit(5).all()]
+
+    materials_query = db.query(CourseMaterial).filter(CourseMaterial.user_id == user_id)
+    if resolved_subject:
+        materials_query = materials_query.filter(CourseMaterial.subject == resolved_subject)
+    available_sources = [{
+        "title": material.title,
+        "subject": material.subject,
+        "source": "ChatDoc" if material.chatdoc_file_id else "课程资料",
+        "chatdoc_ready": str(material.chatdoc_status or "").lower() == "vectored",
+    } for material in materials_query.order_by(CourseMaterial.updated_at.desc()).limit(6).all()]
+
+    topic_options = _resource_unique_texts([
+        *(([selected_bank.topic, selected_bank.name]) if selected_bank else []),
+        *(question.category or question.source_topic or question.title for question in questions),
+        *(entry.knowledge_point for entry in wrong_entries),
+        *stage["topics"],
+        *(item.get("topic") for item in weak_points),
+        *([item.get("title") for item in reviews] if scope == "all" else []),
+    ])
+    options = _resource_question_bank_options(db, user_id, resolved_subject)
+    if scope == "official":
+        bank_payload = next((item for item in options if item["scope"] == "official"), {"id": "official", "scope": "official", "label": "官方题库"})
+        source_path = f"官方题库 / {resolved_subject or '全部科目'}"
+    elif selected_bank:
+        bank_payload = next((item for item in options if item["id"] == selected_bank.id), {
+            "id": selected_bank.id, "scope": "custom", "label": f"我的题库 · {selected_bank.name}", "subject": selected_bank.subject,
+        })
+        source_path = f"我的题库 / {selected_bank.name}"
+    else:
+        bank_payload = {"id": "all", "scope": "all", "label": "当前学习状态", "subject": resolved_subject}
+        source_path = " / ".join(item for item in [stage["path_title"], stage["name"]] if item)
+    return {
+        "subject": resolved_subject,
+        "question_bank": bank_payload,
+        "question_bank_options": options,
+        "source_path": source_path,
+        "current_stage": stage,
+        "topic_options": topic_options,
+        "weak_points": weak_points,
+        "wrong_questions": [{
+            "id": item.question_id, "topic": item.knowledge_point or "", "reason": item.latest_error_reason or "",
+        } for item in wrong_entries],
+        "reviews": reviews,
+        "recent_tutor_summary": _resource_recent_tutor_summary(latest_tutor),
+        "available_sources": available_sources,
+    }
+
+
+def _resource_context_prompt(context: dict) -> str:
+    stage = context.get("current_stage") or {}
+    weak = "、".join(item.get("topic") or "" for item in context.get("weak_points") or []) or "暂无"
+    wrong = "、".join(item.get("topic") or "" for item in context.get("wrong_questions") or []) or "暂无"
+    reviews = "、".join(item.get("title") or "" for item in context.get("reviews") or []) or "暂无"
+    return (
+        f"当前科目：{context.get('subject') or '综合'}\n"
+        f"生成依据：{(context.get('question_bank') or {}).get('label') or '当前学习状态'}\n"
+        f"当前阶段：{stage.get('name') or '未设置'}\n"
+        f"阶段知识点：{'、'.join(stage.get('topics') or []) or '暂无'}\n"
+        f"薄弱知识点：{weak}\n最近错题：{wrong}\n"
+        f"待复盘：{reviews}\n"
+        f"最近 AI 辅导：{context.get('recent_tutor_summary') or '暂无'}"
+    )[:1200]
+
+
+@app.get("/api/resources/context/{user_id}")
+def get_resource_context_api(
+    user_id: int,
+    subject: Optional[str] = None,
+    question_bank_scope: str = "all",
+    question_bank_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+):
+    return build_resource_generation_context(
+        db, user_id, subject, question_bank_scope, question_bank_id
+    )
 
 
 def _presentation_payload(content: object, title: str, topic: str, template: str = "classic") -> dict:
@@ -3976,6 +5002,29 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
         presentation_template = "classic"
     workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
     document_ids = [int(value) for value in body.get("document_ids", []) if str(value).isdigit()]
+    generation_context = None
+    if user_id:
+        generation_context = build_resource_generation_context(
+            db,
+            int(user_id),
+            str(subject or "").strip() or None,
+            str(body.get("question_bank_scope") or "all"),
+            body.get("question_bank_id"),
+        )
+        subject = generation_context.get("subject") or subject
+        if not str(topic or "").strip():
+            topic = (generation_context.get("topic_options") or [""])[0]
+        context = "\n\n".join(part for part in [
+            _resource_context_prompt(generation_context),
+            str(context or "")[:1200],
+        ] if part)
+    if not str(topic or "").strip():
+        raise HTTPException(status_code=400, detail="请先选择或输入目标知识点")
+    if requested_minutes:
+        context = "\n\n".join(part for part in [
+            str(context or ""),
+            f"资源预计学习时长：{requested_minutes} 分钟。请让内容规模与该时长相称。",
+        ] if part)
     citations, rag_context = await retrieve_learning_context(
         db, user_id, f"{topic}\n{context}", subject,
         document_ids=document_ids, limit=5,
@@ -4008,14 +5057,30 @@ async def generate_resource(body: dict, db: Session = Depends(get_db)):
             user_id=user_id, resource_type=resource_type, title=resource.get("title", topic),
             content=str(resource.get("content", "")), tags=resource.get("tags", []),
             difficulty=difficulty, subject=subject, topic=topic,
-            estimated_minutes=resource.get("estimated_minutes", 5),
+            estimated_minutes=requested_minutes or resource.get("estimated_minutes", 5),
             safety_status=resource.get("safety_status", "passed"),
             source_agent=resource.get("source_agent") or f"ResourceAgent-{resource_type}",
             citations=citations,
             workflow_id=workflow_id,
             learning_status="active",
             progress_percent=0,
-            generation_params={"presentation_template": presentation_template} if presentation_payload else None,
+            generation_params={
+                **({"presentation_template": presentation_template} if presentation_payload else {}),
+                "expected_minutes": requested_minutes or resource.get("estimated_minutes", 5),
+                "question_bank_scope": (generation_context or {}).get("question_bank", {}).get("scope", "all"),
+                "question_bank_id": (generation_context or {}).get("question_bank", {}).get("id"),
+                "question_bank_name": (generation_context or {}).get("question_bank", {}).get("label", ""),
+                "source_path": (generation_context or {}).get("source_path", ""),
+            },
+            related_knowledge_points=_resource_unique_texts([
+                topic,
+                *((generation_context or {}).get("current_stage", {}).get("topics") or []),
+                *(item.get("topic") for item in (generation_context or {}).get("weak_points") or []),
+            ], 6),
+            generation_reason=(
+                f"结合{(generation_context or {}).get('question_bank', {}).get('label') or '当前学习状态'}与近期学习记录生成"
+            ),
+            source_path=(generation_context or {}).get("source_path", ""),
         )
         db.add(db_resource)
         db.commit()
@@ -4089,6 +5154,12 @@ def serialize_resource_summary(resource: GeneratedResource) -> dict:
         "estimated_minutes": resource.estimated_minutes,
         "safety_status": resource.safety_status,
         "workflow_id": resource.workflow_id,
+        "generation_params": resource.generation_params or {},
+        "related_knowledge_points": resource.related_knowledge_points or [],
+        "generation_reason": resource.generation_reason or "",
+        "source_path": resource.source_path or "",
+        "is_favorited": bool(resource.is_favorited),
+        "interaction_state": resource.interaction_state or {},
         "learning_status": resource.learning_status or "active",
         "progress_percent": resource.progress_percent or 0,
         "last_studied_at": str(resource.last_studied_at) if resource.last_studied_at else None,
@@ -4233,6 +5304,11 @@ def get_resource_detail(resource_id: int, user_id: int, db: Session = Depends(ge
         "citations": resource.citations or [],
         "workflow_id": resource.workflow_id,
         "generation_params": resource.generation_params or {},
+        "related_knowledge_points": resource.related_knowledge_points or [],
+        "generation_reason": resource.generation_reason or "",
+        "source_path": resource.source_path or "",
+        "is_favorited": bool(resource.is_favorited),
+        "interaction_state": resource.interaction_state or {},
         "learning_status": resource.learning_status or "active",
         "progress_percent": resource.progress_percent or 0,
         "last_studied_at": str(resource.last_studied_at) if resource.last_studied_at else None,
@@ -4280,13 +5356,17 @@ def download_resource_presentation(resource_id: int, user_id: int, db: Session =
     return FileResponse(str(target), media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation", filename=filename)
 
 
+@app.get("/api/resources/{resource_id}/presentation")
+def download_resource_presentation_legacy(resource_id: int, user_id: int, db: Session = Depends(get_db)):
+    """Source-compatible PPT endpoint; delegates to the target download implementation."""
+    return download_resource_presentation(resource_id, user_id, db)
+
+
 @app.post("/api/resources/{resource_id}/progress")
 def update_resource_progress(resource_id: int, body: dict, user_id: Optional[int] = None,
                              db: Session = Depends(get_db)):
     payload = body or {}
     resolved_user_id = payload.get("user_id") or user_id
-    # Binary reading only: unread (0) or finished (100). Partial % is rejected by normalization.
-    progress_percent = normalize_binary_progress(payload)
     resource = db.query(GeneratedResource).filter(
         GeneratedResource.id == resource_id,
         GeneratedResource.user_id == resolved_user_id,
@@ -4295,17 +5375,22 @@ def update_resource_progress(resource_id: int, body: dict, user_id: Optional[int
     if not resource:
         raise HTTPException(status_code=404, detail="资源不存在")
 
-    resource.progress_percent = progress_percent
-    resource.learning_status = derive_resource_status(progress_percent)
-    resource.last_studied_at = datetime.utcnow() if progress_percent > 0 else resource.last_studied_at
-    resource.completed_at = datetime.utcnow() if progress_percent >= 100 else None
+    # 阅读完成仍保持二值语义；收藏和分镜/导图交互不应意外改变学习状态。
+    if any(key in payload for key in ("progress_percent", "action", "mark_read")):
+        progress_percent = normalize_binary_progress(payload)
+        resource.progress_percent = progress_percent
+        resource.learning_status = derive_resource_status(progress_percent)
+        resource.last_studied_at = datetime.utcnow() if progress_percent > 0 else resource.last_studied_at
+        resource.completed_at = datetime.utcnow() if progress_percent >= 100 else None
+    if "is_favorited" in payload:
+        resource.is_favorited = bool(payload.get("is_favorited"))
+    if isinstance(payload.get("interaction_state"), dict):
+        interaction_state = dict(resource.interaction_state or {})
+        interaction_state.update(payload["interaction_state"])
+        resource.interaction_state = interaction_state
     db.commit()
-    return {
-        "id": resource.id,
-        "learning_status": resource.learning_status,
-        "progress_percent": resource.progress_percent,
-        "completed_at": str(resource.completed_at) if resource.completed_at else None
-    }
+    db.refresh(resource)
+    return serialize_resource_summary(resource)
 
 
 @app.delete("/api/resources/{resource_id}")
@@ -4332,11 +5417,13 @@ def get_resource_trash(user_id: int, db: Session = Depends(get_db)):
 
 
 @app.post("/api/resources/{resource_id}/restore")
-def restore_resource(resource_id: int, body: dict, db: Session = Depends(get_db)):
-    user_id = int((body or {}).get("user_id") or 0)
+def restore_resource(resource_id: int, body: dict | None = None, db: Session = Depends(get_db),
+                     user_id: Optional[int] = None):
+    """Accept both the target body payload and the source query-style user_id."""
+    resolved_user_id = int((body or {}).get("user_id") or user_id or 0)
     resource = db.query(GeneratedResource).filter(
         GeneratedResource.id == resource_id,
-        GeneratedResource.user_id == user_id,
+        GeneratedResource.user_id == resolved_user_id,
         GeneratedResource.deleted_at.is_not(None),
     ).first()
     if not resource:
@@ -4360,7 +5447,139 @@ def purge_resource(resource_id: int, user_id: int, db: Session = Depends(get_db)
     return {"message": "资源已永久删除"}
 
 
+@app.delete("/api/resources/{resource_id}/permanent")
+def permanently_delete_resource_legacy(resource_id: int, user_id: int, db: Session = Depends(get_db)):
+    """Source-compatible permanent-delete endpoint using the target recycle-bin rule."""
+    return purge_resource(resource_id, user_id, db)
+
+
 # --- 学习路径规划 ---
+
+def _serialize_directory_path(path: LearningPath) -> dict:
+    stages = [normalize_stage(stage, index) for index, stage in enumerate(path.stages or [], start=1)]
+    active_indexes = [index for index, stage in enumerate(stages, start=1) if stage.get("status") == "active"]
+    current_stage = active_indexes[0] if active_indexes else min(
+        max(int(path.current_stage or 1), 1), max(len(stages), 1)
+    )
+    return {
+        "id": path.id,
+        "user_id": path.user_id,
+        "question_bank_id": path.question_bank_id,
+        "subject": path.subject,
+        "title": path.title or "学习路径",
+        "description": path.description or "",
+        "stages": stages,
+        "total_estimated_hours": float(path.total_estimated_hours or 0),
+        "current_stage": current_stage,
+        "status": path.status or "active",
+        "created_at": str(path.created_at) if path.created_at else None,
+        "updated_at": str(path.updated_at) if path.updated_at else None,
+    }
+
+
+def _get_owned_path(db: Session, path_id: int, user_id: int) -> LearningPath:
+    path = db.query(LearningPath).filter(
+        LearningPath.id == path_id,
+        LearningPath.user_id == user_id,
+    ).first()
+    if not path:
+        raise HTTPException(status_code=404, detail="学习路径不存在或无权访问")
+    return path
+
+
+def _get_directory_path(db: Session, user_id: int, directory_id: int) -> LearningPath | None:
+    return db.query(LearningPath).filter(
+        LearningPath.user_id == user_id,
+        LearningPath.question_bank_id == directory_id,
+    ).order_by(LearningPath.updated_at.desc()).first()
+
+
+def _load_directory_diagnosis(db: Session, user_id: int) -> dict:
+    diagnosis = db.query(LearningDiagnosis).filter(
+        LearningDiagnosis.user_id == user_id,
+    ).order_by(LearningDiagnosis.created_at.desc()).first()
+    if not diagnosis:
+        return {}
+    try:
+        parsed = json.loads(diagnosis.diagnosis or "{}")
+    except (TypeError, ValueError):
+        parsed = {"content": diagnosis.diagnosis or ""}
+    return {
+        "dimension": diagnosis.dimension,
+        "range_key": diagnosis.range_key,
+        "generated_at": str(diagnosis.created_at),
+        "result": parsed,
+    }
+
+
+def _build_directory_learning_snapshot(
+    db: Session,
+    user_id: int,
+    directory_id: int,
+    target_settings: dict | None,
+) -> tuple[dict, bool]:
+    """Build one owned directory's route context without leaking other bank data."""
+    outline = build_directory_outline(db, user_id, directory_id)
+    if outline.get("is_parent_outline"):
+        return outline, True
+
+    scope = build_direct_directory_scope(db, user_id, directory_id)
+    question_ids = scope.get("question_ids", [])
+    questions = db.query(Question).filter(Question.id.in_(question_ids)).all() if question_ids else []
+    records = db.query(PracticeRecord).filter(
+        PracticeRecord.user_id == user_id,
+        PracticeRecord.question_id.in_(question_ids),
+    ).order_by(PracticeRecord.created_at.desc()).all() if question_ids else []
+    reviews = db.query(ReviewTask).filter(
+        ReviewTask.user_id == user_id,
+        ReviewTask.question_id.in_(question_ids),
+    ).all() if question_ids else []
+    snapshot = {
+        **scope,
+        "questions": [{
+            "id": question.id,
+            "title": question.title,
+            "topic": question.source_topic or question.category or question.title,
+            "question_type": question.question_type,
+            "difficulty": question.difficulty,
+        } for question in questions[:80]],
+        "practice": {
+            "attempt_count": len(records),
+            "wrong_count": sum(record.is_correct is False for record in records),
+            "average_duration_seconds": round(
+                sum(record.time_spent or 0 for record in records) / len(records), 1
+            ) if records else 0,
+            "recent_records": [{
+                "question_id": record.question_id,
+                "is_correct": record.is_correct,
+                "duration": record.time_spent or 0,
+                "created_at": str(record.created_at),
+            } for record in records[:30]],
+        },
+        "review": {
+            "active_count": sum(task.status == "active" for task in reviews),
+            "overdue_count": sum(
+                task.status == "active" and task.next_review_at and task.next_review_at <= datetime.utcnow()
+                for task in reviews
+            ),
+        },
+        "target_settings": target_settings or {},
+    }
+    return snapshot, False
+
+
+def _persist_directory_stages(path: LearningPath, stages: list[dict]) -> list[dict]:
+    normalized = [normalize_stage(stage, index) for index, stage in enumerate(stages or [], start=1)]
+    if normalized and not any(stage.get("status") == "active" for stage in normalized):
+        first_pending = next((stage for stage in normalized if stage.get("status") != "completed"), None)
+        if first_pending:
+            first_pending["status"] = "active"
+    path.stages = normalized
+    path.current_stage = next(
+        (index for index, stage in enumerate(normalized, start=1) if stage.get("status") == "active"),
+        1,
+    )
+    return normalized
 
 @app.post("/api/path/plan")
 async def plan_path(
@@ -4372,6 +5591,86 @@ async def plan_path(
     profile = body.get("profile", {})
     subject = body.get("subject")
     stats = body.get("progress_data", {})
+    directory_id = body.get("directory_id")
+    target_settings = body.get("target_settings") if isinstance(body.get("target_settings"), dict) else {}
+    reevaluate = bool(body.get("reevaluate"))
+    if directory_id is not None:
+        if not user_id:
+            raise HTTPException(status_code=400, detail="生成目录学习路径需要用户标识")
+        owner_id = int(user_id)
+        directory = get_owned_directory(db, owner_id, int(directory_id))
+        snapshot, is_parent_outline = _build_directory_learning_snapshot(
+            db, owner_id, directory.id, target_settings
+        )
+        existing = _get_directory_path(db, owner_id, directory.id)
+        if is_parent_outline:
+            if not existing:
+                existing = LearningPath(
+                    user_id=owner_id,
+                    question_bank_id=directory.id,
+                    subject=directory.subject,
+                    title=f"{directory.name} 学习大纲",
+                    description="父目录仅汇总子目录学习进度，请进入子目录查看详细路线。",
+                    stages=[],
+                    status="active",
+                )
+                db.add(existing)
+                db.commit()
+                db.refresh(existing)
+            response = _serialize_directory_path(existing)
+            response.update({
+                "is_parent_outline": True,
+                "directory": {"id": directory.id, "name": directory.name, "subject": directory.subject},
+                "summary": snapshot.get("summary", {}),
+                "children": snapshot.get("children", []),
+            })
+            return response
+
+        enriched_stats = dict(stats) if isinstance(stats, dict) else {}
+        enriched_stats.update({
+            "directory_learning_data": snapshot,
+            "learning_diagnosis": _load_directory_diagnosis(db, owner_id),
+            "target_settings": target_settings,
+        })
+        workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
+        add_workflow_log(db, workflow_id, owner_id, "path", "目录范围分析", "PathAgent",
+                         input_summary=directory.name, output_summary="读取目录内练习、错题与复盘数据")
+        suggestion = await orchestrator.plan_learning_path(profile, enriched_stats, directory.subject or subject)
+        path_meta = normalize_learning_path_payload(suggestion)
+        suggested_stages = suggestion.get("stages", []) if isinstance(suggestion, dict) else []
+        if not existing:
+            existing = LearningPath(
+                user_id=owner_id,
+                question_bank_id=directory.id,
+                subject=directory.subject or subject or "general",
+                title=path_meta.get("title", f"{directory.name} 学习路径"),
+                description=path_meta.get("description", ""),
+                total_estimated_hours=path_meta.get("total_estimated_hours", 0),
+                status="active",
+            )
+            db.add(existing)
+        else:
+            existing.title = path_meta.get("title", existing.title)
+            existing.description = path_meta.get("description", existing.description)
+            existing.total_estimated_hours = path_meta.get("total_estimated_hours", existing.total_estimated_hours)
+        _persist_directory_stages(
+            existing,
+            merge_unfinished_stages(existing.stages, suggested_stages) if reevaluate else suggested_stages,
+        )
+        existing.updated_at = datetime.utcnow()
+        db.commit()
+        db.refresh(existing)
+        response = _serialize_directory_path(existing)
+        response.update({
+            "workflow_id": workflow_id,
+            "is_parent_outline": False,
+            "directory": {"id": directory.id, "name": directory.name, "subject": directory.subject},
+            "summary": snapshot.get("summary", {}),
+        })
+        if background_tasks is not None:
+            background_tasks.add_task(prepare_stage_pack_background, existing.id, existing.current_stage, owner_id)
+        return response
+
     workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
     add_workflow_log(db, workflow_id, user_id, "path", "画像分析", "ProfileAgent",
                      input_summary=subject or "general", output_summary="读取学生画像与学习偏好")
@@ -4383,7 +5682,8 @@ async def plan_path(
         normalized_subject = subject or "general"
         existing = db.query(LearningPath).filter(
             LearningPath.user_id == user_id,
-            LearningPath.subject == normalized_subject
+            LearningPath.subject == normalized_subject,
+            LearningPath.question_bank_id.is_(None),
         ).first()
         if existing:
             existing.stages = path_data.get("stages", [])
@@ -4422,9 +5722,111 @@ async def plan_path(
         )
     return path_data
 
+
+@app.get("/api/path/plan/{user_id}")
+def get_directory_path_plan(user_id: int, directory_id: int, db: Session = Depends(get_db)):
+    get_owned_directory(db, user_id, directory_id)
+    path = _get_directory_path(db, user_id, directory_id)
+    if not path:
+        raise HTTPException(status_code=404, detail="当前目录尚未生成学习路径")
+    return _serialize_directory_path(path)
+
+
+@app.put("/api/path/plan/{path_id}/stages/reorder")
+def reorder_path_stages(path_id: int, body: dict, db: Session = Depends(get_db)):
+    path = _get_owned_path(db, path_id, body.get("user_id"))
+    stages = _serialize_directory_path(path)["stages"]
+    requested_ids = [str(stage_id) for stage_id in body.get("stage_ids", [])]
+    existing_ids = [stage["id"] for stage in stages]
+    if len(requested_ids) != len(existing_ids) or set(requested_ids) != set(existing_ids):
+        raise HTTPException(status_code=400, detail="阶段顺序不完整")
+    old_positions = {stage["id"]: index for index, stage in enumerate(stages)}
+    for index, stage_id in enumerate(requested_ids):
+        stage = next(stage for stage in stages if stage["id"] == stage_id)
+        if stage.get("status") == "completed" and old_positions[stage_id] != index:
+            raise HTTPException(status_code=400, detail="已完成阶段不可重排")
+    by_id = {stage["id"]: stage for stage in stages}
+    reordered = [by_id[stage_id] for stage_id in requested_ids]
+    for index, stage in enumerate(reordered, start=1):
+        stage["sort_order"] = index
+    _persist_directory_stages(path, reordered)
+    path.updated_at = datetime.utcnow()
+    db.commit()
+    return _serialize_directory_path(path)
+
+
+def _get_mutable_directory_stage(path: LearningPath, stage_id: str) -> tuple[list[dict], dict]:
+    stages = _serialize_directory_path(path)["stages"]
+    stage = next((item for item in stages if item["id"] == str(stage_id)), None)
+    if not stage:
+        raise HTTPException(status_code=404, detail="学习阶段不存在")
+    if stage.get("status") == "completed":
+        raise HTTPException(status_code=400, detail="已完成阶段不可修改任务")
+    return stages, stage
+
+
+@app.post("/api/path/plan/{path_id}/tasks")
+def create_path_task(path_id: int, body: dict, db: Session = Depends(get_db)):
+    path = _get_owned_path(db, path_id, body.get("user_id"))
+    stages, stage = _get_mutable_directory_stage(path, body.get("stage_id"))
+    draft = normalize_stage({"tasks": [body]}, stage["sort_order"])["tasks"][0]
+    stage["tasks"].append(draft)
+    _persist_directory_stages(path, stages)
+    path.updated_at = datetime.utcnow()
+    db.commit()
+    return draft
+
+
+@app.put("/api/path/plan/{path_id}/tasks/{task_id}")
+def update_path_task(path_id: int, task_id: str, body: dict, db: Session = Depends(get_db)):
+    path = _get_owned_path(db, path_id, body.get("user_id"))
+    requested_stage_id = body.get("stage_id")
+    stages = _serialize_directory_path(path)["stages"]
+    candidates = [next((stage for stage in stages if stage["id"] == str(requested_stage_id)), None)] \
+        if requested_stage_id else stages
+    for stage in candidates:
+        if not stage or stage.get("status") == "completed":
+            continue
+        task = next((item for item in stage.get("tasks", []) if item["id"] == str(task_id)), None)
+        if not task:
+            continue
+        for field in ("title", "target_count", "question_ids", "topic", "completed"):
+            if field in body:
+                task[field] = body[field]
+        updated = normalize_stage({"tasks": [task]}, stage["sort_order"])["tasks"][0]
+        stage["tasks"][stage["tasks"].index(task)] = updated
+        _persist_directory_stages(path, stages)
+        path.updated_at = datetime.utcnow()
+        db.commit()
+        return updated
+    raise HTTPException(status_code=404, detail="学习任务不存在或不可修改")
+
+
+@app.delete("/api/path/plan/{path_id}/tasks/{task_id}")
+def delete_path_task(path_id: int, task_id: str, user_id: int, db: Session = Depends(get_db)):
+    path = _get_owned_path(db, path_id, user_id)
+    stages = _serialize_directory_path(path)["stages"]
+    for stage in stages:
+        if stage.get("status") == "completed":
+            continue
+        tasks = stage.get("tasks", [])
+        kept = [task for task in tasks if task["id"] != str(task_id)]
+        if len(kept) == len(tasks):
+            continue
+        stage["tasks"] = kept
+        _persist_directory_stages(path, stages)
+        path.updated_at = datetime.utcnow()
+        db.commit()
+        return {"deleted": True, "id": str(task_id)}
+    raise HTTPException(status_code=404, detail="学习任务不存在或不可删除")
+
+
 @app.get("/api/path/{user_id}")
 def get_paths(user_id: int, db: Session = Depends(get_db)):
-    paths = db.query(LearningPath).filter(LearningPath.user_id == user_id)\
+    paths = db.query(LearningPath).filter(
+        LearningPath.user_id == user_id,
+        LearningPath.question_bank_id.is_(None),
+    )\
         .order_by(LearningPath.updated_at.desc()).all()
     serialized_paths = []
     should_commit = False
@@ -4685,6 +6087,11 @@ async def generate_mastery_question_items(
                 existing_type = str(existing.get("question_type") or "")
                 if existing_type in remaining_types:
                     remaining_types.remove(existing_type)
+            if assessment_type == "exit_ticket" and generation_round > 0:
+                # A lecture exit ticket needs three valid questions, not three
+                # different formats.  Do not discard an otherwise valid repair
+                # question merely because the first round missed its fill-blank.
+                remaining_types = ["single_choice"] * shortages[objective.objective_key]
             pending_batches.append(
                 request_objective(objective, remaining_types, generation_round)
             )
@@ -4991,7 +6398,6 @@ async def record_stage_assessment_answer(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@app.get("/api/reviews/due")
 async def get_due_mastery_reviews(user_id: int, db: Session = Depends(get_db)):
     return {"reviews": list_due_mastery_reviews(db, user_id)}
 

@@ -199,6 +199,20 @@ class LearningProgress(Base):
 
     user = relationship("User", back_populates="learning_progress")
 
+
+class LearningDiagnosis(Base):
+    __tablename__ = "learning_diagnoses"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), index=True, nullable=False)
+    dimension = Column(String, nullable=False)
+    range_key = Column(String, nullable=False)
+    data_snapshot = Column(Text, nullable=False)
+    diagnosis = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+
+    user = relationship("User", backref="learning_diagnoses")
+
 def get_db():
     db = SessionLocal()
     try:

@@ -35,7 +35,7 @@
         >
           提交答案
         </el-button>
-        <el-button size="large" @click="$router.push('/practice-center')">
+        <el-button size="large" @click="returnToPracticeCenter">
           返回练习中心
         </el-button>
       </div>
@@ -76,9 +76,10 @@
           <div>
             <strong>继续追问</strong>
           </div>
-          <el-button type="primary" plain @click="followupVisible = true">
-            打开
-          </el-button>
+          <div class="followup-entry-actions">
+            <el-button type="primary" class="followup-open-button" @click="followupVisible = true">打开追问</el-button>
+            <el-button plain @click="openKnowledgeExploration">知识探索</el-button>
+          </div>
         </div>
 
         <div class="next-strip">
@@ -90,6 +91,7 @@
             </el-button>
             <el-button size="large" @click="followupVisible = true">本题追问</el-button>
             <el-button size="large" @click="goStageResource">看相关讲解</el-button>
+            <el-button size="large" @click="returnToPracticeCenter">返回练习中心</el-button>
             <el-button size="large" @click="$router.push('/home')">回今日任务</el-button>
           </div>
         </div>
@@ -101,9 +103,12 @@
       :user-id="user.id"
       scenario="practice_followup"
       :conversation-key="String(result?.id || '')"
+      :question-id="question?.id"
+      :record-id="result?.id || ''"
       :title="`${question?.subject || ''} · ${question?.title || '当前题目'} · 题后复盘`"
       :subject="question?.subject || ''"
       :context="followupContext"
+      :root-content="followupContext"
       :intro-message="followupIntro"
       :segment-options="followupSegments"
       placeholder="例如：为什么这里应该选 B？你能再画一个遍历过程图给我吗？"
@@ -134,6 +139,17 @@ const correctAnswer = ref('')
 const explanation = ref('')
 const aiAnalysis = ref('')
 const followupVisible = ref(false)
+
+const returnTarget = computed(() => {
+  const requestedTab = typeof route.query.return_to === 'string' ? route.query.return_to : 'bank'
+  const tab = ['bank', 'all', 'wrong', 'history'].includes(requestedTab) ? requestedTab : 'bank'
+  const query = { tab }
+  for (const key of ['subject', 'topic', 'mode', 'stage_name', 'bank_id', 'bank_scope']) {
+    const value = route.query[key]
+    if (typeof value === 'string' && value) query[key] = value
+  }
+  return { path: '/practice-center', query }
+})
 
 const normalizedQuestionType = computed(() => question.value?.question_type === 'essay' ? 'short_answer' : question.value?.question_type || 'single_choice')
 const hasAnswer = computed(() => {
@@ -309,7 +325,7 @@ const nextQuestion = async () => {
   try {
     const data = await api.getQuestions({ limit: 1, skip: Math.floor(Math.random() * 10) })
     if (data.length > 0) {
-      await router.push(`/practice/${data[0].id}`)
+      await router.push({ path: `/practice/${data[0].id}`, query: { ...route.query } })
       await loadQuestion()
       startTimer()
     } else {
@@ -318,6 +334,10 @@ const nextQuestion = async () => {
   } catch (error) {
     console.error(error)
   }
+}
+
+function returnToPracticeCenter() {
+  router.push(returnTarget.value)
 }
 
 function goStageResource() {
@@ -330,6 +350,14 @@ function goStageResource() {
       type: 'lecture_doc',
       auto_generate: '1'
     }
+  })
+}
+
+function openKnowledgeExploration() {
+  if (!question.value?.id) return
+  router.push({
+    path: `/knowledge-exploration/${question.value.id}`,
+    query: { record_id: String(result.value?.id || ''), return_to: 'practice' }
   })
 }
 </script>
@@ -534,6 +562,29 @@ function goStageResource() {
   margin: 6px 0 0;
   color: #7c5c00;
   line-height: 1.7;
+}
+
+.followup-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.followup-open-button {
+  min-width: 104px;
+  font-weight: 700;
+  color: #fff !important;
+  background: #536dfe !important;
+  border-color: #536dfe !important;
+  box-shadow: 0 5px 12px rgba(83, 109, 254, 0.24);
+}
+
+.followup-open-button:hover,
+.followup-open-button:focus-visible {
+  color: #fff !important;
+  background: #4159df !important;
+  border-color: #4159df !important;
 }
 
 @media (max-width: 760px) {

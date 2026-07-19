@@ -12,21 +12,26 @@ export function buildResourceRoute({
   stageIndex = '',
   pathTitle = '',
   type = 'lecture_doc',
-  autoGenerate = false
+  autoGenerate = false,
+  bankScope = '',
+  bankId = ''
 } = {}) {
+  const query = {
+    source,
+    subject,
+    topic,
+    stage_name: stageName,
+    path_id: String(pathId || ''),
+    stage_index: String(stageIndex || ''),
+    path_title: pathTitle,
+    type,
+    auto_generate: autoGenerate ? '1' : '0'
+  }
+  if (bankScope) query.bank_scope = bankScope
+  if (bankId) query.bank_id = String(bankId)
   return {
     path: '/resources',
-    query: {
-      source,
-      subject,
-      topic,
-      stage_name: stageName,
-      path_id: String(pathId || ''),
-      stage_index: String(stageIndex || ''),
-      path_title: pathTitle,
-      type,
-      auto_generate: autoGenerate ? '1' : '0'
-    }
+    query
   }
 }
 
@@ -36,7 +41,9 @@ export function buildPracticeRoute({
   topic = '',
   stageName = '',
   tab = 'bank',
-  mode = ''
+  mode = '',
+  bankScope = '',
+  bankId = ''
 } = {}) {
   const query = {
     tab,
@@ -46,6 +53,8 @@ export function buildPracticeRoute({
     stage_name: stageName
   }
   if (mode) query.mode = mode
+  if (bankScope) query.bank_scope = bankScope
+  if (bankId) query.bank_id = String(bankId)
   return {
     path: '/practice-center',
     query

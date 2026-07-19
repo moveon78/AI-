@@ -168,6 +168,33 @@ class MasteryApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(len(generated["english-core"]), 2)
         self.assertGreaterEqual(len(generated["english-method"]), 1)
 
+    async def test_exit_ticket_repairs_a_missing_fill_blank_with_a_valid_objective_question(self):
+        objective = ensure_stage_objectives(self.db, self.path, 1)[0]
+        first_round = valid_ai_question_items(
+            [objective], count=2, question_types=["single_choice", "true_false"]
+        )
+        repair_round = valid_ai_question_items(
+            [objective], count=1, offset=2, question_types=["single_choice"]
+        )
+
+        with patch.object(
+            main.ai_client,
+            "structured",
+            new=AsyncMock(side_effect=[
+                SimpleNamespace(data={"questions": first_round}),
+                SimpleNamespace(data={"questions": repair_round}),
+            ]),
+        ):
+            generated = await main.generate_mastery_question_items(
+                self.path, [objective], "exit_ticket"
+            )
+
+        self.assertEqual(len(generated[objective.objective_key]), 3)
+        self.assertEqual(
+            [item["question_type"] for item in generated[objective.objective_key]],
+            ["single_choice", "true_false", "single_choice"],
+        )
+
     async def test_stage_gate_generator_keeps_four_objectively_scorable_question_types(self):
         objective = ensure_stage_objectives(self.db, self.path, 1)[0]
         question_types = ["single_choice", "multiple_choice", "fill_blank", "true_false"]

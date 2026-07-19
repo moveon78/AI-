@@ -279,8 +279,12 @@ export default {
   getQuestionCategories: () => api.get('/question-categories'),
 
   submitPractice: (data, userId) => api.post('/practice/submit', data, { params: { user_id: userId } }),
+  getPracticeRecord: (recordId, userId) => api.get(`/practice/records/${recordId}`, { params: { user_id: userId } }),
   getPracticeHistory: (userId, params) => api.get(`/practice/history/${userId}`, { params }),
   getPracticeStatistics: (userId) => api.get(`/practice/statistics/${userId}`),
+  getLearningAnalytics: (userId, params = {}) => api.get(`/learning-analytics/${userId}`, { params }),
+  getLearningDiagnosis: (userId, params = {}) => api.get(`/learning-diagnoses/${userId}`, { params }),
+  generateLearningDiagnosis: (userId, data) => api.post(`/learning-diagnoses/${userId}`, data, withSilentError({ timeout: 120000 })),
   getWrongQuestions: (userId, params = {}) => api.get(`/wrong-questions/${userId}`, { params }),
   addWrongQuestionToReview: (wrongId, userId) => api.post(`/wrong-questions/${wrongId}/review`, null, { params: { user_id: userId } }),
   analyzeWrongQuestion: (wrongId, userId) => api.post(`/wrong-questions/${wrongId}/analyze`, null, { params: { user_id: userId } }),
@@ -366,6 +370,7 @@ export default {
   },
   ensureConversation: (userId, data) => api.post(`/conversations/${userId}/ensure`, data),
   getConversation: (userId, params) => api.get(`/conversations/${userId}`, { params }),
+  getConversationList: (userId, params = {}) => api.get(`/conversations/${userId}/list`, { params }),
   clearConversationHistory: (userId, params) => api.delete(`/conversations/${userId}`, withSilentError({ params })),
   createTutorKnowledgeCard: (data) => api.post('/tutor/knowledge-cards', data),
   getTutorKnowledgeCards: (userId, params = {}) => api.get('/tutor/knowledge-cards', { params: { user_id: userId, ...params } }),
@@ -380,17 +385,70 @@ export default {
   getTutorAttachments: (userId) => api.get(`/tutor/attachments/${userId}`),
   deleteTutorAttachment: (attachmentId, userId) => api.delete(`/tutor/attachments/${attachmentId}`, { params: { user_id: userId } }),
 
+  getKnowledgeTree: (questionId, userId) => api.get(`/knowledge-trees/questions/${questionId}`, { params: { user_id: userId } }),
+  createKnowledgeCard: (data) => api.post('/knowledge-trees/cards', data, withSilentError()),
+  getKnowledgeCard: (cardId, userId) => api.get(`/knowledge-cards/${cardId}`, { params: { user_id: userId } }),
+  getKnowledgeCardMessages: (cardId, userId) => api.get(`/knowledge-cards/${cardId}/messages`, { params: { user_id: userId } }),
+  updateKnowledgeCard: (cardId, data, userId) => api.patch(`/knowledge-cards/${cardId}`, data, { params: { user_id: userId } }),
+  refreshKnowledgeCardSummary: (cardId, userId) => api.post(`/knowledge-cards/${cardId}/summary`, null, { params: { user_id: userId } }),
+  updateKnowledgeTreeLastViewed: (questionId, cardId, userId) => api.post(
+    `/knowledge-trees/questions/${questionId}/last-viewed`, { card_id: cardId }, { params: { user_id: userId } }
+  ),
+  deleteKnowledgeCard: (cardId, userId) => api.delete(`/knowledge-cards/${cardId}`, withSilentError({ params: { user_id: userId } })),
+  knowledgeCardStream: async function* (cardId, data, userId) {
+    const response = await fetch(`/api/knowledge-cards/${cardId}/messages?user_id=${encodeURIComponent(userId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    })
+    if (!response.ok || !response.body) {
+      let detail = '追问失败，请稍后重试'
+      try { detail = (await response.json())?.detail || detail } catch {}
+      throw new Error(detail)
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split('\n')
+      buffer = lines.pop() || ''
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue
+        const payload = line.slice(6)
+        if (payload === '[DONE]') return
+        try { yield JSON.parse(payload) } catch {}
+      }
+    }
+  },
+
   generateResource: (data) => api.post('/resources/generate', data),
+  getResourceContext: (userId, params = {}) => api.get(`/resources/context/${userId}`, withSilentError({ params })),
   getUserResources: (userId, params) => api.get(`/resources/${userId}`, { params }),
   getResourceDetail: (resourceId, userId) => api.get(`/resources/detail/${resourceId}`, { params: { user_id: userId } }),
+  downloadPresentation: (resourceId, userId) => api.get(`/resources/${resourceId}/presentation`, {
+    params: { user_id: userId }, responseType: 'blob', timeout: 120000
+  }),
   updateResourceProgress: (resourceId, data) => api.post(`/resources/${resourceId}/progress`, data, withSilentError()),
   deleteResource: (resourceId, userId) => api.delete(`/resources/${resourceId}`, withSilentError({ params: { user_id: userId } })),
   getResourceTrash: (userId) => api.get(`/resources/trash/${userId}`),
   restoreResource: (resourceId, userId) => api.post(`/resources/${resourceId}/restore`, { user_id: userId }, withSilentError()),
   purgeResource: (resourceId, userId) => api.delete(`/resources/${resourceId}/purge`, withSilentError({ params: { user_id: userId } })),
+  permanentlyDeleteResource: (resourceId, userId) => api.delete(`/resources/${resourceId}/permanent`, withSilentError({ params: { user_id: userId } })),
   getWorkflowLogs: (workflowId, userId) => api.get(`/workflows/${workflowId}`, { params: { user_id: userId } }),
 
   planPath: async (data) => normalizeLearningPath(await api.post('/path/plan', data)),
+  getDirectoryLearningPath: async (userId, directoryId) => normalizeLearningPath(
+    await api.get(`/path/plan/${userId}`, withSilentError({ params: { directory_id: directoryId } }))
+  ),
+  reorderLearningPathStages: (pathId, data) => api.put(`/path/plan/${pathId}/stages/reorder`, data),
+  createLearningPathTask: (pathId, data) => api.post(`/path/plan/${pathId}/tasks`, data),
+  updateLearningPathTask: (pathId, taskId, data) => api.put(`/path/plan/${pathId}/tasks/${taskId}`, data),
+  deleteLearningPathTask: (pathId, taskId, userId) => api.delete(
+    `/path/plan/${pathId}/tasks/${taskId}`, { params: { user_id: userId } }
+  ),
   getPaths: (userId) => getPathsRequest(userId),
   advancePath: (pathId, data) => api.post(`/path/${pathId}/advance`, data, withSilentError()),
   getStageProgress: (pathId, stageIndex, userId) =>
@@ -466,6 +524,10 @@ export default {
   getKnowledgeSubjectCategories: () => api.get('/knowledge/subject-categories'),
   getKnowledgeGraph: (documentId, userId) =>
     api.get(`/knowledge/documents/${documentId}/graph`, { params: { user_id: userId } }),
+  getKnowledgeGraphAnnotations: (userId, courseKey) =>
+    api.get(`/knowledge-graph/${userId}/annotations`, { params: { course_key: courseKey } }),
+  saveKnowledgeGraphAnnotation: (userId, data) =>
+    api.post(`/knowledge-graph/${userId}/annotations`, data),
   deleteKnowledgeDocument: (documentId, userId) =>
     api.delete(`/knowledge/documents/${documentId}`, withSilentError({ params: { user_id: userId } })),
   streamKnowledgeChat: async function* (data) {

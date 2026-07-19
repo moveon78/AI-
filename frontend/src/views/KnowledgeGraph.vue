@@ -225,6 +225,19 @@
         </div>
 
         <div class="drawer-section">
+          <span class="section-label">图谱依据</span>
+          <div class="annotation-card">
+            <div class="annotation-row"><span>来源</span><strong>{{ annotationMeta.source }}</strong></div>
+            <div class="annotation-row"><span>可信度</span><strong>{{ Math.round(annotationMeta.confidence * 100) }}%</strong></div>
+            <div class="annotation-row"><span>审核状态</span><el-tag size="small" effect="plain" :type="annotationReviewTagType(annotationMeta.review_status)">{{ annotationReviewText(annotationMeta.review_status) }}</el-tag></div>
+            <p v-if="annotationMeta.review_status !== 'approved'">该节点仍可通过课程资料、题目解析或学习记录继续校准。</p>
+            <el-button size="small" plain :disabled="annotationSaving" @click="saveActiveNodeAnnotation">
+              {{ annotationMeta.review_status === 'approved' ? '已确认节点信息' : '确认节点信息' }}
+            </el-button>
+          </div>
+        </div>
+
+        <div class="drawer-section">
           <span class="section-label">知识片段</span>
           <div v-if="nodeInsights.length" class="insight-list">
             <article v-for="item in nodeInsights" :key="item.chunk_id" class="insight-card">
@@ -288,6 +301,8 @@ const activeNode = ref(null)
 const drawerVisible = ref(false)
 const graphViewMode = ref('3d')
 const nodeInsights = ref([])
+const graphAnnotations = ref([])
+const annotationSaving = ref(false)
 const progressLegend = [
   { key: 'unstarted', label: '未开始', color: '#8a8680' },
   { key: 'weak', label: '需回补', color: '#b39268' },
@@ -393,6 +408,8 @@ const graphFeedbackMeta = computed(() => {
   }
 })
 
+const annotationMeta = computed(() => resolveNodeAnnotation(activeNode.value))
+
 onMounted(async () => {
   loading.value = true
   try {
@@ -437,6 +454,7 @@ async function selectCourse(course) {
   activeNode.value = null
   drawerVisible.value = false
   nodeInsights.value = []
+  await loadGraphAnnotations(course)
 
   if (course.kind === 'knowledge') {
     try {
@@ -509,8 +527,8 @@ function buildKnowledgeDocumentGraph(detail, graph) {
       links.push({ source: byKey.get(edge.source), target: byKey.get(edge.target), color: '#3d6b4f', label: edge.label || edge.relation })
     }
   })
-  graphNodes.value = nodes
-  graphLinks.value = links
+  graphNodes.value = applyPersistedNodeAnnotations(nodes)
+  graphLinks.value = applyPersistedLinkAnnotations(links)
 }
 
 function buildMaterialGraph(detail) {
@@ -606,8 +624,8 @@ function buildMaterialGraph(detail) {
     links.push({ source: rootId, target: node.id, color: '#8a8fb0' })
   })
 
-  graphNodes.value = nodes
-  graphLinks.value = links
+  graphNodes.value = applyPersistedNodeAnnotations(nodes)
+  graphLinks.value = applyPersistedLinkAnnotations(links)
 }
 
 function buildSubjectGraph(subject) {
@@ -699,8 +717,125 @@ function buildSubjectGraph(subject) {
     links.push({ source: rootId, target: node.id, color: '#8a8fb0' })
   })
 
-  graphNodes.value = nodes
-  graphLinks.value = links
+  graphNodes.value = applyPersistedNodeAnnotations(nodes)
+  graphLinks.value = applyPersistedLinkAnnotations(links)
+}
+
+async function loadGraphAnnotations(course) {
+  graphAnnotations.value = []
+  if (!user.value.id || !course?.id) return
+  try {
+    const data = await api.getKnowledgeGraphAnnotations(user.value.id, String(course.id))
+    graphAnnotations.value = data.items || []
+  } catch {
+    graphAnnotations.value = []
+  }
+}
+
+function nodeAnnotationKey(node) {
+  return String(node?.annotation_key || node?.sourceKey || node?.id || '')
+}
+
+function linkAnnotationKey(link) {
+  return String(link?.annotation_key || `${link?.source || ''}->${link?.target || ''}`)
+}
+
+function defaultNodeAnnotation(node) {
+  const course = selectedCourse.value
+  if (course?.kind === 'knowledge') {
+    return { source: `讯飞知识库 · ${course.title}`, confidence: 0.86, review_status: 'pending_review' }
+  }
+  if (course?.kind === 'material') {
+    return { source: `课程资料 · ${course.title}`, confidence: 0.8, review_status: 'pending_review' }
+  }
+  if (node?.type === 'path') {
+    return { source: '学习路径与完成记录', confidence: 0.78, review_status: 'approved' }
+  }
+  if (node?.type === 'practice') {
+    return { source: '题库专题与练习记录', confidence: 0.8, review_status: 'approved' }
+  }
+  return { source: '系统题库知识结构', confidence: 0.72, review_status: 'pending_review' }
+}
+
+function persistedAnnotation(entryKey, entryType = 'node') {
+  return graphAnnotations.value.find(item => item.entry_type === entryType && String(item.entry_key) === String(entryKey)) || null
+}
+
+function resolveNodeAnnotation(node) {
+  const defaults = defaultNodeAnnotation(node)
+  const annotation = persistedAnnotation(nodeAnnotationKey(node))
+  return {
+    source: annotation?.source || node?.source || defaults.source,
+    confidence: Number(annotation?.confidence ?? node?.confidence ?? defaults.confidence),
+    review_status: annotation?.review_status || node?.review_status || defaults.review_status,
+    payload: annotation?.payload || {}
+  }
+}
+
+function applyPersistedNodeAnnotations(nodes) {
+  return nodes.map((node) => {
+    const annotation = persistedAnnotation(nodeAnnotationKey(node))
+    const payload = annotation?.payload || {}
+    const defaults = defaultNodeAnnotation(node)
+    return {
+      ...node,
+      annotation_key: nodeAnnotationKey(node),
+      description: typeof payload.description === 'string' && payload.description.trim() ? payload.description.trim() : node.description,
+      related: Array.isArray(payload.related) && payload.related.length ? payload.related : node.related,
+      source: annotation?.source || node.source || defaults.source,
+      confidence: Number(annotation?.confidence ?? node.confidence ?? defaults.confidence),
+      review_status: annotation?.review_status || node.review_status || defaults.review_status
+    }
+  })
+}
+
+function applyPersistedLinkAnnotations(links) {
+  return links.map((link) => {
+    const annotation = persistedAnnotation(linkAnnotationKey(link), 'relation')
+    return annotation
+      ? { ...link, label: annotation.payload?.label || link.label, source: annotation.source, confidence: annotation.confidence, review_status: annotation.review_status }
+      : { ...link, annotation_key: linkAnnotationKey(link) }
+  })
+}
+
+function annotationReviewText(status) {
+  return ({ approved: '已确认', pending_review: '待确认', rejected: '已忽略' })[status] || '待确认'
+}
+
+function annotationReviewTagType(status) {
+  return ({ approved: 'success', pending_review: 'warning', rejected: 'info' })[status] || 'warning'
+}
+
+async function saveActiveNodeAnnotation() {
+  if (!activeNode.value || !selectedCourse.value || annotationSaving.value) return
+  annotationSaving.value = true
+  try {
+    const meta = annotationMeta.value
+    const saved = await api.saveKnowledgeGraphAnnotation(user.value.id, {
+      course_key: String(selectedCourse.value.id),
+      entry_key: nodeAnnotationKey(activeNode.value),
+      entry_type: 'node',
+      source: meta.source,
+      confidence: meta.confidence,
+      review_status: 'approved',
+      payload: {
+        description: activeNode.value.description || '',
+        related: activeNode.value.related || [],
+        label: activeNode.value.label || ''
+      }
+    })
+    graphAnnotations.value = [
+      saved,
+      ...graphAnnotations.value.filter(item => !(item.entry_type === 'node' && String(item.entry_key) === String(saved.entry_key)))
+    ]
+    graphNodes.value = applyPersistedNodeAnnotations(graphNodes.value)
+    activeNode.value = graphNodes.value.find(item => item.id === activeNode.value?.id) || activeNode.value
+    ElMessage.success('已确认该节点的图谱依据')
+  } catch (error) {
+    console.error(error)
+  } finally {
+    annotationSaving.value = false
+  }
 }
 
 async function handleNodeSelect(node) {
@@ -941,6 +1076,11 @@ function attachNodeFeedback(node, subject) {
       Math.min(0.06, feedback.path_count * 0.03)
     )
   )
+  const annotation = defaultNodeAnnotation(next)
+  next.annotation_key = nodeAnnotationKey(next)
+  next.source = next.source || annotation.source
+  next.confidence = Number(next.confidence ?? annotation.confidence)
+  next.review_status = next.review_status || annotation.review_status
   return next
 }
 
@@ -1508,6 +1648,48 @@ function topicProgressNote(meta, point) {
   color: var(--ink-default);
   line-height: 1.7;
   font-size: 13px;
+}
+
+.annotation-card {
+  display: grid;
+  gap: 9px;
+  padding: 13px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+}
+
+.annotation-row {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+.annotation-row span {
+  color: var(--color-muted);
+  font-size: 12px;
+}
+
+.annotation-row strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-strong);
+  font-size: 12px;
+  line-height: 1.45;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.annotation-card p {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.annotation-card :deep(.el-button) {
+  justify-self: start;
 }
 
 .progress-note {

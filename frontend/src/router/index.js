@@ -9,8 +9,9 @@ import AITutor from '../views/AITutor.vue'
 import ResourceHub from '../views/ResourceHub.vue'
 import PracticeCenter from '../views/PracticeCenter.vue'
 import ReviewSession from '../views/ReviewSession.vue'
-import LearningPlanView from '../views/LearningPlanView.vue'
+import LearningHub from '../views/LearningHub.vue'
 import KnowledgeGraph from '../views/KnowledgeGraph.vue'
+import KnowledgeExploration from '../views/KnowledgeExploration.vue'
 import ResourceManager from '../views/ResourceManager.vue'
 import LearningAnalytics from '../views/LearningAnalytics.vue'
 import { isSetupComplete } from '../config/onboarding'
@@ -49,9 +50,13 @@ const routes = [
     meta: { requiresAuth: true, title: '复盘' }
   },
   {
+    path: '/review/:taskId',
+    redirect: (to) => ({ path: `/review-session/${to.params.taskId}`, query: { ...to.query } })
+  },
+  {
     path: '/learn',
     name: 'Learn',
-    component: LearningPlanView,
+    component: LearningHub,
     meta: { requiresAuth: true, title: '学习' }
   },
   {
@@ -63,6 +68,12 @@ const routes = [
     name: 'KnowledgeGraph',
     component: KnowledgeGraph,
     meta: { requiresAuth: true, title: '图谱' }
+  },
+  {
+    path: '/knowledge-exploration/:questionId',
+    name: 'KnowledgeExploration',
+    component: KnowledgeExploration,
+    meta: { requiresAuth: true, bare: true, title: '知识探索' }
   },
   {
     path: '/resources/manage',

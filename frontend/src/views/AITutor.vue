@@ -39,6 +39,7 @@
           </label>
           <button type="button" class="btn-secondary" @click="openLearningPlan">查看路径</button>
           <button type="button" class="btn-text" @click="openKnowledgeGraph">知识图谱</button>
+          <button type="button" class="btn-text" :disabled="streaming" @click="openConversationHistory">历史对话</button>
           <button type="button" class="btn-text" @click="cardsDrawer = true">知识卡片 {{ cards.length ? `(${cards.length})` : '' }}</button>
           <button
             type="button"
@@ -61,7 +62,7 @@
             <h3>学习上下文</h3>
             <button type="button" class="btn-text panel-link" @click="openLearningPlan">路径</button>
           </div>
-          <el-select v-model="selectedSubject" placeholder="科目" clearable class="field-full">
+          <el-select v-model="selectedSubject" placeholder="科目" clearable class="field-full" :disabled="streaming">
             <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
           </el-select>
 
@@ -81,6 +82,11 @@
                 class="topic-tag"
               >{{ topic }}</span>
             </div>
+          </div>
+
+          <div v-if="collaborationActions.length" class="collaboration-panel" aria-label="学习协同">
+            <div class="panel-head"><h3>学习协同</h3><button type="button" class="btn-text panel-link" @click="loadLearningSnapshot">刷新</button></div>
+            <button v-for="action in collaborationActions" :key="action.key" type="button" class="collaboration-action" @click="action.run">{{ action.label }}</button>
           </div>
 
           <el-input
@@ -124,10 +130,10 @@
             </div>
           </div>
           <div class="attachment-block">
-            <div class="panel-head"><h3>辅导附件</h3><button type="button" class="btn-text panel-link" :disabled="uploadingAttachment || attachedFiles.length >= 3" @click="attachmentInput?.click()">添加</button></div>
-            <input ref="attachmentInput" class="attachment-input" type="file" accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.pptx,.md,.markdown,.txt" @change="uploadAttachment">
+            <div class="panel-head"><h3>辅导附件</h3><button type="button" class="btn-text panel-link" :disabled="streaming || uploadingAttachment || attachedFiles.length >= 3" @click="attachmentInput?.click()">添加</button></div>
+            <input ref="attachmentInput" class="attachment-input" type="file" accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.pptx,.md,.markdown,.txt" :disabled="streaming" @change="uploadAttachment">
             <p v-if="!attachedFiles.length" class="attachment-empty">支持图片、PDF、Word、PPT、Markdown、文本；最多 3 个、单个 8MB。</p>
-            <div v-for="file in attachedFiles" :key="file.id" class="attachment-item"><span>{{ file.file_name }}</span><em :class="file.status">{{ attachmentStatusLabel(file.status) }}</em><button type="button" class="btn-text panel-link" @click="removeAttachment(file)">移除</button></div>
+            <div v-for="file in attachedFiles" :key="file.id" class="attachment-item"><span>{{ file.file_name }}</span><em :class="file.status">{{ attachmentStatusLabel(file.status) }}</em><button type="button" class="btn-text panel-link" :disabled="streaming" @click="removeAttachment(file)">移除</button></div>
           </div>
         </div>
       </aside>
@@ -158,7 +164,7 @@
           </div>
         </div>
 
-        <div class="chat-messages" ref="msgContainer">
+        <div class="chat-messages" ref="msgContainer" @scroll="handleChatScroll">
           <div v-if="messages.length === 1" class="chat-empty">
             输入问题，或点左侧快捷提问开始
           </div>
@@ -188,6 +194,13 @@
               </div>
               <span v-if="msg.streaming" class="cursor-blink" aria-hidden="true">|</span>
             </div>
+            <div v-if="msg.role === 'assistant' && !msg.streaming" class="assistant-message-actions" aria-label="回答操作">
+              <button type="button" @click="copyAssistantMessage(msg)">复制</button>
+              <button type="button" :disabled="streaming" @click="regenerateAssistantMessage(index)">重新生成</button>
+              <button type="button" @click="focusAssistantFollowup(msg)">深入追问</button>
+              <button type="button" @click="addAssistantMessageToReview(msg)">加入复盘</button>
+              <button type="button" :disabled="streaming" @click="createKnowledgeCard">生成知识卡片</button>
+            </div>
           </div>
 
           <div v-if="loading && !streaming" class="chat-msg assistant">
@@ -197,6 +210,7 @@
             </div>
           </div>
         </div>
+        <button v-if="!followLatest" type="button" class="latest-message-button" @click="scrollToLatest">回到最新</button>
 
         <!-- 对话内快捷追问：有回复后更贴手 -->
         <div v-if="messages.length > 1" class="inline-followups">
@@ -249,11 +263,34 @@
       <el-empty v-if="!cards.length" description="完成一轮问答后，可把当前窗口的全部记录概括为知识卡片。" />
       <article v-for="card in cards" :key="card.id" class="knowledge-card-item"><div><strong>{{ card.title }}</strong><p>{{ card.summary }}</p><div class="keyword-row"><span v-for="keyword in card.keywords || []" :key="keyword">{{ keyword }}</span></div></div><el-button text type="danger" size="small" @click="deleteKnowledgeCard(card)">删除</el-button></article>
     </el-drawer>
+
+    <el-drawer v-model="historyDrawer" title="辅导历史" size="360px" class="history-drawer">
+      <div class="history-drawer-head">
+        <p>每个会话独立保存问答、知识卡片和引用资料。</p>
+        <el-button type="primary" :disabled="streaming" @click="newConversation">新建对话</el-button>
+      </div>
+      <el-skeleton v-if="historyLoading" :rows="5" animated />
+      <el-empty v-else-if="!conversationList.length" description="还没有保存的辅导对话" />
+      <div v-else class="conversation-list">
+        <button
+          v-for="conversation in conversationList"
+          :key="conversation.id"
+          type="button"
+          class="conversation-item"
+          :class="{ active: (conversation.conversation_key || '') === activeConversationKey }"
+          @click="openConversation(conversation)"
+        >
+          <strong>{{ conversation.title || 'AI 辅导' }}</strong>
+          <span>{{ conversation.subject || '未分类' }} · {{ formatConversationTime(conversation.updated_at) }}</span>
+          <small>{{ conversation.preview || '尚未开始提问' }}</small>
+        </button>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
@@ -272,6 +309,7 @@ const messages = ref([])
 const inputMsg = ref('')
 const loading = ref(false)
 const streaming = ref(false)
+const streamRequestId = ref(0)
 const msgContainer = ref(null)
 const selectedSubject = ref('')
 const contextNote = ref('')
@@ -287,9 +325,16 @@ const modelStatusLoading = ref(true)
 const selectedSparkModel = ref('')
 const cardsDrawer = ref(false)
 const cards = ref([])
+const historyDrawer = ref(false)
+const historyLoading = ref(false)
+const conversationList = ref([])
+const activeConversationKey = ref('')
 const attachedFiles = ref([])
 const attachmentInput = ref(null)
 const uploadingAttachment = ref(false)
+const followLatest = ref(true)
+const learningSnapshot = ref({ analytics: null, diagnosis: null, reviews: [], wrongQuestions: [] })
+const learningSnapshotRequestId = ref(0)
 
 const latestAssistantMessage = computed(() => [...messages.value].reverse().find((msg) => msg.role === 'assistant' && msg.content))
 const tutorModeLabel = computed(() => ((stats.value.total_questions || 0) > 0 ? '进度联动' : '推荐起步'))
@@ -329,6 +374,23 @@ const relatedTopics = computed(() => {
   if (pathContext.value.topic) return [pathContext.value.topic]
   return []
 })
+const weakTopic = computed(() => {
+  const analytics = learningSnapshot.value.analytics || {}
+  const diagnosis = learningSnapshot.value.diagnosis?.diagnosis || {}
+  const subject = selectedSubject.value.trim()
+  const matchesSubject = (item) => !subject || !item?.subject || item.subject === subject
+  const asTopic = (item) => typeof item === 'string' ? item.trim() : String(item?.topic || item?.knowledge_point || item?.name || item?.title || '').trim()
+  return [...(analytics.weak_points || []), ...(diagnosis.weak_points || []), ...(learningSnapshot.value.wrongQuestions || [])]
+    .filter(matchesSubject)
+    .map(asTopic)
+    .find(Boolean) || ''
+})
+const collaborationActions = computed(() => [
+  { key: 'practice', label: '开始专项练习', show: Boolean(weakTopic.value), run: openPracticeCenter },
+  { key: 'review', label: '查看今日复盘', show: learningSnapshot.value.reviews.length > 0, run: openReviewCenter },
+  { key: 'analytics', label: '查看学情分析', show: Boolean(learningSnapshot.value.analytics || learningSnapshot.value.diagnosis), run: openLearningAnalytics },
+  { key: 'graph', label: '查看关联知识点', show: Boolean(weakTopic.value || relatedTopics.value.length), run: openKnowledgeGraph }
+].filter(action => action.show).slice(0, 3))
 
 const heroSummary = computed(() => {
   const parts = []
@@ -361,7 +423,7 @@ const suggestedPrompts = computed(() => {
     '帮我拆解成 3 个步骤来理解',
     '给我一个最小可运行的例子'
   ]
-  const topic = pathContext.value.topic || relatedTopics.value[0]
+  const topic = pathContext.value.topic || relatedTopics.value[0] || weakTopic.value
   if (topic) {
     prompts.unshift(`请讲解「${topic}」的核心要点和常见误区`)
   } else if (selectedSubject.value === 'Python') {
@@ -375,6 +437,10 @@ const suggestedPrompts = computed(() => {
     prompts.push('我还没开始做题，先帮我规划一个入门顺序')
   }
   return prompts.slice(0, 4)
+})
+
+watch(selectedSubject, () => {
+  void loadLearningSnapshot()
 })
 
 onMounted(async () => {
@@ -407,11 +473,13 @@ onMounted(async () => {
     loadTutorCards(),
     loadTutorAttachments()
   ])
+  await loadConversationList()
   // 科目/阶段/主题已在侧栏结构化展示，勿再自动塞进「补充说明」
   // 清理历史会话里遗留的系统模板文案
   if (isSystemContextBoilerplate(contextNote.value)) {
     contextNote.value = ''
   }
+  await loadLearningSnapshot()
 })
 
 /** 识别旧版自动写入的路径模板，避免继续出现在输入框里 */
@@ -493,6 +561,24 @@ async function loadStats() {
   } catch {}
 }
 
+async function loadLearningSnapshot() {
+  const requestId = ++learningSnapshotRequestId.value
+  if (!user.value.id) return
+  const [analytics, diagnosis, reviews, wrongQuestions] = await Promise.allSettled([
+    api.getLearningAnalytics(user.value.id, { dimension: 'subject', range_key: '30d' }),
+    api.getLearningDiagnosis(user.value.id, { dimension: 'subject', range_key: '30d' }),
+    api.getReviewTasks(user.value.id, 'today'),
+    api.getWrongQuestions(user.value.id, { subject: selectedSubject.value || undefined })
+  ])
+  if (requestId !== learningSnapshotRequestId.value) return
+  learningSnapshot.value = {
+    analytics: analytics.status === 'fulfilled' ? analytics.value : null,
+    diagnosis: diagnosis.status === 'fulfilled' ? diagnosis.value : null,
+    reviews: reviews.status === 'fulfilled' ? reviews.value?.tasks || [] : [],
+    wrongQuestions: wrongQuestions.status === 'fulfilled' ? wrongQuestions.value?.items || [] : []
+  }
+}
+
 async function loadProfile() {
   try {
     const res = await api.getProfile(user.value.id)
@@ -502,7 +588,10 @@ async function loadProfile() {
 
 async function loadConversation() {
   try {
-    const res = await api.getConversation(user.value.id, { scenario: 'tutor' })
+    const res = await api.getConversation(user.value.id, {
+      scenario: 'tutor',
+      ...(activeConversationKey.value ? { conversation_key: activeConversationKey.value } : {})
+    })
     if (res.exists && res.conversation?.messages?.length) {
       messages.value = res.conversation.messages
       if (res.conversation.subject && !selectedSubject.value) selectedSubject.value = res.conversation.subject
@@ -527,6 +616,7 @@ async function loadConversation() {
   try {
     await api.ensureConversation(user.value.id, {
       scenario: 'tutor',
+      ...(activeConversationKey.value ? { conversation_key: activeConversationKey.value } : {}),
       title: 'AI 智能辅导',
       subject: selectedSubject.value || null,
       context_summary: contextNote.value || '',
@@ -538,9 +628,71 @@ async function loadConversation() {
 async function loadTutorCards() {
   if (!user.value.id) return
   try {
-    const data = await api.getTutorKnowledgeCards(user.value.id)
+    const data = await api.getTutorKnowledgeCards(user.value.id, activeConversationKey.value
+      ? { conversation_key: activeConversationKey.value }
+      : {})
     cards.value = data.cards || []
   } catch {}
+}
+
+async function loadConversationList() {
+  if (!user.value.id) return
+  historyLoading.value = true
+  try {
+    const data = await api.getConversationList(user.value.id, { scenario: 'tutor' })
+    conversationList.value = data.conversations || []
+  } catch {
+    conversationList.value = []
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function openConversationHistory() {
+  historyDrawer.value = true
+  loadConversationList()
+}
+
+async function newConversation() {
+  if (streaming.value) {
+    ElMessage.warning('AI 正在生成回答，请完成后再新建对话')
+    return
+  }
+  activeConversationKey.value = `tutor-${Date.now()}`
+  messages.value = [{
+    role: 'assistant',
+    content: '这是一个新的辅导窗口。告诉我你正在学习什么，或者直接粘贴题目。'
+  }]
+  currentWorkflowId.value = ''
+  currentWorkflowLogs.value = []
+  retryPrompt.value = ''
+  cards.value = []
+  try {
+    await api.ensureConversation(user.value.id, {
+      scenario: 'tutor',
+      conversation_key: activeConversationKey.value,
+      title: 'AI 智能辅导',
+      subject: selectedSubject.value || null,
+      context_summary: contextNote.value || '',
+      initial_messages: messages.value
+    })
+    await loadConversationList()
+    historyDrawer.value = false
+    ElMessage.success('已新建独立辅导对话')
+  } catch {}
+}
+
+async function openConversation(conversation) {
+  if (streaming.value) {
+    ElMessage.warning('AI 正在生成回答，请完成后再切换历史对话')
+    return
+  }
+  activeConversationKey.value = conversation.conversation_key || ''
+  currentWorkflowId.value = ''
+  currentWorkflowLogs.value = []
+  retryPrompt.value = ''
+  await Promise.all([loadConversation(), loadTutorCards()])
+  historyDrawer.value = false
 }
 
 async function loadTutorAttachments() {
@@ -551,20 +703,34 @@ async function loadTutorAttachments() {
   } catch {}
 }
 
-async function sendMessage() {
-  const msg = inputMsg.value.trim()
+async function sendMessage(retryText = '', assistantIndex = null) {
+  const msg = String(retryText || inputMsg.value).trim()
   if (!msg || streaming.value) return
   if (!selectedSparkModel.value) {
     ElMessage.error('请先选择已配置的对话模型')
     return
   }
 
-  messages.value.push({ role: 'user', content: msg })
-  inputMsg.value = ''
+  let aiMsgIndex = assistantIndex
+  if (aiMsgIndex === null) {
+    messages.value.push({ role: 'user', content: msg })
+    inputMsg.value = ''
+    aiMsgIndex = messages.value.length
+    messages.value.push({ role: 'assistant', content: '', citations: [], workflow_id: '', streaming: true })
+  }
+  if (!messages.value[aiMsgIndex]) return
+  const streamRequestToken = ++streamRequestId.value
+  const conversationKeySnapshot = activeConversationKey.value
+  const subjectSnapshot = selectedSubject.value
+  const contextNoteSnapshot = contextNote.value
+  const pathContextSnapshot = {
+    title: pathContext.value.title,
+    stage: pathContext.value.stage,
+    topic: pathContext.value.topic,
+    topics: [...(pathContext.value.topics || [])]
+  }
+  const attachmentIdsSnapshot = attachedFiles.value.map(item => item.id)
   scrollToBottom()
-
-  const aiMsgIndex = messages.value.length
-  messages.value.push({ role: 'assistant', content: '', citations: [], workflow_id: '', streaming: true })
   streaming.value = true
   currentWorkflowId.value = ''
   currentWorkflowLogs.value = []
@@ -579,12 +745,12 @@ async function sendMessage() {
 
     // 结构化上下文单独组装给模型；补充说明仅当用户手写时才带上
     const contextParts = []
-    if (selectedSubject.value) contextParts.push(`科目：${selectedSubject.value}`)
-    if (pathContext.value.stage) contextParts.push(`阶段：${pathContext.value.stage}`)
-    if (pathContext.value.topic) contextParts.push(`主题：${pathContext.value.topic}`)
-    else if (relatedTopics.value.length) contextParts.push(`主题：${relatedTopics.value.slice(0, 3).join('、')}`)
-    if (pathContext.value.title) contextParts.push(`路径：${pathContext.value.title}`)
-    const userNote = contextNote.value.trim()
+    if (subjectSnapshot) contextParts.push(`科目：${subjectSnapshot}`)
+    if (pathContextSnapshot.stage) contextParts.push(`阶段：${pathContextSnapshot.stage}`)
+    if (pathContextSnapshot.topic) contextParts.push(`主题：${pathContextSnapshot.topic}`)
+    else if (pathContextSnapshot.topics.length) contextParts.push(`主题：${pathContextSnapshot.topics.slice(0, 3).join('、')}`)
+    if (pathContextSnapshot.title) contextParts.push(`路径：${pathContextSnapshot.title}`)
+    const userNote = contextNoteSnapshot.trim()
     if (userNote && !isSystemContextBoilerplate(userNote)) {
       contextParts.push(`学生补充：${userNote}`)
     }
@@ -597,11 +763,12 @@ async function sendMessage() {
       context: contextParts.join('\n'),
       profile: profileData,
       user_id: user.value.id,
-      subject: selectedSubject.value,
+      subject: subjectSnapshot,
       document_ids: linkedDocument.value?.id ? [linkedDocument.value.id] : [],
       scenario: 'tutor',
-      title: 'AI 智能辅导',
-      attachment_ids: attachedFiles.value.map(item => item.id),
+      title: conversationTitle(msg),
+      ...(conversationKeySnapshot ? { conversation_key: conversationKeySnapshot } : {}),
+      attachment_ids: attachmentIdsSnapshot,
       history: messages.value.filter(item => !item.streaming).map(item => ({
         role: item.role,
         content: item.content,
@@ -609,6 +776,7 @@ async function sendMessage() {
         workflow_id: item.workflow_id || null
       }))
     }, selectedSparkModel.value))) {
+      if (!isCurrentTutorStream(streamRequestToken, conversationKeySnapshot)) break
       if (chunk.workflow_id && messages.value[aiMsgIndex]) {
         messages.value[aiMsgIndex].workflow_id = chunk.workflow_id
         currentWorkflowId.value = chunk.workflow_id
@@ -622,9 +790,11 @@ async function sendMessage() {
       scrollToBottom()
     }
 
+    if (!isCurrentTutorStream(streamRequestToken, conversationKeySnapshot)) return
     if (messages.value[aiMsgIndex]) messages.value[aiMsgIndex].streaming = false
     if (currentWorkflowId.value) await loadWorkflow(currentWorkflowId.value)
   } catch (e) {
+    if (!isCurrentTutorStream(streamRequestToken, conversationKeySnapshot)) return
     if (messages.value[aiMsgIndex]) {
       const current = messages.value[aiMsgIndex]
       const retryable = Boolean(e?.retryable) || /繁忙|超时|中断|重新尝试/.test(String(e?.message || ''))
@@ -639,8 +809,16 @@ async function sendMessage() {
       current.streaming = false
     }
   } finally {
-    streaming.value = false
+    if (isCurrentTutorStream(streamRequestToken, conversationKeySnapshot)) {
+      streaming.value = false
+      void loadConversationList()
+      void loadLearningSnapshot()
+    }
   }
+}
+
+function isCurrentTutorStream(requestToken, conversationKey) {
+  return requestToken === streamRequestId.value && conversationKey === activeConversationKey.value
 }
 
 function retryLastPrompt() {
@@ -648,6 +826,44 @@ function retryLastPrompt() {
   inputMsg.value = retryPrompt.value
   retryPrompt.value = ''
   sendMessage()
+}
+
+async function copyAssistantMessage(message) {
+  if (!message?.content) return
+  try {
+    await navigator.clipboard.writeText(message.content)
+    ElMessage.success('已复制回答')
+  } catch {
+    ElMessage.warning('复制失败，请手动选择内容')
+  }
+}
+
+async function regenerateAssistantMessage(index) {
+  if (streaming.value || messages.value[index]?.role !== 'assistant') return
+  const question = messages.value.slice(0, index).reverse().find(message => message.role === 'user')
+  if (!question?.content) return ElMessage.warning('未找到对应问题，无法重新生成')
+  messages.value.splice(index, 1, { role: 'assistant', content: '', citations: [], workflow_id: '', streaming: true })
+  await sendMessage(question.content, index)
+}
+
+function focusAssistantFollowup(message) {
+  if (!message?.content) return
+  inputMsg.value = '请基于刚才的回答，把我还可能混淆的地方继续讲清楚。'
+  ElMessage.info('已关联这条回答，请继续输入你的追问')
+}
+
+async function addAssistantMessageToReview(message) {
+  if (!message?.content || !user.value.id) return
+  try {
+    await api.createReviewTask({
+      user_id: user.value.id,
+      source_type: 'tutor',
+      source_id: `tutor:${selectedSubject.value}:${message.content.slice(0, 80)}`
+    })
+    ElMessage.success('已加入复盘')
+  } catch (error) {
+    ElMessage.warning(error?.response?.data?.detail || '加入复盘失败，请稍后再试')
+  }
 }
 
 function applyPrompt(prompt) {
@@ -689,7 +905,12 @@ async function createKnowledgeCard() {
     return ElMessage.warning('请先完成至少一轮问答')
   }
   try {
-    const result = await api.createTutorKnowledgeCard({ user_id: user.value.id, subject: selectedSubject.value, messages: sourceMessages })
+    const result = await api.createTutorKnowledgeCard({
+      user_id: user.value.id,
+      subject: selectedSubject.value,
+      ...(activeConversationKey.value ? { conversation_key: activeConversationKey.value } : {}),
+      messages: sourceMessages
+    })
     cards.value.unshift(result.card)
     cardsDrawer.value = true
     ElMessage.success('已根据当前窗口全部问答生成知识卡片')
@@ -730,14 +951,19 @@ function clearConversation() {
   messages.value = initialMessages
   currentWorkflowId.value = ''
   currentWorkflowLogs.value = []
-  api.clearConversationHistory(user.value.id, { scenario: 'tutor' }).catch(() => {})
+  api.clearConversationHistory(user.value.id, {
+    scenario: 'tutor',
+    ...(activeConversationKey.value ? { conversation_key: activeConversationKey.value } : {})
+  }).catch(() => {})
   api.ensureConversation(user.value.id, {
     scenario: 'tutor',
+    ...(activeConversationKey.value ? { conversation_key: activeConversationKey.value } : {}),
     title: 'AI 智能辅导',
     subject: selectedSubject.value || null,
     context_summary: contextNote.value || '',
     initial_messages: initialMessages
   }).catch(() => {})
+  void loadConversationList()
 }
 
 async function loadWorkflow(workflowId) {
@@ -770,6 +996,18 @@ function openLearningPlan() {
   })
 }
 
+function openPracticeCenter() {
+  router.push({ path: '/practice-center', query: { category: weakTopic.value || undefined } })
+}
+
+function openReviewCenter() {
+  router.push({ path: '/practice-center', query: { tab: 'history' } })
+}
+
+function openLearningAnalytics() {
+  router.push('/analytics')
+}
+
 function openKnowledgeGraph() {
   router.push({
     path: '/knowledge-graph',
@@ -782,6 +1020,19 @@ function openKnowledgeGraph() {
 
 function scrollToBottom() {
   nextTick(() => {
+    if (msgContainer.value && followLatest.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight
+  })
+}
+
+function handleChatScroll() {
+  const box = msgContainer.value
+  if (!box) return
+  followLatest.value = box.scrollHeight - box.scrollTop - box.clientHeight <= 72
+}
+
+function scrollToLatest() {
+  followLatest.value = true
+  nextTick(() => {
     if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight
   })
 }
@@ -793,6 +1044,22 @@ function renderContent(text) {
 
 function formatPercent(value) {
   return `${Number(value || 0).toFixed(1)}%`
+}
+
+function formatConversationTime(value) {
+  const date = value ? new Date(value) : null
+  if (!date || Number.isNaN(date.getTime())) return '刚刚'
+  const diff = Date.now() - date.getTime()
+  if (diff < 60 * 1000) return '刚刚'
+  if (diff < 60 * 60 * 1000) return `${Math.floor(diff / (60 * 1000))} 分钟前`
+  if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / (60 * 60 * 1000))} 小时前`
+  return `${date.getMonth() + 1}/${date.getDate()}`
+}
+
+function conversationTitle(fallback = '') {
+  const firstQuestion = messages.value.find(item => item.role === 'user' && item.content)?.content || fallback
+  const compact = String(firstQuestion || '').replace(/\s+/g, ' ').trim()
+  return compact ? compact.slice(0, 24) : 'AI 智能辅导'
 }
 </script>
 
@@ -977,6 +1244,8 @@ function formatPercent(value) {
 
 .card-drawer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }.knowledge-card-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 14px 0; border-bottom: 1px solid var(--line-default); }.knowledge-card-item strong { color: var(--ink-strong); }.knowledge-card-item p { margin: 7px 0; color: var(--ink-soft); font-size: .86rem; line-height: 1.65; }.keyword-row { display: flex; flex-wrap: wrap; gap: 5px; }.keyword-row span { padding: 3px 7px; border-radius: 999px; color: var(--brand-700); background: var(--brand-soft); font-size: .72rem; }.card-action { color: var(--brand-700); }
 
+.history-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }.history-drawer-head p { margin: 0; color: var(--ink-faint); font-size: .78rem; line-height: 1.55; }.conversation-list { display: grid; gap: 8px; }.conversation-item { width: 100%; display: grid; gap: 4px; padding: 12px; text-align: left; border: 1px solid var(--line-default); border-radius: var(--radius-md); background: var(--surface-strong, #fff); color: var(--ink-default); cursor: pointer; transition: border-color .16s ease, background .16s ease; }.conversation-item:hover, .conversation-item.active { border-color: var(--brand-400); background: var(--brand-soft); }.conversation-item strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-strong); font-size: .86rem; }.conversation-item span { color: var(--ink-faint); font-size: .72rem; }.conversation-item small { display: -webkit-box; overflow: hidden; color: var(--ink-soft); font-size: .75rem; line-height: 1.45; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
 .topic-tag {
   display: inline-flex;
   align-items: center;
@@ -1115,6 +1384,41 @@ function formatPercent(value) {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.assistant-message-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.assistant-message-actions button {
+  padding: 4px 7px;
+  border: 1px solid var(--line-default);
+  border-radius: 7px;
+  background: var(--surface-base);
+  color: var(--ink-faint);
+  font-size: .72rem;
+  cursor: pointer;
+}
+
+.assistant-message-actions button:hover:not(:disabled) {
+  border-color: rgba(var(--brand-rgb), .4);
+  color: var(--brand-700);
+}
+
+.latest-message-button {
+  align-self: center;
+  margin: 6px 0;
+  padding: 5px 10px;
+  border: 1px solid rgba(var(--brand-rgb), .28);
+  border-radius: 999px;
+  background: var(--surface-base);
+  color: var(--brand-700);
+  font-size: .75rem;
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .chat-empty {
@@ -1277,6 +1581,27 @@ function formatPercent(value) {
   color: var(--ink-faint);
   font-size: 0.72rem;
   flex-shrink: 0;
+}
+
+.collaboration-panel {
+  display: grid;
+  gap: 7px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-default);
+}
+
+.collaboration-action {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid rgba(var(--brand-rgb), .18);
+  border-radius: 8px;
+  background: var(--brand-soft);
+  color: var(--brand-700);
+  font-size: .76rem;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
 }
 
 .retry-banner {

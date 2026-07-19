@@ -15,10 +15,10 @@
         </el-checkbox-group>
       </div>
 
-      <div class="messages" ref="messageContainer">
+      <div class="messages" ref="messageContainer" @scroll="handleMessageScroll">
         <div v-for="(msg, index) in messages" :key="index" class="message-row" :class="msg.role">
           <div class="avatar">{{ msg.role === 'assistant' ? 'AI' : '我' }}</div>
-          <div class="bubble">
+          <div class="bubble" @mouseup="captureSelectedText(msg.content, index)">
             <div v-html="renderMarkdown(msg.content)"></div>
             <div v-if="msg.citations?.length" class="citation-strip">
               <strong>引用资料</strong>
@@ -34,6 +34,19 @@
         </div>
       </div>
 
+      <el-button v-if="!followLatest" text type="primary" size="small" @click="scrollToLatest">回到最新</el-button>
+
+      <button
+        v-if="selectionBranch"
+        class="selection-branch-button"
+        type="button"
+        :style="{ left: `${selectionBranch.x}px`, top: `${selectionBranch.y}px` }"
+        @mousedown.prevent
+        @click="createSelectedBranch"
+      >
+        基于选中内容新建分支
+      </button>
+
       <div class="composer">
         <el-input
           v-model="questionInput"
@@ -45,6 +58,7 @@
         />
         <div class="composer-actions">
           <el-button @click="resetConversation" :disabled="streaming">重置本题追问</el-button>
+          <el-button v-if="questionId" :disabled="streaming || !branchSource" @click="createExplorationBranch">沉淀为探索分支</el-button>
           <el-button type="primary" @click="sendMessage" :loading="streaming" :disabled="!canSend">
             继续追问
           </el-button>
@@ -56,6 +70,7 @@
 
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
@@ -65,6 +80,9 @@ const props = defineProps({
   userId: { type: Number, required: true },
   scenario: { type: String, required: true },
   conversationKey: { type: String, required: true },
+  questionId: { type: [String, Number], default: null },
+  recordId: { type: [String, Number], default: '' },
+  rootContent: { type: String, default: '' },
   title: { type: String, default: '题目追问' },
   subject: { type: String, default: '' },
   context: { type: String, default: '' },
@@ -74,6 +92,7 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['update:modelValue'])
+const router = useRouter()
 
 const visible = computed({
   get: () => props.modelValue,
@@ -86,9 +105,16 @@ const selectedSegments = ref([])
 const streaming = ref(false)
 const initialized = ref(false)
 const messageContainer = ref(null)
+const followLatest = ref(true)
+const selectionBranch = ref(null)
 
 const canSend = computed(() => {
   return !!questionInput.value.trim() || selectedSegments.value.length > 0
+})
+const branchSource = computed(() => {
+  if (selectedSegments.value.length) return selectedSegments.value.join('\n\n')
+  const latestAssistant = [...messages.value].reverse().find(message => message.role === 'assistant' && String(message.content || '').trim())
+  return latestAssistant?.content || ''
 })
 
 watch(visible, (opened) => {
@@ -100,6 +126,7 @@ watch(() => `${props.scenario}:${props.conversationKey}`, () => {
   messages.value = []
   questionInput.value = ''
   selectedSegments.value = []
+  selectionBranch.value = null
 })
 
 async function handleOpen() {
@@ -162,6 +189,7 @@ async function sendMessage() {
   messages.value.push({ role: 'assistant', content: '', citations: [] })
   questionInput.value = ''
   selectedSegments.value = []
+  selectionBranch.value = null
   streaming.value = true
   scrollToBottom()
 
@@ -215,15 +243,85 @@ async function resetConversation() {
   scrollToBottom()
 }
 
+async function createExplorationBranch(sourceOverride = '', index = null) {
+  const sourceContent = String(sourceOverride || branchSource.value || '').trim()
+  if (!props.questionId || streaming.value || !sourceContent) return
+  try {
+    const result = await api.createKnowledgeCard({
+      user_id: props.userId,
+      question_id: Number(props.questionId),
+      source_content: sourceContent,
+      ...(Number.isInteger(index) ? { source_message_id: index + 1 } : {}),
+      root_content: props.rootContent || props.context,
+      root_messages: messages.value.map(message => ({
+        role: message.role,
+        content: message.content,
+        citations: message.citations || [],
+        status: message.status || 'completed'
+      }))
+    })
+    visible.value = false
+    ElMessage.success('已沉淀为知识探索分支')
+    router.push({
+      path: `/knowledge-exploration/${props.questionId}`,
+      query: {
+        card: String(result.card.id),
+        record_id: props.recordId ? String(props.recordId) : undefined,
+        return_to: props.recordId ? 'practice' : undefined
+      }
+    })
+  } catch (error) {
+    ElMessage.warning(error?.response?.data?.detail || '创建探索分支失败')
+  }
+}
+
+function captureSelectedText(messageContent, index) {
+  if (!props.questionId || streaming.value) return
+  const selectedText = window.getSelection?.().toString().trim()
+  if (!selectedText || selectedText.length < 2) {
+    selectionBranch.value = null
+    return
+  }
+  const selection = window.getSelection?.()
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+  const rect = range?.getBoundingClientRect()
+  if (!rect) return
+  selectionBranch.value = {
+    text: selectedText,
+    index,
+    x: Math.min(window.innerWidth - 208, Math.max(12, rect.right - 196)),
+    y: Math.max(12, rect.bottom + 8)
+  }
+}
+
+function createSelectedBranch() {
+  const payload = selectionBranch.value
+  selectionBranch.value = null
+  if (!payload) return
+  createExplorationBranch(payload.text, payload.index)
+}
+
 function renderMarkdown(content) {
   return marked.parse(content || '')
 }
 
 function scrollToBottom() {
   nextTick(() => {
-    if (messageContainer.value) {
+    if (messageContainer.value && followLatest.value) {
       messageContainer.value.scrollTop = messageContainer.value.scrollHeight
     }
+  })
+}
+
+function handleMessageScroll() {
+  const box = messageContainer.value
+  if (box) followLatest.value = box.scrollHeight - box.scrollTop - box.clientHeight <= 72
+}
+
+function scrollToLatest() {
+  followLatest.value = true
+  nextTick(() => {
+    if (messageContainer.value) messageContainer.value.scrollTop = messageContainer.value.scrollHeight
   })
 }
 </script>
@@ -264,6 +362,11 @@ function scrollToBottom() {
   flex-direction: column;
   gap: 12px;
   padding-right: 4px;
+}
+
+.messages + .el-button {
+  align-self: center;
+  margin-top: -6px;
 }
 
 .message-row {
@@ -352,6 +455,24 @@ function scrollToBottom() {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
+}
+
+.selection-branch-button {
+  position: fixed;
+  z-index: 2200;
+  padding: 8px 12px;
+  border: 1px solid var(--brand-500);
+  border-radius: 8px;
+  background: var(--brand-600);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(var(--brand-rgb), 0.26);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.selection-branch-button:hover {
+  background: var(--brand-700);
 }
 
 @media (max-width: 760px) {

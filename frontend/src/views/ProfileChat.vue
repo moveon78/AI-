@@ -146,7 +146,7 @@
           </div>
         </div>
 
-        <div class="chat-messages" ref="msgContainer">
+        <div class="chat-messages" ref="msgContainer" @scroll="handleProfileScroll">
           <div
             v-for="(msg, i) in messages"
             :key="i"
@@ -228,10 +228,11 @@
     <el-drawer v-model="portraitDrawerVisible" title="完善学习画像" direction="rtl" size="min(560px, 94vw)" :close-on-click-modal="false" @opened="scrollToBottom">
       <div class="portrait-dialog-intro"><span>一次只回答一个问题</span><h3>第 {{ dialogueTurns + 1 }} 轮画像对话</h3><p>对话进度会保存；你也可以随时修改或确认任意维度。</p></div>
       <div class="chat-card portrait-chat-drawer">
-        <div class="chat-messages" ref="msgContainer">
+        <div class="chat-messages" ref="msgContainer" @scroll="handleProfileScroll">
           <div v-for="(msg, i) in messages" :key="i" class="chat-msg" :class="msg.role"><div class="msg-avatar"><span v-if="msg.role === 'assistant'">AI</span><span v-else>我</span></div><div class="msg-bubble" v-html="renderMarkdown(msg.content)"></div></div>
           <div v-if="loading" class="chat-msg assistant"><div class="msg-avatar"><span>AI</span></div><div class="msg-bubble typing"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div></div>
         </div>
+        <button v-if="!followLatest" type="button" class="latest-message-button" @click="scrollToLatest">回到最新</button>
         <div class="chat-input-row"><el-input v-model="inputMsg" placeholder="用自己的话回答即可，也可以补充或修正已有结论。" @keyup.enter="sendMessage" :disabled="loading" size="large" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" /><el-button type="primary" @click="sendMessage" :loading="loading" size="large">提交本题</el-button></div>
         <div v-if="suggestedQuestions.length" class="quick-questions"><span class="dim-label">下一题：</span><el-button v-for="(q, i) in suggestedQuestions.slice(0, 1)" :key="i" size="small" round @click="usePrompt(q)">{{ q }}</el-button></div>
       </div>
@@ -260,6 +261,7 @@ const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const messages = ref([])
 const inputMsg = ref('')
 const loading = ref(false)
+const followLatest = ref(true)
 const currentProfile = ref(null)
 const completeness = ref(0)
 const suggestedQuestions = ref([])
@@ -614,9 +616,22 @@ function usePrompt(prompt) {
 
 function scrollToBottom() {
   nextTick(() => {
-    if (msgContainer.value) {
+    if (msgContainer.value && followLatest.value) {
       msgContainer.value.scrollTop = msgContainer.value.scrollHeight
     }
+  })
+}
+
+function handleProfileScroll() {
+  const box = msgContainer.value
+  if (!box) return
+  followLatest.value = box.scrollHeight - box.scrollTop - box.clientHeight <= 72
+}
+
+function scrollToLatest() {
+  followLatest.value = true
+  nextTick(() => {
+    if (msgContainer.value) msgContainer.value.scrollTop = msgContainer.value.scrollHeight
   })
 }
 
@@ -1075,6 +1090,24 @@ function normalizeList(value) {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.latest-message-button {
+  align-self: center;
+  margin: -6px 0 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--line-default);
+  border-radius: 999px;
+  color: var(--brand-700);
+  background: var(--surface-default);
+  font-size: 0.76rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.latest-message-button:hover {
+  border-color: var(--brand-400);
+  background: var(--surface-tint);
 }
 
 .chat-msg {

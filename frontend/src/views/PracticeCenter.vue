@@ -105,7 +105,7 @@ const tabItems = [
   { key: 'bank', label: '推荐练习' },
   { key: 'all', label: '全部题目' },
   { key: 'wrong', label: '错题库' },
-  { key: 'history', label: '答题记录' }
+  { key: 'history', label: '复盘' }
 ]
 
 const activeTab = computed(() => {

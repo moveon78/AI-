@@ -241,7 +241,15 @@ const practiceWeakPoints = async () => {
     const params = { subject: selectedSubject.value, limit: 1 }
     const data = await api.getQuestions(params)
     if (data.length > 0) {
-      router.push(`/practice/${data[0].id}`)
+      router.push({
+        path: `/practice/${data[0].id}`,
+        query: {
+          return_to: 'bank',
+          subject: selectedSubject.value,
+          topic: weakPoints.value[0] || routeTopics.value[0] || '',
+          mode: 'weak'
+        }
+      })
     } else {
       ElMessage.warning('暂无相关题目')
     }

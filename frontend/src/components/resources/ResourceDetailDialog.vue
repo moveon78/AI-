@@ -22,14 +22,42 @@
       </div>
 
       <div class="detail-actions">
-        <button type="button" class="btn-secondary" @click="copyContent">复制内容</button>
+        <button
+          type="button"
+          class="btn-secondary"
+          @click="copyContent"
+        >{{ resource.resource_type === 'code_example' ? '复制代码' : '复制内容' }}</button>
         <button type="button" class="btn-secondary" @click="downloadContent">下载 Markdown</button>
+        <button
+          v-if="resource.resource_type === 'code_example'"
+          type="button"
+          class="btn-text"
+          @click="codeGuideVisible = !codeGuideVisible"
+        >查看运行说明</button>
+        <template v-if="resource.resource_type === 'mind_map'">
+          <button type="button" class="btn-text" @click="toggleMindMap">{{ mindMapExpanded ? '收起结构' : '展开结构' }}</button>
+          <button type="button" class="btn-text" @click="relatedKnowledgeVisible = !relatedKnowledgeVisible">查看关联知识</button>
+          <button type="button" class="btn-text" @click="openKnowledgeDetail">查看知识详解</button>
+          <button type="button" class="btn-text" @click="openKnowledgeExploration">查看知识探索树</button>
+          <button type="button" class="btn-text" @click="openKnowledgeGraph">查看知识图谱</button>
+        </template>
+        <button type="button" class="btn-text" @click="detailTab = 'citations'">查看引用来源</button>
+        <button type="button" class="btn-text" @click="toggleFavorite">{{ resource.is_favorited ? '取消收藏' : '收藏' }}</button>
+        <button type="button" class="btn-text" @click="addResourceToReview">加入复盘</button>
         <template v-if="resource.resource_type === 'presentation_deck'">
           <button type="button" class="btn-secondary" @click="presentationFullscreen = true">放大预览</button>
           <button type="button" class="btn-primary" @click="downloadPresentation">下载 PPT</button>
         </template>
         <button type="button" class="btn-text danger" @click="removeResource">删除</button>
       </div>
+
+      <section v-if="relatedKnowledgeVisible" class="related-knowledge-panel">
+        <div>
+          <span>关联知识点</span>
+          <strong>{{ relatedKnowledgePoints.join('、') || resource.topic || '当前主题' }}</strong>
+        </div>
+        <p>可继续查看知识详解、探索树或课程知识图谱。</p>
+      </section>
 
       <div class="production-panel">
         <div class="production-item">
@@ -71,14 +99,24 @@
                   <span>{{ Math.round(mindMapZoom * 100) }}%</span>
                 </div>
               </div>
-              <div v-if="mermaidSvg" class="mermaid-shell">
+              <div v-if="mindMapExpanded && mermaidSvg" class="mermaid-shell">
                 <div class="mermaid-svg" :style="{ zoom: mindMapZoom }" v-html="mermaidSvg"></div>
               </div>
-              <pre v-else class="mermaid-code">{{ fullContent }}</pre>
+              <div v-else-if="mindMapExpanded && mindMapOutline.length" class="mindmap-outline" aria-label="知识结构大纲">
+                <div v-for="(node, index) in mindMapOutline" :key="`${node.label}-${index}`" :style="{ paddingLeft: `${node.level * 22}px` }">
+                  <span></span>{{ node.label }}
+                </div>
+              </div>
+              <p v-else-if="mindMapExpanded" class="mindmap-collapsed-note">导图内容暂时无法解析，可重新生成资源后再查看。</p>
+              <p v-else class="mindmap-collapsed-note">导图结构已收起，可点击“展开结构”继续查看。</p>
             </div>
 
             <div v-else-if="resource.resource_type === 'code_example' && fullContent" class="code-render">
               <div class="markdown-body" v-html="renderMarkdown(fullContent)"></div>
+              <aside v-if="codeGuideVisible" class="code-guide">
+                <strong>运行说明</strong>
+                <p>将示例保存为对应语言的源文件后，在本地运行。请先阅读代码中的输入、输出和异常处理说明，再替换示例数据进行练习。</p>
+              </aside>
             </div>
 
             <div
@@ -118,14 +156,25 @@
             </div>
 
             <div v-else-if="resource.resource_type === 'animation_script' && fullContent" class="animation-render">
-              <div class="media-placeholder">
-                <el-icon :size="28"><VideoCamera /></el-icon>
+              <div class="animation-notice">
+                <el-icon :size="24"><VideoCamera /></el-icon>
                 <div>
-                  <strong>可视化教学动画占位</strong>
-                  <p>当前版本生成教学动画分镜脚本，可后续接入视频/动画生成服务。</p>
+                  <strong>动画演示方案</strong>
+                  <p>这是可逐步查看的图文分镜，不是已经生成的视频或动画文件。</p>
                 </div>
               </div>
-              <div class="markdown-body" v-html="renderMarkdown(fullContent)"></div>
+              <article v-if="animationSteps.length" class="animation-step">
+                <span>步骤 {{ animationIndex + 1 }} / {{ animationSteps.length }}</span>
+                <h3>{{ animationSteps[animationIndex].title }}</h3>
+                <div class="markdown-body" v-html="renderMarkdown(animationSteps[animationIndex].content)"></div>
+              </article>
+              <div v-else class="markdown-body" v-html="renderMarkdown(normalizeAnimationContent(fullContent))"></div>
+              <div v-if="animationSteps.length" class="animation-controls">
+                <button type="button" class="btn-primary" @click="startAnimationDemo">开始演示</button>
+                <button type="button" class="btn-secondary" :disabled="animationIndex === 0" @click="previousAnimationStep">上一步</button>
+                <button type="button" class="btn-secondary" :disabled="animationIndex >= animationSteps.length - 1" @click="nextAnimationStep">下一步</button>
+                <button type="button" class="btn-text" @click="replayAnimation">重新播放</button>
+              </div>
             </div>
 
             <div v-else-if="resource.resource_type === 'presentation_deck'" class="presentation-render">
@@ -299,8 +348,12 @@ const fullContent = ref('')
 const mermaidSvg = ref('')
 const workflowLogs = ref([])
 const mindMapZoom = ref(1.35)
+const mindMapExpanded = ref(true)
 const presentationIndex = ref(0)
 const presentationFullscreen = ref(false)
+const animationIndex = ref(0)
+const codeGuideVisible = ref(false)
+const relatedKnowledgeVisible = ref(false)
 const detailTab = ref('content')
 const loadingDetail = ref(false)
 const markingRead = ref(false)
@@ -308,6 +361,7 @@ const exitTicketPreparing = ref(false)
 const exitTicketReady = ref(false)
 const exitTicketError = ref('')
 let mermaidLib = null
+let animationTimer = null
 
 const dialogWidth = computed(() =>
   resource.value?.resource_type === 'mind_map' ? '92vw' : '860px'
@@ -322,6 +376,14 @@ const presentationSlides = computed(() => {
   } catch {
     return []
   }
+})
+
+const animationSteps = computed(() => buildAnimationSteps(fullContent.value))
+const mindMapOutline = computed(() => buildMindMapOutline(fullContent.value))
+const relatedKnowledgePoints = computed(() => {
+  const points = resource.value?.related_knowledge_points
+  if (Array.isArray(points) && points.length) return points.filter(Boolean).slice(0, 6)
+  return [resource.value?.topic].filter(Boolean)
 })
 
 const isRead = computed(() => isLectureRead(resource.value))
@@ -413,8 +475,13 @@ async function openDetail(res) {
   mermaidSvg.value = ''
   workflowLogs.value = []
   mindMapZoom.value = 1.35
+  mindMapExpanded.value = res.interaction_state?.mind_map_expanded !== false
   presentationIndex.value = 0
   presentationFullscreen.value = false
+  stopAnimationDemo()
+  animationIndex.value = Math.max(0, Number(res.interaction_state?.animation_step || 0))
+  codeGuideVisible.value = false
+  relatedKnowledgeVisible.value = false
   exitTicketPreparing.value = false
   exitTicketReady.value = false
   exitTicketError.value = ''
@@ -425,12 +492,22 @@ async function openDetail(res) {
     const normalizedDetail = normalizeResourcePayload({ ...res, ...detail })
     resource.value = normalizedDetail
     fullContent.value = normalizedDetail.content || '(暂无内容)'
+    mindMapExpanded.value = normalizedDetail.interaction_state?.mind_map_expanded !== false
+    animationIndex.value = Math.min(
+      Math.max(0, Number(normalizedDetail.interaction_state?.animation_step || 0)),
+      Math.max(animationSteps.value.length - 1, 0)
+    )
     if (normalizedDetail.workflow_id) await loadWorkflow(normalizedDetail.workflow_id)
-    if (normalizedDetail.resource_type === 'mind_map') await renderMermaid(fullContent.value)
+    if (normalizedDetail.resource_type === 'mind_map' && mindMapExpanded.value) await renderMermaid(fullContent.value)
   } catch {
     const normalizedFallback = normalizeResourcePayload(res)
     resource.value = normalizedFallback
     fullContent.value = normalizedFallback.content || normalizedFallback.content_preview || '(暂无内容)'
+    mindMapExpanded.value = normalizedFallback.interaction_state?.mind_map_expanded !== false
+    animationIndex.value = Math.min(
+      Math.max(0, Number(normalizedFallback.interaction_state?.animation_step || 0)),
+      Math.max(animationSteps.value.length - 1, 0)
+    )
   } finally {
     loadingDetail.value = false
     void prepareExitTicket()
@@ -480,10 +557,12 @@ async function renderMermaid(text) {
   await nextTick()
   try {
     const mermaid = await getMermaid()
-    const code = String(text || '')
-      .replace(/^```mermaid/i, '')
-      .replace(/```$/i, '')
-      .trim()
+    const code = normalizeMindMapContent(text)
+    if (!/^(mindmap|graph\s+(?:TD|LR|BT|RL)|flowchart\s+)/i.test(code)) {
+      mermaidSvg.value = ''
+      return
+    }
+    await mermaid.parse(code, { suppressErrors: true })
     const { svg } = await mermaid.render(`resource-map-${Date.now()}`, code)
     mermaidSvg.value = svg
   } catch {
@@ -505,6 +584,239 @@ function changeMindMapZoom(delta) {
 
 function resetMindMapZoom() {
   mindMapZoom.value = 1.35
+}
+
+async function toggleMindMap() {
+  mindMapExpanded.value = !mindMapExpanded.value
+  await saveInteraction({ mind_map_expanded: mindMapExpanded.value })
+  if (mindMapExpanded.value && !mermaidSvg.value) await renderMermaid(fullContent.value)
+}
+
+function previousAnimationStep() {
+  stopAnimationDemo()
+  animationIndex.value = Math.max(0, animationIndex.value - 1)
+  void saveInteraction({ animation_step: animationIndex.value })
+}
+
+function nextAnimationStep() {
+  stopAnimationDemo()
+  animationIndex.value = Math.min(animationSteps.value.length - 1, animationIndex.value + 1)
+  void saveInteraction({ animation_step: animationIndex.value })
+}
+
+function replayAnimation() {
+  stopAnimationDemo()
+  animationIndex.value = 0
+  void saveInteraction({ animation_step: 0 })
+}
+
+function startAnimationDemo() {
+  stopAnimationDemo()
+  animationIndex.value = 0
+  void saveInteraction({ animation_step: 0 })
+  if (animationSteps.value.length <= 1) return
+  animationTimer = window.setInterval(() => {
+    if (animationIndex.value >= animationSteps.value.length - 1) {
+      stopAnimationDemo()
+      return
+    }
+    animationIndex.value += 1
+  }, 2200)
+}
+
+function stopAnimationDemo() {
+  if (animationTimer == null) return
+  window.clearInterval(animationTimer)
+  animationTimer = null
+}
+
+async function saveInteraction(interactionState) {
+  if (!resource.value?.id || !props.userId) return
+  try {
+    const result = await api.updateResourceProgress(resource.value.id, {
+      user_id: props.userId,
+      interaction_state: interactionState
+    })
+    resource.value = { ...resource.value, ...result }
+    emit('updated', result)
+  } catch {
+    // 交互记录不会阻断当前阅读，下一次操作仍会继续尝试保存。
+  }
+}
+
+async function toggleFavorite() {
+  if (!resource.value?.id || !props.userId) return
+  try {
+    const result = await api.updateResourceProgress(resource.value.id, {
+      user_id: props.userId,
+      is_favorited: !resource.value.is_favorited
+    })
+    resource.value = { ...resource.value, ...result }
+    emit('updated', result)
+    ElMessage.success(resource.value.is_favorited ? '已收藏' : '已取消收藏')
+  } catch (error) {
+    ElMessage.warning(error.response?.data?.detail || '收藏状态保存失败')
+  }
+}
+
+async function addResourceToReview() {
+  if (!resource.value?.id || !props.userId) return
+  try {
+    await api.createReviewTask({
+      user_id: props.userId,
+      source_type: 'resource',
+      source_id: String(resource.value.id)
+    })
+    ElMessage.success('已加入复盘')
+  } catch (error) {
+    ElMessage.warning(error.response?.data?.detail || '加入复盘失败，请稍后再试')
+  }
+}
+
+function openKnowledgeDetail() {
+  const topic = relatedKnowledgePoints.value[0] || resource.value?.topic || resource.value?.title || ''
+  emit('update:modelValue', false)
+  router.push({
+    path: '/tutor',
+    query: {
+      subject: resource.value?.subject || '',
+      prompt: `请针对「${topic}」给出结构化知识详解，并说明关键概念和易错点。`
+    }
+  })
+}
+
+function openKnowledgeExploration() {
+  const questionId = resource.value?.generation_params?.question_id
+  emit('update:modelValue', false)
+  if (questionId) {
+    router.push(`/knowledge-exploration/${questionId}`)
+    return
+  }
+  const topic = relatedKnowledgePoints.value[0] || resource.value?.topic || resource.value?.title || ''
+  router.push({
+    path: '/tutor',
+    query: {
+      subject: resource.value?.subject || '',
+      prompt: `请用知识探索树的方式讲解「${topic}」。`
+    }
+  })
+}
+
+function openKnowledgeGraph() {
+  emit('update:modelValue', false)
+  router.push({
+    path: '/knowledge-graph',
+    query: {
+      subject: resource.value?.subject || '',
+      topic: relatedKnowledgePoints.value[0] || resource.value?.topic || ''
+    }
+  })
+}
+
+function normalizeMindMapContent(content) {
+  let value = String(content || '').trim()
+  if (!value) return ''
+  for (let index = 0; index < 3; index += 1) {
+    try {
+      const parsed = JSON.parse(value)
+      const next = typeof parsed === 'string'
+        ? parsed
+        : parsed?.content || parsed?.markdown || parsed?.mermaid || parsed?.data?.content
+      if (!next || String(next).trim() === value) break
+      value = String(next).trim()
+    } catch {
+      break
+    }
+  }
+  return value
+    .replace(/^```mermaid\s*/i, '')
+    .replace(/^```(?:json|markdown)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .replace(/\\n/g, '\n')
+    .replace(/\\"/g, '"')
+    .trim()
+}
+
+function buildMindMapOutline(content) {
+  const source = normalizeMindMapContent(content)
+  const lines = source
+    .split('\n')
+    .filter(line => line.trim() && !/^(mindmap|graph\s+\w+|flowchart\s+)/i.test(line.trim()))
+  const indents = lines.map(line => line.match(/^\s*/)?.[0].replace(/\t/g, '  ').length || 0)
+  const baseIndent = indents.length ? Math.min(...indents) : 0
+  return lines.map((line, index) => {
+    const label = line.trim()
+      .replace(/^[-*]\s*/, '')
+      .replace(/^\w+\(\((.*?)\)\)$/, '$1')
+      .replace(/^\w+\[(.*?)\]$/, '$1')
+      .replace(/^\w+\{(.*?)\}$/, '$1')
+      .replace(/[()\[\]{}]/g, '')
+      .trim()
+    return {
+      label: label || `知识点 ${index + 1}`,
+      level: Math.max(0, Math.floor((indents[index] - baseIndent) / 2))
+    }
+  }).slice(0, 80)
+}
+
+function buildAnimationSteps(content) {
+  const text = normalizeAnimationContent(content)
+  if (!text) return []
+  const blocks = text
+    .split(/(?=^##\s*(?:步骤|场景|第\s*\d+\s*步))/m)
+    .map((block) => block.trim())
+    .filter(Boolean)
+
+  if (blocks.length <= 1) return [{ title: '演示说明', content: text }]
+  return blocks.map((block, index) => {
+    const lines = block.split('\n')
+    const heading = (lines.shift() || '').replace(/^#+\s*/, '').trim()
+    return {
+      title: heading || `步骤 ${index + 1}`,
+      content: lines.join('\n').trim()
+    }
+  })
+}
+
+function normalizeAnimationContent(content) {
+  let value = String(content || '').trim()
+  if (!value) return ''
+  const unwrap = (candidate) => {
+    try {
+      const parsed = JSON.parse(candidate)
+      if (typeof parsed === 'string') return parsed
+      if (Array.isArray(parsed)) return parsed
+      if (parsed && typeof parsed === 'object') {
+        return parsed.steps || parsed.scenes || parsed.frames || parsed.content || parsed.markdown || parsed.text || parsed.data?.content || candidate
+      }
+    } catch {
+      // 非 JSON 文本按普通分镜脚本处理。
+    }
+    return candidate
+  }
+
+  for (let index = 0; index < 3; index += 1) {
+    const unwrapped = unwrap(value)
+    if (Array.isArray(unwrapped)) {
+      return unwrapped.map((step, stepIndex) => {
+        const title = step?.title || step?.name || step?.scene || `步骤 ${stepIndex + 1}`
+        const body = step?.content || step?.description || step?.action || step?.text || ''
+        return `## 步骤 ${stepIndex + 1}：${title}\n${typeof body === 'string' ? body : JSON.stringify(body)}`
+      }).join('\n\n')
+    }
+    const next = String(unwrapped || '').trim()
+    if (next === value) break
+    value = next
+  }
+
+  return value
+    .replace(/^```(?:json|markdown)?\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .replace(/\\n/g, '\n')
+    .replace(/\\"/g, '"')
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
+    .replace(/\u0000/g, '')
+    .trim()
 }
 
 function renderMarkdown(text) {
@@ -531,15 +843,26 @@ function downloadContent() {
   URL.revokeObjectURL(url)
 }
 
-function downloadPresentation() {
+async function downloadPresentation() {
   if (!resource.value?.id) return
-  const url = `/api/resources/${resource.value.id}/presentation/download?user_id=${encodeURIComponent(props.userId || '')}`
-  const link = document.createElement('a')
-  link.href = url
-  link.download = `${resource.value.title || 'learning-resource'}.pptx`
-  document.body.appendChild(link)
-  link.click()
-  link.remove()
+  try {
+    const data = await api.downloadPresentation(resource.value.id, props.userId)
+    const blob = data instanceof Blob
+      ? data
+      : new Blob([data], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${resource.value.title || 'learning-resource'}.pptx`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 0)
+    ElMessage.success('PPT 已开始下载')
+  } catch (error) {
+    console.error(error)
+    ElMessage.error('PPT 下载失败，请稍后重试或重新生成课件')
+  }
 }
 
 async function markAsRead() {
@@ -613,12 +936,17 @@ async function removeResource() {
 }
 
 function onClosed() {
+  stopAnimationDemo()
   resource.value = null
   fullContent.value = ''
   mermaidSvg.value = ''
   workflowLogs.value = []
   presentationIndex.value = 0
   presentationFullscreen.value = false
+  animationIndex.value = 0
+  mindMapExpanded.value = true
+  codeGuideVisible.value = false
+  relatedKnowledgeVisible.value = false
   exitTicketPreparing.value = false
   exitTicketReady.value = false
   exitTicketError.value = ''
@@ -648,6 +976,41 @@ function onClosed() {
   min-height: 34px;
   padding: 0 12px;
   font-size: 0.76rem;
+}
+
+.related-knowledge-panel,
+.code-guide {
+  margin: 0 0 14px;
+  padding: 13px 15px;
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+}
+
+.related-knowledge-panel div {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  flex-wrap: wrap;
+}
+
+.related-knowledge-panel span,
+.code-guide strong {
+  color: var(--ink-faint);
+  font-size: 0.76rem;
+}
+
+.related-knowledge-panel strong {
+  color: var(--ink-strong);
+  font-size: 0.84rem;
+}
+
+.related-knowledge-panel p,
+.code-guide p {
+  margin: 7px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+  line-height: 1.65;
 }
 
 .btn-text.danger {
@@ -826,6 +1189,42 @@ function onClosed() {
   line-height: 1.6;
 }
 
+.mindmap-collapsed-note {
+  margin: 0;
+  padding: 18px;
+  color: var(--ink-soft);
+  text-align: center;
+  background: var(--surface-muted);
+  border: 1px dashed var(--line-default);
+  border-radius: var(--radius-sm);
+}
+
+.mindmap-outline {
+  display: grid;
+  gap: 6px;
+  padding: 16px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-sm);
+}
+
+.mindmap-outline div {
+  position: relative;
+  min-height: 24px;
+  color: var(--ink-default);
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
+.mindmap-outline span {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--brand-500);
+}
+
 .mermaid-svg {
   width: max-content;
   min-width: 100%;
@@ -908,7 +1307,7 @@ function onClosed() {
   font-size: 0.8rem;
 }
 
-.media-placeholder {
+.animation-notice {
   display: flex;
   gap: 12px;
   align-items: center;
@@ -920,10 +1319,47 @@ function onClosed() {
   color: var(--success-500);
 }
 
-.media-placeholder p {
+.animation-notice strong {
+  display: block;
+  color: var(--ink-strong);
+  font-size: 0.88rem;
+}
+
+.animation-notice p {
   margin: 4px 0 0;
   color: var(--ink-soft);
   font-size: 0.78rem;
+}
+
+.animation-step {
+  min-height: 260px;
+  padding: 18px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-md);
+}
+
+.animation-step > span {
+  display: inline-flex;
+  margin-bottom: 8px;
+  color: var(--primary-600);
+  font-size: 0.76rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.animation-step h3 {
+  margin: 0 0 14px;
+  color: var(--ink-strong);
+  font-size: 1rem;
+}
+
+.animation-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 14px;
 }
 
 .presentation-render {

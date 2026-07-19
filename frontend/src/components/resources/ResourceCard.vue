@@ -23,12 +23,31 @@
       <p>{{ preview || '暂无内容预览' }}</p>
     </div>
 
+    <dl class="resource-context">
+      <div v-if="sourcePath">
+        <dt>关联路径</dt>
+        <dd>{{ sourcePath }}</dd>
+      </div>
+      <div v-if="relatedKnowledge">
+        <dt>关联知识</dt>
+        <dd>{{ relatedKnowledge }}</dd>
+      </div>
+      <div>
+        <dt>生成依据</dt>
+        <dd>{{ resource.generation_reason || evidenceLabel }}</dd>
+      </div>
+    </dl>
+
     <div class="resource-evidence">
       <span>{{ evidenceLabel }}</span>
     </div>
 
     <div class="resource-card-footer">
       <span class="resource-time">{{ resource.estimated_minutes || 5 }} 分钟</span>
+      <div class="resource-progress" aria-label="学习进度">
+        <span>{{ Number(resource.progress_percent || 0) }}%</span>
+        <el-progress :percentage="Number(resource.progress_percent || 0)" :show-text="false" :stroke-width="5" />
+      </div>
       <div class="resource-actions">
         <button type="button" class="btn-text" @click="$emit('detail', resource)">详情</button>
         <button
@@ -70,6 +89,12 @@ const type = computed(() => typeMeta(props.resource.resource_type))
 const status = computed(() => statusMeta(props.resource.learning_status))
 const preview = computed(() => resourcePreviewText(props.resource))
 const evidenceLabel = computed(() => resourceEvidenceLabel(props.resource))
+const sourcePath = computed(() => props.resource.source_path || props.resource.subject || '')
+const relatedKnowledge = computed(() => (props.resource.related_knowledge_points || props.resource.tags || [])
+  .map(item => String(item || '').trim())
+  .filter(Boolean)
+  .slice(0, 3)
+  .join('、'))
 </script>
 
 <style scoped>
@@ -186,6 +211,33 @@ const evidenceLabel = computed(() => resourceEvidenceLabel(props.resource))
   color: var(--brand-700);
 }
 
+.resource-context {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+
+.resource-context div {
+  display: grid;
+  gap: 2px;
+}
+
+.resource-context dt {
+  color: var(--ink-faint);
+  font-size: .67rem;
+}
+
+.resource-context dd {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: .72rem;
+  line-height: 1.45;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
 .resource-card-footer {
   display: flex;
   justify-content: space-between;
@@ -198,6 +250,22 @@ const evidenceLabel = computed(() => resourceEvidenceLabel(props.resource))
 .resource-time {
   color: var(--ink-faint);
   font-size: 0.72rem;
+}
+
+.resource-progress {
+  display: grid;
+  grid-template-columns: 28px minmax(52px, 1fr);
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 92px;
+  max-width: 132px;
+}
+
+.resource-progress span {
+  color: var(--ink-faint);
+  font-size: .68rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .resource-actions {
