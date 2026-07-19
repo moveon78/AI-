@@ -137,6 +137,9 @@
           @keyup.enter="loadResources"
           @clear="loadResources"
         />
+        <button type="button" class="btn-secondary recycle-trigger" @click="openRecycleBin">
+          回收站<span v-if="recycleItems.length"> {{ recycleItems.length }}</span>
+        </button>
       </div>
     </section>
 
@@ -203,13 +206,30 @@
       @updated="loadResources"
       @deleted="onResourceDeleted"
     />
+
+    <el-drawer v-model="recycleVisible" title="资源回收站" size="min(420px, 92vw)">
+      <p class="recycle-hint">已删除资源会保留在这里，可恢复；永久删除后无法找回。</p>
+      <div v-loading="recycleLoading" class="recycle-list">
+        <article v-for="item in recycleItems" :key="item.id" class="recycle-item">
+          <div>
+            <strong>{{ item.title }}</strong>
+            <p>{{ typeMeta(item.resource_type).label }} · {{ item.subject || '未分类科目' }} · 删除于 {{ formatRecycleTime(item.deleted_at) }}</p>
+          </div>
+          <div class="recycle-actions">
+            <button type="button" class="btn-secondary" @click="restoreRecycleItem(item)">恢复</button>
+            <button type="button" class="btn-text danger" @click="purgeRecycleItem(item)">永久删除</button>
+          </div>
+        </article>
+        <el-empty v-if="!recycleLoading && recycleItems.length === 0" description="回收站为空" :image-size="56" />
+      </div>
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '../api'
 import MetricStrip from '../components/ui/MetricStrip.vue'
 import { StarBorder } from '../components/bits'
@@ -264,6 +284,9 @@ const collapsedGroups = ref(new Set(['related', 'other', 'done']))
 const requestedResourceOpened = ref(false)
 const stagePreparing = ref(false)
 const stagePreparationError = ref('')
+const recycleVisible = ref(false)
+const recycleLoading = ref(false)
+const recycleItems = ref([])
 
 const ongoingResources = computed(() =>
   resources.value.filter((item) => item.learning_status !== 'completed')
@@ -634,7 +657,59 @@ function startPrimaryLearning() {
 
 function onResourceDeleted() {
   selectedResource.value = null
-  loadResources()
+  void Promise.all([loadResources(), loadRecycleBin()])
+}
+
+function formatRecycleTime(value) {
+  if (!value) return '刚刚'
+  const time = new Date(value)
+  return Number.isNaN(time.getTime()) ? String(value) : time.toLocaleString('zh-CN', { hour12: false })
+}
+
+async function loadRecycleBin() {
+  recycleLoading.value = true
+  try {
+    const data = await api.getResourceTrash(user.value.id)
+    recycleItems.value = data.resources || []
+  } catch (error) {
+    if (recycleVisible.value) ElMessage.error(error?.response?.data?.detail || '回收站加载失败')
+  } finally {
+    recycleLoading.value = false
+  }
+}
+
+async function openRecycleBin() {
+  recycleVisible.value = true
+  await loadRecycleBin()
+}
+
+async function restoreRecycleItem(item) {
+  try {
+    await api.restoreResource(item.id, user.value.id)
+    ElMessage.success('资源已恢复')
+    await Promise.all([loadRecycleBin(), loadResources()])
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '恢复失败')
+  }
+}
+
+async function purgeRecycleItem(item) {
+  try {
+    await ElMessageBox.confirm(`永久删除「${item.title}」后将无法恢复，是否继续？`, '永久删除确认', {
+      confirmButtonText: '永久删除',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
+  try {
+    await api.purgeResource(item.id, user.value.id)
+    ElMessage.success('资源已永久删除')
+    await loadRecycleBin()
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '永久删除失败')
+  }
 }
 
 function goStagePractice() {
@@ -821,6 +896,7 @@ async function onGenerateSubmit(payload) {
       profile: profileData,
       difficulty: payload.difficulty,
       subject: payload.subject,
+      presentation_template: payload.presentation_template,
       document_ids: documentIdFromQuery.value ? [documentIdFromQuery.value] : []
     })
     ElMessage.success(`${typeMeta(payload.resource_type).label}已生成！`)
@@ -993,6 +1069,56 @@ async function onGenerateSubmit(payload) {
 .toolbar-controls .el-input {
   width: min(240px, 100%);
   flex: 1 1 180px;
+}
+
+.recycle-trigger {
+  white-space: nowrap;
+}
+
+.recycle-hint {
+  margin: 0 0 14px;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+
+.recycle-list {
+  display: grid;
+  gap: 10px;
+  min-height: 100px;
+}
+
+.recycle-item {
+  display: grid;
+  gap: 11px;
+  padding: 14px;
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+}
+
+.recycle-item strong {
+  display: block;
+  color: var(--ink-strong);
+  line-height: 1.5;
+}
+
+.recycle-item p {
+  margin: 5px 0 0;
+  color: var(--ink-faint);
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+
+.recycle-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.recycle-actions .danger {
+  color: var(--danger-500);
 }
 
 /* Flat list */

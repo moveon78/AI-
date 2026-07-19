@@ -54,6 +54,8 @@ def extract_json_object(text: str):
 
 
 def normalize_resource_content(resource_type: str, content):
+    if resource_type == "presentation_deck":
+        return normalize_presentation_content(content)
     if resource_type == "lecture_doc":
         if isinstance(content, dict):
             return normalize_resource_content(resource_type, content.get("content", ""))
@@ -75,6 +77,45 @@ def normalize_resource_content(resource_type: str, content):
     if isinstance(content, (dict, list)):
         return json.dumps(content, ensure_ascii=False, indent=2)
     return str(content or "")
+
+
+def normalize_presentation_content(content, topic: str = "当前知识点") -> str:
+    """Keep PPT resources as a compact, exportable slide payload."""
+    value = content
+    if isinstance(value, str):
+        value = extract_json_object(value) or value
+    slides = value.get("slides") if isinstance(value, dict) else None
+    normalized = []
+    if isinstance(slides, list):
+        for index, item in enumerate(slides[:8]):
+            item = item if isinstance(item, dict) else {"title": str(item)}
+            bullets = item.get("bullets") or []
+            if not isinstance(bullets, list):
+                bullets = [bullets]
+            normalized.append({
+                "layout": "cover" if index == 0 else "content",
+                "title": str(item.get("title") or f"{topic} · 要点 {index + 1}")[:60],
+                "subtitle": str(item.get("subtitle") or "")[:100],
+                "bullets": [str(point).strip()[:160] for point in bullets if str(point).strip()][:6],
+                "note": str(item.get("note") or item.get("speaker_note") or "先理解条件与关系，再通过例子检查结论。")[:260],
+                "example": str(item.get("example") or "")[:260],
+            })
+    if not normalized:
+        normalized = [
+            {"layout": "cover", "title": f"{topic} 学习课件", "subtitle": "根据当前学习状态生成", "bullets": ["明确本课学习目标"], "note": "先建立整体问题，再进入关键知识点。", "example": ""},
+            {"title": "核心概念", "bullets": [f"说明 {topic} 要解决的问题", "识别适用条件与边界", "把概念和实际题目对应起来"], "note": "用自己的话复述概念。", "example": "从一道基础题开始验证。"},
+            {"title": "方法与练习", "bullets": ["按条件—推导—检查完成问题", "记录常见误区", "用专项练习检验理解"], "note": "完成后回到练习中心巩固。", "example": "先做一题，再核对解析。"},
+            {"title": "总结与延伸", "bullets": ["回顾关键条件", "整理易错点", "查看关联资料来源"], "note": "把不确定的问题加入复盘。", "example": ""},
+        ]
+    elif len(normalized) < 3:
+        supplements = [
+            {"title": "核心概念", "bullets": [f"说明 {topic} 要解决的问题", "识别适用条件与边界", "把概念和实际题目对应起来"], "note": "用自己的话复述概念。", "example": "从一道基础题开始验证。"},
+            {"title": "方法与练习", "bullets": ["按条件—推导—检查完成问题", "记录常见误区", "用专项练习检验理解"], "note": "完成后回到练习中心巩固。", "example": "先做一题，再核对解析。"},
+            {"title": "总结与延伸", "bullets": ["回顾关键条件", "整理易错点", "查看关联资料来源"], "note": "把不确定的问题加入复盘。", "example": ""},
+        ]
+        normalized.extend(supplements[: 3 - len(normalized)])
+    normalized[0]["layout"] = "cover"
+    return json.dumps({"slides": normalized}, ensure_ascii=False)
 
 
 def lecture_content_is_usable(content: str) -> bool:
@@ -335,6 +376,7 @@ class ResourceAgent:
 4. reading_material - 拓展阅读材料：推荐相关的学习资料、文章摘要和链接建议
 5. code_example - 代码实操案例：生成可运行的代码示例，带详细注释（适用于编程相关科目）
 6. animation_script - 教学动画分镜：描述可视化教学步骤的脚本
+7. presentation_deck - 可编辑 PPT 学习课件：输出包含 slides 的 JSON 对象
 
 输出格式必须是严格JSON：
 {"type":"资源类型","title":"标题","content":"内容（Markdown/Mermaid/JSON等）","tags":["标签1","标签2"],"difficulty":"easy|medium|hard","estimated_minutes":数字}
@@ -563,6 +605,10 @@ class ResourceAgent:
                 "只输出可直接渲染的 Markdown 分镜，必须包含3-6个以“### 镜头”开头的镜头，每镜写画面、旁白和教学目的。",
                 1500,
             ),
+            "presentation_deck": (
+                "只输出 JSON 对象：{\"slides\":[{\"title\":\"页标题\",\"subtitle\":\"副标题\",\"bullets\":[\"要点\"],\"note\":\"学习提示\",\"example\":\"示例\"}]}。生成 5-8 页，首页封面、末页总结与资料来源。不要输出 Markdown 或代码围栏。",
+                2200,
+            ),
         }
         instruction, token_limit = prompts.get(
             resource_type,
@@ -608,6 +654,8 @@ class ResourceAgent:
                 f"### 镜头 {index}\n\n- 画面：展示{topic}的{'问题情境' if index == 1 else '关键步骤' if index == 2 else '结果检查'}。\n- 旁白：引导学生观察并说明依据。\n- 教学目的：{'建立问题意识' if index == 1 else '理解方法' if index == 2 else '检查迁移'}。"
                 for index in range(1, 4)
             )
+        elif resource_type == "presentation_deck":
+            content = normalize_presentation_content(content, topic)
         return {
             "type": resource_type,
             "title": topic,

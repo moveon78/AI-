@@ -55,6 +55,16 @@
         />
       </label>
 
+      <label v-if="localType === 'presentation_deck'" class="field">
+        <span>PPT 模板</span>
+        <el-select v-model="localTemplate" class="field-full">
+          <el-option label="经典蓝" value="classic" />
+          <el-option label="薄荷绿" value="mint" />
+          <el-option label="深色科技" value="dark" />
+          <el-option label="暖色讲义" value="warm" />
+        </el-select>
+      </label>
+
       <p v-if="documentId" class="doc-hint">
         将引用上传资料 #{{ documentId }} 作为生成上下文
       </p>
@@ -92,6 +102,7 @@ const localType = ref(props.resourceType)
 const localSubject = ref(props.subject)
 const localDifficulty = ref(props.difficulty)
 const localTopic = ref(props.topic)
+const localTemplate = ref('classic')
 
 watch(
   () => props.modelValue,
@@ -101,6 +112,7 @@ watch(
       localSubject.value = props.subject || ''
       localDifficulty.value = props.difficulty || 'medium'
       localTopic.value = props.topic || ''
+      localTemplate.value = 'classic'
     }
   }
 )
@@ -117,7 +129,8 @@ function submit() {
     resource_type: localType.value,
     subject: localSubject.value.trim(),
     difficulty: localDifficulty.value,
-    topic: localTopic.value.trim()
+    topic: localTopic.value.trim(),
+    presentation_template: localType.value === 'presentation_deck' ? localTemplate.value : undefined
   })
 }
 </script>

@@ -59,12 +59,24 @@
     <!-- C. Graph + insight -->
     <section v-if="selectedCourse || loading" class="graph-layout">
       <div class="graph-stage section-card">
+        <div class="graph-view-switch" role="tablist" aria-label="图谱视图">
+          <span>课程知识图谱</span>
+          <div><button type="button" :class="{ active: graphViewMode === '3d' }" @click="graphViewMode = '3d'">3D 星系</button><button type="button" :class="{ active: graphViewMode === '2d' }" @click="graphViewMode = '2d'">2D 结构</button></div>
+        </div>
         <KnowledgeSphere
+          v-if="graphViewMode === '3d'"
           :nodes="graphNodes"
           :links="graphLinks"
           :active-node-id="activeNode?.id || ''"
           :title="selectedCourse?.title || '课程知识图谱'"
           :subtitle="graphSubtitle"
+          @select="handleNodeSelect"
+        />
+        <KnowledgeGraph2D
+          v-else
+          :nodes="graphNodes"
+          :links="graphLinks"
+          :active-node-id="activeNode?.id || ''"
           @select="handleNodeSelect"
         />
       </div>
@@ -253,6 +265,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import KnowledgeSphere from '../components/KnowledgeSphere.vue'
+import KnowledgeGraph2D from '../components/KnowledgeGraph2D.vue'
 import MetricStrip from '../components/ui/MetricStrip.vue'
 import { buildResourceRoute } from '../utils/learningContext'
 
@@ -273,6 +286,7 @@ const graphNodes = ref([])
 const graphLinks = ref([])
 const activeNode = ref(null)
 const drawerVisible = ref(false)
+const graphViewMode = ref('3d')
 const nodeInsights = ref([])
 const progressLegend = [
   { key: 'unstarted', label: '未开始', color: '#8a8680' },
@@ -1245,6 +1259,25 @@ function topicProgressNote(meta, point) {
   padding: 0 !important;
   overflow: hidden;
 }
+
+.graph-view-switch {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--line-default);
+  background: var(--surface-strong);
+  color: var(--ink-strong);
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.graph-view-switch > div { display: inline-flex; padding: 3px; border: 1px solid var(--line-default); border-radius: var(--radius-pill); background: var(--surface-muted); }
+.graph-view-switch button { min-height: 29px; padding: 0 10px; border: 0; border-radius: var(--radius-pill); background: transparent; color: var(--ink-soft); cursor: pointer; font-size: 0.75rem; }
+.graph-view-switch button.active { background: var(--surface-strong); color: var(--brand-700); box-shadow: var(--glass-highlight-soft); }
 
 .insight-panel {
   display: grid;

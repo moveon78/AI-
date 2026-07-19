@@ -4,7 +4,8 @@ export const RESOURCE_TYPES = [
   { value: 'practice_questions', label: '练习题目', short: '题目', tag: 'warning' },
   { value: 'code_example', label: '代码案例', short: '代码', tag: 'danger' },
   { value: 'reading_material', label: '拓展阅读', short: '阅读', tag: 'info' },
-  { value: 'animation_script', label: '动画分镜', short: '动画', tag: 'success' }
+  { value: 'animation_script', label: '动画分镜', short: '动画', tag: 'success' },
+  { value: 'presentation_deck', label: 'PPT 学习课件', short: 'PPT', tag: 'primary' }
 ]
 
 export const DIFF_MAP = { easy: 'success', medium: 'warning', hard: 'danger' }

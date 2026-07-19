@@ -21,29 +21,25 @@
           <p class="hero-summary">{{ diagnosisSummary }}</p>
         </div>
         <div class="hero-actions">
-          <button type="button" class="btn-secondary" :disabled="loading" @click="restartProfile">
-            {{ loading ? '处理中…' : '重新初始化' }}
-          </button>
-          <button type="button" class="btn-text" @click="$router.push('/home')">今日任务</button>
-          <button type="button" class="btn-text" @click="$router.push('/analytics')">学习分析</button>
-          <button type="button" class="btn-text" @click="$router.push('/resources/manage')">上传资料</button>
+          <button type="button" class="btn-primary" :disabled="loading" @click="openPortraitDialog">继续完善画像</button>
+          <button type="button" class="btn-secondary" :disabled="loading" @click="refreshPortrait">检查更新</button>
+          <button type="button" class="btn-text" @click="exportPortrait">导出 Markdown</button>
         </div>
       </div>
-      <MetricStrip :items="summaryMetrics" />
     </section>
 
-    <!-- B. Six-dimension portrait -->
+    <!-- B. Portrait dimensions -->
     <section class="section-card portrait-section">
       <header class="block-head">
         <div>
           <h3>学习画像</h3>
-          <p class="sub">六维速览 · 已识别 {{ resolvedDimensionCount }}/6</p>
+          <p class="sub">{{ resolvedDimensionCount }}/8 个维度已有结论；已确认信息不会被单次学习行为直接覆盖。</p>
         </div>
       </header>
       <div class="dim-grid">
         <article
-          v-for="item in portraitCards"
-          :key="item.label"
+          v-for="item in portraitDimensions"
+          :key="item.key"
           class="dim-item"
           :class="[item.tone, { filled: item.filled }]"
         >
@@ -52,13 +48,18 @@
           </div>
           <span class="dim-label">{{ item.label }}</span>
           <strong>{{ item.value }}</strong>
-          <small>{{ item.hint }}</small>
+          <small>{{ item.evidence }}</small>
+          <small>可信度 {{ item.confidence }}% · {{ item.confirmed ? '已确认' : '待确认' }}</small>
+          <div class="dimension-actions">
+            <button v-if="!item.confirmed && item.filled" type="button" class="btn-text" @click="confirmDimension(item)">确认</button>
+            <button type="button" class="btn-text" @click="editDimension(item)">修改</button>
+          </div>
         </article>
       </div>
     </section>
 
     <!-- C + D. Insight rail + diagnosis chat -->
-    <section class="profile-layout">
+    <section v-if="false" class="profile-layout">
       <aside class="insight-panel section-card">
         <div class="insight-block">
           <h3>系统总结</h3>
@@ -196,15 +197,53 @@
         </div>
       </section>
     </section>
+
+    <section class="profile-management section-card">
+      <div class="management-block">
+        <div>
+          <h3>画像联动</h3>
+          <p>学习路径、资源、AI 辅导和复盘会读取已确认或高可信的画像结论。</p>
+        </div>
+        <div class="recommendation-list">
+          <button v-for="item in portraitRecommendations" :key="item.label" type="button" class="recommendation-item" @click="$router.push(item.path)">
+            <strong>{{ item.label }}</strong><span>{{ item.description }}</span>
+          </button>
+        </div>
+      </div>
+      <div class="management-block history-block">
+        <div><h3>更新依据与历史</h3><p>自动推断和手动确认都会留下记录，未覆盖的建议也会保留。</p></div>
+        <article v-for="item in portraitHistory.slice(0, 5)" :key="`${item.at}-${item.dimension}`" class="history-item">
+          <strong>{{ portraitLabel(item.dimension) }}</strong><span>{{ item.reason || '画像更新' }}</span><small>{{ formatDateTime(item.at) }}{{ item.applied === false ? ' · 已保留为建议' : '' }}</small>
+        </article>
+        <p v-if="!portraitHistory.length" class="empty-note">完成一次画像对话或学习活动后，这里会显示更新依据。</p>
+      </div>
+      <div class="management-block privacy-block">
+        <div><h3>隐私与控制</h3><p>你可以控制行为更新和模块个性化读取。</p></div>
+        <label><span><strong>画像自动更新</strong><small>根据练习、错题、复盘、资源、AI 问答和路径完成情况补充未确认维度。</small></span><el-switch v-model="portraitSettings.auto_update" @change="saveSettings" /></label>
+        <label><span><strong>个性化推荐</strong><small>允许学习模块读取画像结论。</small></span><el-switch v-model="portraitSettings.personalized_recommendations" @change="saveSettings" /></label>
+        <button type="button" class="btn-text danger" @click="resetPortrait">重置画像</button>
+      </div>
+    </section>
+
+    <el-drawer v-model="portraitDrawerVisible" title="完善学习画像" direction="rtl" size="min(560px, 94vw)" :close-on-click-modal="false" @opened="scrollToBottom">
+      <div class="portrait-dialog-intro"><span>一次只回答一个问题</span><h3>第 {{ dialogueTurns + 1 }} 轮画像对话</h3><p>对话进度会保存；你也可以随时修改或确认任意维度。</p></div>
+      <div class="chat-card portrait-chat-drawer">
+        <div class="chat-messages" ref="msgContainer">
+          <div v-for="(msg, i) in messages" :key="i" class="chat-msg" :class="msg.role"><div class="msg-avatar"><span v-if="msg.role === 'assistant'">AI</span><span v-else>我</span></div><div class="msg-bubble" v-html="renderMarkdown(msg.content)"></div></div>
+          <div v-if="loading" class="chat-msg assistant"><div class="msg-avatar"><span>AI</span></div><div class="msg-bubble typing"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div></div>
+        </div>
+        <div class="chat-input-row"><el-input v-model="inputMsg" placeholder="用自己的话回答即可，也可以补充或修正已有结论。" @keyup.enter="sendMessage" :disabled="loading" size="large" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" /><el-button type="primary" @click="sendMessage" :loading="loading" size="large">提交本题</el-button></div>
+        <div v-if="suggestedQuestions.length" class="quick-questions"><span class="dim-label">下一题：</span><el-button v-for="(q, i) in suggestedQuestions.slice(0, 1)" :key="i" size="small" round @click="usePrompt(q)">{{ q }}</el-button></div>
+      </div>
+    </el-drawer>
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
-import MetricStrip from '../components/ui/MetricStrip.vue'
 import ThemePicker from '../components/ui/ThemePicker.vue'
 import { CountUp } from '../components/bits'
 import { useTheme } from '../composables/useTheme'
@@ -226,6 +265,8 @@ const completeness = ref(0)
 const suggestedQuestions = ref([])
 const msgContainer = ref(null)
 const stats = ref({ total_questions: 0, accuracy: 0 })
+const portraitDrawerVisible = ref(false)
+const portraitSettings = ref({ auto_update: true, personalized_recommendations: true })
 
 const displayName = computed(() => user.value.username || '学习者')
 const userInitial = computed(() => (displayName.value || '学')[0])
@@ -247,7 +288,27 @@ const profileSummary = computed(() => ({
   goalOrientation: currentProfile.value?.goal_orientation || '待了解',
 }))
 
-const portraitCards = computed(() => [
+const portraitDimensions = computed(() => {
+  const dimensions = currentProfile.value?.portrait_dimensions || {}
+  const palette = [
+    ['knowledge_base', '知识基础', 'Reading', 'tone-blue'], ['cognitive_style', '认知风格', 'Compass', 'tone-violet'],
+    ['learning_pace', '学习节奏', 'Timer', 'tone-teal'], ['goal_orientation', '学习目标', 'Flag', 'tone-amber'],
+    ['error_tendency', '易错倾向', 'Warning', 'tone-rose'], ['explanation_preference', '讲解偏好', 'ChatDotRound', 'tone-sky'],
+    ['resource_preference', '资源偏好', 'Files', 'tone-blue'], ['study_time', '学习时间', 'Clock', 'tone-violet']
+  ]
+  return palette.map(([key, label, icon, tone]) => {
+    const entry = dimensions[key] || {}
+    const value = entry.value || '待了解'
+    return {
+      key, label, icon, tone, value, confirmed: Boolean(entry.confirmed),
+      confidence: Math.round(Number(entry.confidence || 0) * 100),
+      evidence: entry.evidence?.[0] || '等待更多学习依据',
+      filled: value !== '待了解'
+    }
+  })
+})
+
+const legacyPortraitCards = computed(() => [
   {
     label: '知识基础',
     icon: 'Reading',
@@ -298,8 +359,10 @@ const portraitCards = computed(() => [
   },
 ])
 
-const resolvedDimensionCount = computed(() => portraitCards.value.filter(item => item.filled).length)
+const resolvedDimensionCount = computed(() => portraitDimensions.value.filter(item => item.filled).length)
 const dialogueTurns = computed(() => messages.value.filter(item => item.role === 'user').length)
+const portraitHistory = computed(() => currentProfile.value?.portrait_history || [])
+const portraitRecommendations = computed(() => currentProfile.value?.recommendations || [])
 
 const summaryMetrics = computed(() => [
   { label: '完整度', value: completenessPercent.value, unit: '%' },
@@ -343,7 +406,7 @@ const starterPrompts = computed(() => {
 })
 
 onMounted(async () => {
-  await Promise.all([loadProfileAndHistory(), loadStats()])
+  await loadProfileAndHistory()
 })
 
 async function loadProfileAndHistory() {
@@ -353,6 +416,7 @@ async function loadProfileAndHistory() {
     if (res.exists && res.profile) {
       currentProfile.value = res.profile
       completeness.value = res.profile.profile_completeness || 0
+      portraitSettings.value = { auto_update: true, personalized_recommendations: true, ...(res.profile.portrait_settings || {}) }
       messages.value = res.profile.chat_history?.length
         ? res.profile.chat_history.map(normalizeAssistantMessage)
         : [{ role: 'assistant', content: '继续补充画像：最近哪里最吃力？' }]
@@ -380,6 +444,7 @@ async function loadProfileOnly() {
     if (res.exists && res.profile) {
       currentProfile.value = res.profile
       completeness.value = res.profile.profile_completeness || 0
+      portraitSettings.value = { auto_update: true, personalized_recommendations: true, ...(res.profile.portrait_settings || {}) }
     }
   } catch {}
 }
@@ -431,6 +496,108 @@ async function restartProfile() {
   }
 }
 
+function openPortraitDialog() {
+  portraitDrawerVisible.value = true
+}
+
+async function refreshPortrait() {
+  try {
+    const result = await api.refreshProfile(user.value.id)
+    currentProfile.value = result.profile
+    completeness.value = result.profile.profile_completeness || 0
+    portraitSettings.value = { auto_update: true, personalized_recommendations: true, ...(result.profile.portrait_settings || {}) }
+    ElMessage.success('已根据最新学习记录检查画像')
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '画像更新失败')
+  }
+}
+
+async function confirmDimension(item) {
+  try {
+    const result = await api.confirmProfileDimension(user.value.id, item.key)
+    currentProfile.value = result.profile
+    completeness.value = result.profile.profile_completeness || 0
+    ElMessage.success('已确认，系统会保护这项结论')
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '确认失败')
+  }
+}
+
+async function editDimension(item) {
+  try {
+    const { value } = await ElMessageBox.prompt(`填写“${item.label}”的当前结论`, '修改学习画像', {
+      inputValue: item.value === '待了解' ? '' : item.value,
+      confirmButtonText: '保存并确认', cancelButtonText: '取消', inputPattern: /\S/,
+      inputErrorMessage: '请输入画像结论'
+    })
+    const result = await api.updateProfileDimension(user.value.id, item.key, { value, confirmed: true })
+    currentProfile.value = result.profile
+    completeness.value = result.profile.profile_completeness || 0
+    ElMessage.success('画像已更新并确认')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error('保存画像失败')
+  }
+}
+
+async function saveSettings() {
+  try {
+    const result = await api.updateProfileSettings(user.value.id, portraitSettings.value)
+    currentProfile.value = result.profile
+    portraitSettings.value = { auto_update: true, personalized_recommendations: true, ...(result.profile.portrait_settings || {}) }
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '设置保存失败')
+  }
+}
+
+async function exportPortrait() {
+  try {
+    const result = await api.exportProfile(user.value.id)
+    const profile = result.profile || {}
+    const dimensions = profile.portrait_dimensions || {}
+    const lines = [
+      `# ${displayName.value}的学习画像`, '',
+      `- 导出时间：${formatDateTime(result.exported_at)}`,
+      `- 画像完整度：${Math.round(Number(profile.profile_completeness || 0) * 100)}%`,
+      '', '## 画像维度', ''
+    ]
+    portraitDimensions.value.forEach((item) => {
+      const entry = dimensions[item.key] || {}
+      lines.push(`### ${item.label}`, `- 当前结论：${entry.value || '待了解'}`, `- 判断依据：${(entry.evidence || []).join('；') || '暂无'}`, `- 可信程度：${Math.round(Number(entry.confidence || 0) * 100)}%`, `- 用户确认：${entry.confirmed ? '是' : '否'}`, '')
+    })
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `学习画像-${new Date().toISOString().slice(0, 10)}.md`
+    link.click()
+    URL.revokeObjectURL(url)
+    ElMessage.success('Markdown 画像报告已导出')
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '导出失败')
+  }
+}
+
+async function resetPortrait() {
+  try {
+    await ElMessageBox.confirm('重置后会清空画像结论和对话进度，并暂时关闭自动更新。是否继续？', '重置学习画像', {
+      confirmButtonText: '重置', cancelButtonText: '取消', type: 'warning'
+    })
+  } catch {
+    return
+  }
+  try {
+    const result = await api.resetProfile(user.value.id)
+    currentProfile.value = result.profile
+    completeness.value = result.profile.profile_completeness || 0
+    portraitSettings.value = { auto_update: true, personalized_recommendations: true, ...(result.profile.portrait_settings || {}) }
+    messages.value = [{ role: 'assistant', content: '画像已重置。准备好后，告诉我你当前最想解决的学习问题。' }]
+    portraitDrawerVisible.value = true
+    ElMessage.success('画像已重置，可重新开始对话构建')
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '重置失败')
+  }
+}
+
 function inferSuggestedQuestions() {
   const prompts = []
   if (!currentProfile.value?.knowledge_base) prompts.push('你现在主要学到哪一章了？')
@@ -476,6 +643,16 @@ function normalizeAssistantContent(content) {
 
 function formatPercent(value) {
   return `${Number(value || 0).toFixed(1)}%`
+}
+
+function portraitLabel(key) {
+  return portraitDimensions.value.find(item => item.key === key)?.label || (key === 'all' ? '全部画像' : '画像更新')
+}
+
+function formatDateTime(value) {
+  if (!value) return '刚刚'
+  const time = new Date(value)
+  return Number.isNaN(time.getTime()) ? String(value) : time.toLocaleString('zh-CN', { hour12: false })
 }
 
 function formatKnowledgeBase(value) {
@@ -590,13 +767,13 @@ function normalizeList(value) {
 
 .dim-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 
 .dim-item {
   position: relative;
-  min-height: 118px;
+  min-height: 184px;
   padding: 12px 12px 14px;
   background: var(--surface-base);
   border: 1px solid rgba(214, 221, 234, 0.66);
@@ -674,6 +851,103 @@ function normalizeList(value) {
   line-height: 1.5;
   font-size: 11px;
 }
+
+.dimension-actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.dimension-actions .btn-text {
+  min-height: auto;
+  padding: 0;
+  font-size: 0.72rem;
+}
+
+.profile-management {
+  display: grid;
+  grid-template-columns: 1.05fr 1.2fr 1fr;
+  gap: 16px;
+}
+
+.management-block {
+  display: grid;
+  align-content: start;
+  gap: 11px;
+  padding: 4px;
+}
+
+.management-block + .management-block {
+  padding-left: 20px;
+  border-left: 1px solid var(--line-default);
+}
+
+.management-block h3 {
+  margin: 0;
+  color: var(--ink-strong);
+  font-size: 0.96rem;
+}
+
+.management-block > div > p,
+.management-block > p {
+  margin: 5px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.77rem;
+  line-height: 1.65;
+}
+
+.recommendation-list {
+  display: grid;
+  gap: 8px;
+}
+
+.recommendation-item {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: 10px;
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-muted);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.recommendation-item:hover { border-color: var(--brand-500); }
+.recommendation-item strong { color: var(--ink-strong); font-size: 0.8rem; }
+.recommendation-item span { color: var(--ink-soft); font-size: 0.71rem; line-height: 1.45; }
+
+.history-item {
+  display: grid;
+  gap: 3px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.history-item strong { color: var(--ink-strong); font-size: 0.78rem; }
+.history-item span, .history-item small { color: var(--ink-soft); font-size: 0.72rem; line-height: 1.45; }
+
+.privacy-block label {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 0;
+}
+
+.privacy-block label strong, .privacy-block label small { display: block; }
+.privacy-block label strong { color: var(--ink-strong); font-size: 0.78rem; }
+.privacy-block label small { margin-top: 3px; color: var(--ink-soft); font-size: 0.7rem; line-height: 1.45; }
+.privacy-block .danger { justify-self: start; color: var(--danger-500); }
+
+.portrait-dialog-intro { padding: 2px 2px 14px; }
+.portrait-dialog-intro span { color: var(--brand-700); font-size: 0.75rem; }
+.portrait-dialog-intro h3 { margin: 5px 0; color: var(--ink-strong); }
+.portrait-dialog-intro p { margin: 0; color: var(--ink-soft); font-size: 0.8rem; line-height: 1.6; }
+.portrait-chat-drawer { border: 0; box-shadow: none; padding: 0; }
 
 .profile-layout {
   display: grid;

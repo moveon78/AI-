@@ -299,6 +299,12 @@ export default {
   getProfile: (userId) => api.get(`/profile/${userId}`),
   initProfile: (userId) => api.post(`/profile/${userId}/init`),
   profileChat: (userId, message) => api.post(`/profile/${userId}/chat`, { message }),
+  updateProfileDimension: (userId, dimension, data) => api.put(`/profile/${userId}/dimensions/${dimension}`, data),
+  confirmProfileDimension: (userId, dimension) => api.post(`/profile/${userId}/dimensions/${dimension}/confirm`),
+  updateProfileSettings: (userId, data) => api.patch(`/profile/${userId}/settings`, data),
+  refreshProfile: (userId) => api.post(`/profile/${userId}/refresh`),
+  exportProfile: (userId) => api.get(`/profile/${userId}/export`),
+  resetProfile: (userId) => api.post(`/profile/${userId}/reset`),
 
   tutorStream: (data) => {
     const source = new EventSourcePolyfill ? new EventSourcePolyfill('/api/tutor/stream', {
@@ -361,12 +367,27 @@ export default {
   ensureConversation: (userId, data) => api.post(`/conversations/${userId}/ensure`, data),
   getConversation: (userId, params) => api.get(`/conversations/${userId}`, { params }),
   clearConversationHistory: (userId, params) => api.delete(`/conversations/${userId}`, withSilentError({ params })),
+  createTutorKnowledgeCard: (data) => api.post('/tutor/knowledge-cards', data),
+  getTutorKnowledgeCards: (userId, params = {}) => api.get('/tutor/knowledge-cards', { params: { user_id: userId, ...params } }),
+  deleteTutorKnowledgeCard: (cardId, userId) => api.delete(`/tutor/knowledge-cards/${cardId}`, { params: { user_id: userId } }),
+  uploadTutorAttachment: (file, userId, subject = '') => {
+    const formData = new FormData()
+    formData.append('file', file)
+    formData.append('user_id', userId)
+    formData.append('subject', subject)
+    return api.post('/tutor/attachments', formData, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 })
+  },
+  getTutorAttachments: (userId) => api.get(`/tutor/attachments/${userId}`),
+  deleteTutorAttachment: (attachmentId, userId) => api.delete(`/tutor/attachments/${attachmentId}`, { params: { user_id: userId } }),
 
   generateResource: (data) => api.post('/resources/generate', data),
   getUserResources: (userId, params) => api.get(`/resources/${userId}`, { params }),
   getResourceDetail: (resourceId, userId) => api.get(`/resources/detail/${resourceId}`, { params: { user_id: userId } }),
   updateResourceProgress: (resourceId, data) => api.post(`/resources/${resourceId}/progress`, data, withSilentError()),
   deleteResource: (resourceId, userId) => api.delete(`/resources/${resourceId}`, withSilentError({ params: { user_id: userId } })),
+  getResourceTrash: (userId) => api.get(`/resources/trash/${userId}`),
+  restoreResource: (resourceId, userId) => api.post(`/resources/${resourceId}/restore`, { user_id: userId }, withSilentError()),
+  purgeResource: (resourceId, userId) => api.delete(`/resources/${resourceId}/purge`, withSilentError({ params: { user_id: userId } })),
   getWorkflowLogs: (workflowId, userId) => api.get(`/workflows/${workflowId}`, { params: { user_id: userId } }),
 
   planPath: async (data) => normalizeLearningPath(await api.post('/path/plan', data)),

@@ -24,6 +24,10 @@
       <div class="detail-actions">
         <button type="button" class="btn-secondary" @click="copyContent">复制内容</button>
         <button type="button" class="btn-secondary" @click="downloadContent">下载 Markdown</button>
+        <template v-if="resource.resource_type === 'presentation_deck'">
+          <button type="button" class="btn-secondary" @click="presentationFullscreen = true">放大预览</button>
+          <button type="button" class="btn-primary" @click="downloadPresentation">下载 PPT</button>
+        </template>
         <button type="button" class="btn-text danger" @click="removeResource">删除</button>
       </div>
 
@@ -122,6 +126,18 @@
                 </div>
               </div>
               <div class="markdown-body" v-html="renderMarkdown(fullContent)"></div>
+            </div>
+
+            <div v-else-if="resource.resource_type === 'presentation_deck'" class="presentation-render">
+              <div v-if="presentationSlides.length" class="presentation-slide">
+                <span class="presentation-page">{{ presentationIndex + 1 }} / {{ presentationSlides.length }}</span>
+                <h2>{{ presentationSlides[presentationIndex].title }}</h2>
+                <p v-if="presentationSlides[presentationIndex].subtitle">{{ presentationSlides[presentationIndex].subtitle }}</p>
+                <ul><li v-for="point in presentationSlides[presentationIndex].bullets || []" :key="point">{{ point }}</li></ul>
+                <aside v-if="presentationSlides[presentationIndex].note"><strong>学习提示</strong><span>{{ presentationSlides[presentationIndex].note }}</span></aside>
+              </div>
+              <el-empty v-else description="课件内容正在整理" :image-size="56" />
+              <div class="presentation-controls"><button type="button" class="btn-secondary" :disabled="presentationIndex === 0" @click="presentationIndex--">上一页</button><button type="button" class="btn-secondary" :disabled="presentationIndex >= presentationSlides.length - 1" @click="presentationIndex++">下一页</button></div>
             </div>
 
             <div v-else-if="fullContent" class="markdown-body" v-html="renderMarkdown(fullContent)"></div>
@@ -229,6 +245,11 @@
       </section>
     </div>
   </el-dialog>
+
+  <el-dialog v-model="presentationFullscreen" :title="resource?.title || 'PPT 预览'" fullscreen destroy-on-close>
+    <div v-if="presentationSlides.length" class="presentation-slide presentation-slide-full"><span class="presentation-page">{{ presentationIndex + 1 }} / {{ presentationSlides.length }}</span><h1>{{ presentationSlides[presentationIndex].title }}</h1><p v-if="presentationSlides[presentationIndex].subtitle">{{ presentationSlides[presentationIndex].subtitle }}</p><ul><li v-for="point in presentationSlides[presentationIndex].bullets || []" :key="point">{{ point }}</li></ul><aside v-if="presentationSlides[presentationIndex].note"><strong>学习提示</strong><span>{{ presentationSlides[presentationIndex].note }}</span></aside></div>
+    <template #footer><button type="button" class="btn-secondary" :disabled="presentationIndex === 0" @click="presentationIndex--">上一页</button><button type="button" class="btn-primary" :disabled="presentationIndex >= presentationSlides.length - 1" @click="presentationIndex++">下一页</button></template>
+  </el-dialog>
 </template>
 
 <script setup>
@@ -278,6 +299,8 @@ const fullContent = ref('')
 const mermaidSvg = ref('')
 const workflowLogs = ref([])
 const mindMapZoom = ref(1.35)
+const presentationIndex = ref(0)
+const presentationFullscreen = ref(false)
 const detailTab = ref('content')
 const loadingDetail = ref(false)
 const markingRead = ref(false)
@@ -291,6 +314,15 @@ const dialogWidth = computed(() =>
 )
 
 const practiceQuestionItems = computed(() => parsePracticeQuestions(fullContent.value))
+
+const presentationSlides = computed(() => {
+  try {
+    const payload = JSON.parse(fullContent.value || '{}')
+    return Array.isArray(payload?.slides) ? payload.slides : []
+  } catch {
+    return []
+  }
+})
 
 const isRead = computed(() => isLectureRead(resource.value))
 const isUnderstood = computed(() => isLectureUnderstood(resource.value))
@@ -381,6 +413,8 @@ async function openDetail(res) {
   mermaidSvg.value = ''
   workflowLogs.value = []
   mindMapZoom.value = 1.35
+  presentationIndex.value = 0
+  presentationFullscreen.value = false
   exitTicketPreparing.value = false
   exitTicketReady.value = false
   exitTicketError.value = ''
@@ -497,6 +531,17 @@ function downloadContent() {
   URL.revokeObjectURL(url)
 }
 
+function downloadPresentation() {
+  if (!resource.value?.id) return
+  const url = `/api/resources/${resource.value.id}/presentation/download?user_id=${encodeURIComponent(props.userId || '')}`
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${resource.value.title || 'learning-resource'}.pptx`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+}
+
 async function markAsRead() {
   if (!resource.value?.id) return null
   markingRead.value = true
@@ -548,8 +593,8 @@ async function finishAndOpenExitTicket() {
 async function removeResource() {
   if (!resource.value?.id) return
   try {
-    await ElMessageBox.confirm(`确定删除资源「${resource.value.title}」吗？`, '删除确认', {
-      confirmButtonText: '删除',
+    await ElMessageBox.confirm(`删除后可在回收站恢复资源「${resource.value.title}」。`, '移入回收站', {
+      confirmButtonText: '移入回收站',
       cancelButtonText: '取消',
       type: 'warning'
     })
@@ -559,7 +604,7 @@ async function removeResource() {
 
   try {
     await api.deleteResource(resource.value.id, props.userId)
-    ElMessage.success('资源已删除')
+    ElMessage.success('资源已移入回收站')
     emit('deleted', resource.value.id)
     emit('update:modelValue', false)
   } catch (error) {
@@ -572,6 +617,8 @@ function onClosed() {
   fullContent.value = ''
   mermaidSvg.value = ''
   workflowLogs.value = []
+  presentationIndex.value = 0
+  presentationFullscreen.value = false
   exitTicketPreparing.value = false
   exitTicketReady.value = false
   exitTicketError.value = ''
@@ -877,6 +924,128 @@ function onClosed() {
   margin: 4px 0 0;
   color: var(--ink-soft);
   font-size: 0.78rem;
+}
+
+.presentation-render {
+  display: grid;
+  gap: 14px;
+  margin-top: 8px;
+}
+
+.presentation-slide {
+  position: relative;
+  min-height: 360px;
+  overflow: hidden;
+  padding: 48px clamp(28px, 7vw, 80px) 40px;
+  border: 1px solid rgba(95, 110, 146, 0.24);
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 84% 16%, rgba(135, 168, 255, 0.42), transparent 28%),
+    linear-gradient(135deg, #f7f9ff 0%, #e9efff 100%);
+  box-shadow: 0 18px 36px rgba(41, 56, 93, 0.1);
+  color: #243452;
+}
+
+.presentation-slide::after {
+  position: absolute;
+  right: -58px;
+  bottom: -78px;
+  width: 210px;
+  height: 210px;
+  border-radius: 50%;
+  background: rgba(78, 112, 204, 0.1);
+  content: '';
+}
+
+.presentation-page {
+  position: absolute;
+  top: 18px;
+  right: 24px;
+  z-index: 1;
+  color: #61729a;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.presentation-slide h1,
+.presentation-slide h2 {
+  position: relative;
+  z-index: 1;
+  max-width: 840px;
+  margin: 0;
+  color: #1f3155;
+  line-height: 1.28;
+  font-size: clamp(1.45rem, 2.6vw, 2.35rem);
+}
+
+.presentation-slide p {
+  position: relative;
+  z-index: 1;
+  max-width: 760px;
+  margin: 16px 0 0;
+  color: #596b90;
+  line-height: 1.75;
+}
+
+.presentation-slide ul {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 11px;
+  max-width: 820px;
+  margin: 24px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.presentation-slide li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: #34496f;
+  line-height: 1.65;
+}
+
+.presentation-slide li::before {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  margin-top: 0.55em;
+  border-radius: 50%;
+  background: #5c7dd6;
+  content: '';
+}
+
+.presentation-slide aside {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  gap: 4px;
+  max-width: 720px;
+  margin-top: 26px;
+  padding: 12px 14px;
+  border-left: 3px solid #7598ee;
+  border-radius: 0 10px 10px 0;
+  background: rgba(255, 255, 255, 0.62);
+  color: #52698f;
+  font-size: 0.84rem;
+  line-height: 1.6;
+}
+
+.presentation-slide aside strong {
+  color: #304a80;
+}
+
+.presentation-controls {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.presentation-slide-full {
+  width: min(1180px, 96vw);
+  min-height: min(72vh, 720px);
+  margin: 0 auto;
 }
 
 .citation-item {

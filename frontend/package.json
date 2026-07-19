@@ -22,6 +22,7 @@
     "motion-v": "^2.3.0",
     "ogl": "^1.0.11",
     "postprocessing": "^6.39.3",
+    "pptxgenjs": "^4.0.1",
     "three": "^0.184.0",
     "vue": "^3.3.4",
     "vue-router": "^4.2.5"

@@ -39,6 +39,7 @@
           </label>
           <button type="button" class="btn-secondary" @click="openLearningPlan">查看路径</button>
           <button type="button" class="btn-text" @click="openKnowledgeGraph">知识图谱</button>
+          <button type="button" class="btn-text" @click="cardsDrawer = true">知识卡片 {{ cards.length ? `(${cards.length})` : '' }}</button>
           <button
             type="button"
             class="btn-text"
@@ -122,6 +123,12 @@
               </button>
             </div>
           </div>
+          <div class="attachment-block">
+            <div class="panel-head"><h3>辅导附件</h3><button type="button" class="btn-text panel-link" :disabled="uploadingAttachment || attachedFiles.length >= 3" @click="attachmentInput?.click()">添加</button></div>
+            <input ref="attachmentInput" class="attachment-input" type="file" accept=".png,.jpg,.jpeg,.webp,.pdf,.docx,.pptx,.md,.markdown,.txt" @change="uploadAttachment">
+            <p v-if="!attachedFiles.length" class="attachment-empty">支持图片、PDF、Word、PPT、Markdown、文本；最多 3 个、单个 8MB。</p>
+            <div v-for="file in attachedFiles" :key="file.id" class="attachment-item"><span>{{ file.file_name }}</span><em :class="file.status">{{ attachmentStatusLabel(file.status) }}</em><button type="button" class="btn-text panel-link" @click="removeAttachment(file)">移除</button></div>
+          </div>
         </div>
       </aside>
 
@@ -203,6 +210,7 @@
           >
             {{ tag }}
           </button>
+          <button type="button" class="follow-tag card-action" :disabled="streaming" @click="createKnowledgeCard">生成本轮知识卡</button>
         </div>
 
         <div class="chat-input-row">
@@ -235,6 +243,12 @@
         </div>
       </section>
     </section>
+
+    <el-drawer v-model="cardsDrawer" title="本轮知识卡片" size="420px">
+      <div class="card-drawer-actions"><el-button type="primary" :disabled="streaming || messages.length < 3" @click="createKnowledgeCard">生成知识卡</el-button><el-button :disabled="!cards.length" @click="exportKnowledgeCards">导出 Markdown</el-button></div>
+      <el-empty v-if="!cards.length" description="完成一轮问答后，可把当前窗口的全部记录概括为知识卡片。" />
+      <article v-for="card in cards" :key="card.id" class="knowledge-card-item"><div><strong>{{ card.title }}</strong><p>{{ card.summary }}</p><div class="keyword-row"><span v-for="keyword in card.keywords || []" :key="keyword">{{ keyword }}</span></div></div><el-button text type="danger" size="small" @click="deleteKnowledgeCard(card)">删除</el-button></article>
+    </el-drawer>
   </div>
 </template>
 
@@ -271,6 +285,11 @@ const linkedDocument = ref(null)
 const modelStatus = ref(null)
 const modelStatusLoading = ref(true)
 const selectedSparkModel = ref('')
+const cardsDrawer = ref(false)
+const cards = ref([])
+const attachedFiles = ref([])
+const attachmentInput = ref(null)
+const uploadingAttachment = ref(false)
 
 const latestAssistantMessage = computed(() => [...messages.value].reverse().find((msg) => msg.role === 'assistant' && msg.content))
 const tutorModeLabel = computed(() => ((stats.value.total_questions || 0) > 0 ? '进度联动' : '推荐起步'))
@@ -384,7 +403,9 @@ onMounted(async () => {
     loadProfile(),
     loadConversation(),
     loadPathContext(),
-    loadTutorModels()
+    loadTutorModels(),
+    loadTutorCards(),
+    loadTutorAttachments()
   ])
   // 科目/阶段/主题已在侧栏结构化展示，勿再自动塞进「补充说明」
   // 清理历史会话里遗留的系统模板文案
@@ -514,6 +535,22 @@ async function loadConversation() {
   } catch {}
 }
 
+async function loadTutorCards() {
+  if (!user.value.id) return
+  try {
+    const data = await api.getTutorKnowledgeCards(user.value.id)
+    cards.value = data.cards || []
+  } catch {}
+}
+
+async function loadTutorAttachments() {
+  if (!user.value.id) return
+  try {
+    const data = await api.getTutorAttachments(user.value.id)
+    attachedFiles.value = (data.attachments || []).filter(item => item.status !== 'failed').slice(0, 3)
+  } catch {}
+}
+
 async function sendMessage() {
   const msg = inputMsg.value.trim()
   if (!msg || streaming.value) return
@@ -564,6 +601,7 @@ async function sendMessage() {
       document_ids: linkedDocument.value?.id ? [linkedDocument.value.id] : [],
       scenario: 'tutor',
       title: 'AI 智能辅导',
+      attachment_ids: attachedFiles.value.map(item => item.id),
       history: messages.value.filter(item => !item.streaming).map(item => ({
         role: item.role,
         content: item.content,
@@ -615,6 +653,73 @@ function retryLastPrompt() {
 function applyPrompt(prompt) {
   inputMsg.value = prompt
   sendMessage()
+}
+
+async function uploadAttachment(event) {
+  const file = event.target?.files?.[0]
+  if (!file || uploadingAttachment.value) return
+  if (attachedFiles.value.length >= 3) return ElMessage.warning('每轮辅导最多保留 3 个附件')
+  uploadingAttachment.value = true
+  try {
+    const uploaded = await api.uploadTutorAttachment(file, user.value.id, selectedSubject.value)
+    attachedFiles.value.push(uploaded)
+    ElMessage.success(uploaded.status === 'ready' ? '附件已解析，可用于本轮辅导' : '附件已上传，正在解析与向量化')
+  } catch (error) {
+    console.error(error)
+  } finally {
+    uploadingAttachment.value = false
+    if (attachmentInput.value) attachmentInput.value.value = ''
+  }
+}
+
+async function removeAttachment(file) {
+  try {
+    await api.deleteTutorAttachment(file.id, user.value.id)
+    attachedFiles.value = attachedFiles.value.filter(item => item.id !== file.id)
+  } catch {}
+}
+
+function attachmentStatusLabel(status) {
+  return ({ ready: '可引用', processing: '解析中', uploaded: '待向量化', failed: '解析失败' })[status] || '处理中'
+}
+
+async function createKnowledgeCard() {
+  const sourceMessages = messages.value.filter(item => ['user', 'assistant'].includes(item.role) && item.content && !item.streaming)
+  if (sourceMessages.filter(item => item.role === 'user').length < 1 || sourceMessages.filter(item => item.role === 'assistant').length < 1) {
+    return ElMessage.warning('请先完成至少一轮问答')
+  }
+  try {
+    const result = await api.createTutorKnowledgeCard({ user_id: user.value.id, subject: selectedSubject.value, messages: sourceMessages })
+    cards.value.unshift(result.card)
+    cardsDrawer.value = true
+    ElMessage.success('已根据当前窗口全部问答生成知识卡片')
+  } catch (error) { console.error(error) }
+}
+
+async function deleteKnowledgeCard(card) {
+  try {
+    await api.deleteTutorKnowledgeCard(card.id, user.value.id)
+    cards.value = cards.value.filter(item => item.id !== card.id)
+  } catch {}
+}
+
+function exportKnowledgeCards() {
+  const body = ['# AI 辅导知识卡片', '', ...cards.value.flatMap(card => [
+    `## ${card.title}`,
+    '',
+    card.summary || '',
+    '',
+    `- 科目：${card.subject || '未分类'}`,
+    `- 关键词：${(card.keywords || []).join('、') || '暂无'}`,
+    `- 生成时间：${card.created_at || ''}`,
+    ''
+  ])].join('\n')
+  const url = URL.createObjectURL(new Blob([body], { type: 'text/markdown;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'AI辅导知识卡片.md'
+  link.click()
+  URL.revokeObjectURL(url)
 }
 
 function clearConversation() {
@@ -866,6 +971,11 @@ function formatPercent(value) {
   flex: 1;
   min-width: 0;
 }
+
+.attachment-block { display: grid; gap: 7px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line-default); }
+.attachment-block .panel-head { margin: 0; }.attachment-block h3 { margin: 0; }.attachment-input { display: none; }.attachment-empty { margin: 0; color: var(--ink-faint); font-size: .74rem; line-height: 1.55; }.attachment-item { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 6px; padding: 7px 8px; border: 1px solid var(--line-default); border-radius: 9px; font-size: .74rem; }.attachment-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.attachment-item em { font-style: normal; color: var(--ink-faint); }.attachment-item em.ready { color: var(--success-600, #16855b); }.attachment-item em.failed { color: var(--danger-500); }
+
+.card-drawer-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }.knowledge-card-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 14px 0; border-bottom: 1px solid var(--line-default); }.knowledge-card-item strong { color: var(--ink-strong); }.knowledge-card-item p { margin: 7px 0; color: var(--ink-soft); font-size: .86rem; line-height: 1.65; }.keyword-row { display: flex; flex-wrap: wrap; gap: 5px; }.keyword-row span { padding: 3px 7px; border-radius: 999px; color: var(--brand-700); background: var(--brand-soft); font-size: .72rem; }.card-action { color: var(--brand-700); }
 
 .topic-tag {
   display: inline-flex;
