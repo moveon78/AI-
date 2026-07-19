@@ -2,7 +2,7 @@ from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, status, Up
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from passlib.context import CryptContext
 from datetime import datetime, timedelta
 from typing import List, Optional
@@ -16,11 +16,11 @@ import re
 import uuid
 
 from database import (
-    get_db, init_db, SessionLocal, User, Question, PracticeRecord, LearningProgress,
+    get_db, init_db, SessionLocal, User, Question, QuestionBank, PracticeRecord, LearningProgress,
     StudentProfile, LearningPath, GeneratedResource, ImportRecord,
     CourseMaterial, KnowledgeChunk, AgentWorkflowLog, LearningEvaluation, ChatConversation,
     KnowledgeDocument, KnowledgeDocumentChunk, StageAssessmentAttempt, StageObjective, StageResourceBinding,
-    SubjectCategory
+    SubjectCategory, WrongQuestion, ReviewTask
 )
 from knowledge.repository import PENDING_SUBJECT
 from knowledge.subject_categories import SubjectCategoryRegistry
@@ -28,7 +28,7 @@ from question_bank_seed import ensure_extended_question_bank, backfill_question_
 from schemas import (
     UserCreate, UserLogin, UserResponse, LearningContextUpdate,
     QuestionCreate, QuestionResponse, QuestionWithAnswer,
-    PracticeSubmit, PracticeResponse,
+    PracticeSubmit, PracticeResponse, ReviewAnswerCheck, ReviewSubmit, ReviewTaskCreate,
     LearningProgressResponse
 )
 from agents.orchestrator import orchestrator
@@ -63,6 +63,18 @@ from mastery_service import (
     start_assessment as start_mastery_assessment,
     submit_assessment as submit_mastery_assessment,
 )
+from practice_service import (
+    build_question_bank_tree,
+    descendant_bank_ids,
+    ensure_question_review_task,
+    is_passing_answer,
+    serialize_question_bank,
+    serialize_review_task,
+    serialize_wrong_question,
+    submit_practice_attempt,
+    submit_review_attempt,
+)
+from question_grading import grade_question
 
 MASTERY_AI_TIMEOUT_SECONDS = 45
 _stage_prepare_locks: dict[str, asyncio.Lock] = {}
@@ -1387,14 +1399,15 @@ def normalize_question_type(value: str | None, fallback: str = "single_choice") 
         "fill": "fill_blank",
         "填空": "fill_blank",
         "填空题": "fill_blank",
-        "essay": "essay",
-        "问答": "essay",
-        "问答题": "essay",
-        "简答题": "essay",
+        "essay": "short_answer",
+        "short_answer": "short_answer",
+        "问答": "short_answer",
+        "问答题": "short_answer",
+        "简答题": "short_answer",
     }
     return aliases.get(
         text,
-        text if text in {"single_choice", "multiple_choice", "true_false", "fill_blank", "essay"} else fallback,
+        text if text in {"single_choice", "multiple_choice", "true_false", "fill_blank", "short_answer"} else fallback,
     )
 
 
@@ -2226,14 +2239,189 @@ def update_learning_context(user_id: int, body: LearningContextUpdate,
 
 # ========== 题目相关API ==========
 
+def _active_user_question_bank(db: Session, node_id: int, user_id: int) -> QuestionBank:
+    node = db.query(QuestionBank).filter(
+        QuestionBank.id == node_id,
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_(None),
+    ).first()
+    if not node:
+        raise HTTPException(status_code=404, detail="题库目录不存在或无权访问")
+    return node
+
+
+@app.get("/api/question-banks/tree")
+def get_question_bank_tree(user_id: int, db: Session = Depends(get_db)):
+    if not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+    nodes = db.query(QuestionBank).filter(
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_(None),
+    ).all()
+    node_ids = [node.id for node in nodes]
+    counts = dict(
+        db.query(Question.question_bank_id, func.count(Question.id)).filter(
+            Question.question_bank_id.in_(node_ids),
+            Question.deleted_at.is_(None),
+        ).group_by(Question.question_bank_id).all()
+    ) if node_ids else {}
+    return {"nodes": build_question_bank_tree(nodes, counts)}
+
+
+@app.get("/api/question-banks")
+def get_user_question_banks(user_id: int, db: Session = Depends(get_db)):
+    nodes = db.query(QuestionBank).filter(
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_(None),
+    ).order_by(QuestionBank.updated_at.desc()).all()
+    node_ids = [node.id for node in nodes]
+    counts = dict(
+        db.query(Question.question_bank_id, func.count(Question.id)).filter(
+            Question.question_bank_id.in_(node_ids),
+            Question.deleted_at.is_(None),
+        ).group_by(Question.question_bank_id).all()
+    ) if node_ids else {}
+    return {"banks": [serialize_question_bank(node, counts.get(node.id, 0)) for node in nodes]}
+
+
+@app.post("/api/question-banks")
+def create_question_bank(body: dict, db: Session = Depends(get_db)):
+    user_id = int(body.get("user_id") or 0)
+    name = str(body.get("name") or "").strip()
+    subject = str(body.get("subject") or "").strip()
+    node_type = str(body.get("node_type") or "bank").strip().lower()
+    if not db.query(User.id).filter(User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if not name or not subject:
+        raise HTTPException(status_code=400, detail="请填写题库名称和科目")
+    if node_type not in {"directory", "bank"}:
+        raise HTTPException(status_code=400, detail="目录类型无效")
+    parent_id = body.get("parent_id")
+    if parent_id is not None:
+        _active_user_question_bank(db, int(parent_id), user_id)
+    bank = QuestionBank(
+        user_id=user_id,
+        name=name[:80],
+        subject=subject[:80],
+        parent_id=int(parent_id) if parent_id is not None else None,
+        node_type=node_type,
+        topic=str(body.get("topic") or "").strip()[:120] or None,
+        difficulty=str(body.get("difficulty") or "medium")[:30],
+        question_type=normalize_question_type(body.get("question_type"), "single_choice"),
+    )
+    db.add(bank)
+    db.commit()
+    db.refresh(bank)
+    return {"bank": serialize_question_bank(bank), "message": f"已创建题库“{bank.name}”"}
+
+
+@app.patch("/api/question-banks/{node_id}")
+def update_question_bank(node_id: int, body: dict, db: Session = Depends(get_db)):
+    user_id = int(body.get("user_id") or 0)
+    node = _active_user_question_bank(db, node_id, user_id)
+    if "name" in body:
+        name = str(body.get("name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="名称不能为空")
+        node.name = name[:80]
+    if "parent_id" in body:
+        parent_id = body.get("parent_id")
+        if parent_id is None:
+            node.parent_id = None
+        else:
+            parent_id = int(parent_id)
+            if parent_id == node.id or parent_id in descendant_bank_ids(db, node.id, user_id):
+                raise HTTPException(status_code=400, detail="不能移动到自身或子目录中")
+            _active_user_question_bank(db, parent_id, user_id)
+            node.parent_id = parent_id
+    node.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(node)
+    return {"node": serialize_question_bank(node)}
+
+
+@app.delete("/api/question-banks/{node_id}")
+def delete_question_bank(node_id: int, user_id: int, db: Session = Depends(get_db)):
+    _active_user_question_bank(db, node_id, user_id)
+    ids = descendant_bank_ids(db, node_id, user_id)
+    deleted_at = datetime.utcnow()
+    db.query(QuestionBank).filter(QuestionBank.id.in_(ids)).update(
+        {QuestionBank.deleted_at: deleted_at}, synchronize_session=False
+    )
+    question_count = db.query(Question).filter(
+        Question.question_bank_id.in_(ids),
+        Question.deleted_at.is_(None),
+    ).update({Question.deleted_at: deleted_at}, synchronize_session=False)
+    db.commit()
+    return {"deleted_count": len(ids), "question_count": question_count}
+
+
+@app.get("/api/question-banks/trash")
+def get_question_bank_trash(user_id: int, db: Session = Depends(get_db)):
+    nodes = db.query(QuestionBank).filter(
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_not(None),
+    ).order_by(QuestionBank.deleted_at.desc()).all()
+    deleted_ids = {node.id for node in nodes}
+    return {"items": [serialize_question_bank(node) for node in nodes if not node.parent_id or node.parent_id not in deleted_ids]}
+
+
+@app.post("/api/question-banks/{node_id}/restore")
+def restore_question_bank(node_id: int, body: dict, db: Session = Depends(get_db)):
+    user_id = int(body.get("user_id") or 0)
+    node = db.query(QuestionBank).filter(
+        QuestionBank.id == node_id,
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_not(None),
+    ).first()
+    if not node:
+        raise HTTPException(status_code=404, detail="回收站中未找到该题库")
+    ids = descendant_bank_ids(db, node_id, user_id)
+    db.query(QuestionBank).filter(QuestionBank.id.in_(ids)).update(
+        {QuestionBank.deleted_at: None, QuestionBank.updated_at: datetime.utcnow()}, synchronize_session=False
+    )
+    question_count = db.query(Question).filter(Question.question_bank_id.in_(ids)).update(
+        {Question.deleted_at: None}, synchronize_session=False
+    )
+    db.commit()
+    return {"restored_count": len(ids), "question_count": question_count}
+
+
+@app.post("/api/questions/{question_id}/move")
+def move_question_to_bank(question_id: int, body: dict, db: Session = Depends(get_db)):
+    user_id = int(body.get("user_id") or 0)
+    target_id = int(body.get("target_id") or 0)
+    target = _active_user_question_bank(db, target_id, user_id)
+    if target.node_type == "directory":
+        raise HTTPException(status_code=400, detail="题目只能移动到具体题库")
+    question = db.query(Question).filter(Question.id == question_id, Question.deleted_at.is_(None)).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    if question.question_bank_id is None:
+        raise HTTPException(status_code=403, detail="官方题目不可移动，请先复制到自建题库")
+    _active_user_question_bank(db, question.question_bank_id, user_id)
+    question.question_bank_id = target.id
+    question.owner_user_id = user_id
+    db.commit()
+    return {"question_id": question.id, "target_id": target.id}
+
 @app.get("/api/questions", response_model=List[QuestionResponse])
 def get_questions(subject: Optional[str] = None, difficulty: Optional[str] = None,
                   category: Optional[str] = None,
+                  question_type: Optional[str] = None,
+                  question_bank_id: Optional[int] = None,
+                  bank_scope: Optional[str] = None,
                   source_document_id: Optional[int] = None,
                   user_id: Optional[int] = None,
                   skip: int = 0, limit: int = 20, db: Session = Depends(get_db)):
+    visible_bank_ids = [row[0] for row in db.query(QuestionBank.id).filter(
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_(None),
+    ).all()] if user_id is not None else []
     query = db.query(Question).filter(
-        or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id)
+        Question.deleted_at.is_(None),
+        or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id),
+        or_(Question.question_bank_id.is_(None), Question.question_bank_id.in_(visible_bank_ids)),
     )
     if subject:
         query = query.filter(Question.subject == subject)
@@ -2241,15 +2429,34 @@ def get_questions(subject: Optional[str] = None, difficulty: Optional[str] = Non
         query = query.filter(Question.difficulty == difficulty)
     if category:
         query = query.filter(Question.category == category)
+    if question_type:
+        query = query.filter(Question.question_type == normalize_question_type(question_type))
+    if bank_scope == "system":
+        query = query.filter(Question.question_bank_id.is_(None))
+    elif bank_scope == "custom":
+        if not user_id:
+            raise HTTPException(status_code=400, detail="请选择用户后查看自建题库")
+        query = query.filter(Question.question_bank_id.in_(visible_bank_ids) if visible_bank_ids else False)
+    if question_bank_id:
+        if not user_id:
+            raise HTTPException(status_code=400, detail="请选择用户后查看自建题库")
+        _active_user_question_bank(db, question_bank_id, user_id)
+        query = query.filter(Question.question_bank_id == question_bank_id)
     if source_document_id:
         query = query.filter(Question.source_document_id == source_document_id)
     return query.offset(skip).limit(limit).all()
 
 @app.get("/api/questions/{question_id}", response_model=QuestionResponse)
 def get_question(question_id: int, user_id: Optional[int] = None, db: Session = Depends(get_db)):
+    visible_bank_ids = [row[0] for row in db.query(QuestionBank.id).filter(
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_(None),
+    ).all()] if user_id is not None else []
     question = db.query(Question).filter(
         Question.id == question_id,
+        Question.deleted_at.is_(None),
         or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id),
+        or_(Question.question_bank_id.is_(None), Question.question_bank_id.in_(visible_bank_ids)),
     ).first()
     if not question:
         raise HTTPException(status_code=404, detail="题目不存在")
@@ -2257,9 +2464,15 @@ def get_question(question_id: int, user_id: Optional[int] = None, db: Session = 
 
 @app.get("/api/questions/{question_id}/full", response_model=QuestionWithAnswer)
 def get_question_with_answer(question_id: int, user_id: Optional[int] = None, db: Session = Depends(get_db)):
+    visible_bank_ids = [row[0] for row in db.query(QuestionBank.id).filter(
+        QuestionBank.user_id == user_id,
+        QuestionBank.deleted_at.is_(None),
+    ).all()] if user_id is not None else []
     question = db.query(Question).filter(
         Question.id == question_id,
+        Question.deleted_at.is_(None),
         or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id),
+        or_(Question.question_bank_id.is_(None), Question.question_bank_id.in_(visible_bank_ids)),
     ).first()
     if not question:
         raise HTTPException(status_code=404, detail="题目不存在")
@@ -2332,11 +2545,19 @@ async def generate_ai_questions(body: dict, db: Session = Depends(get_db)):
     difficulty = normalize_difficulty(body.get("difficulty"), "medium")
     question_type = normalize_question_type(body.get("question_type"), "single_choice")
     count = max(1, min(int(body.get("count", 5) or 5), 10))
+    question_bank_id = body.get("question_bank_id")
 
     if not subject:
         raise HTTPException(status_code=400, detail="请选择课程/科目")
     if not topic:
         raise HTTPException(status_code=400, detail="请输入知识点或练习主题")
+    if question_bank_id is not None:
+        if not user_id:
+            raise HTTPException(status_code=400, detail="请选择用户后才能写入自建题库")
+        bank = _active_user_question_bank(db, int(question_bank_id), int(user_id))
+        if bank.node_type == "directory":
+            raise HTTPException(status_code=400, detail="请选择具体题库，而不是目录")
+        question_bank_id = bank.id
 
     grounding_sections = []
     supplied_context = str(body.get("source_context") or "").strip()
@@ -2505,6 +2726,8 @@ async def generate_ai_questions(body: dict, db: Session = Depends(get_db)):
             category=str(item.get("category") or topic or infer_question_category(subject, str(item.get("title") or ""), str(item.get("content") or "")))[:120],
             ai_generated=True,
             source_topic=topic[:120],
+            question_bank_id=question_bank_id,
+            owner_user_id=int(user_id) if question_bank_id is not None and user_id else None,
             options=json.dumps(options, ensure_ascii=False) if isinstance(options, list) else None,
             correct_answer=str(item.get("correct_answer") or "").strip(),
             explanation=str(item.get("explanation") or "").strip()
@@ -2543,56 +2766,44 @@ async def generate_ai_questions(body: dict, db: Session = Depends(get_db)):
 async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = Depends(get_db)):
     question = db.query(Question).filter(
         Question.id == practice.question_id,
+        Question.deleted_at.is_(None),
         or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id),
     ).first()
     if not question:
         raise HTTPException(status_code=404, detail="题目不存在")
-    is_correct = practice.user_answer.strip().upper() == question.correct_answer.strip().upper()
-
-    # 先保存记录（不含AI分析），立即返回
-    practice_record = PracticeRecord(
-        user_id=user_id, question_id=practice.question_id,
-        user_answer=practice.user_answer, is_correct=is_correct,
-        time_spent=practice.time_spent, ai_analysis=None
+    outcome = submit_practice_attempt(
+        db,
+        user_id,
+        question,
+        practice.answer_data,
+        legacy_answer=practice.user_answer,
+        time_spent=practice.time_spent,
     )
-    db.add(practice_record)
-    progress = db.query(LearningProgress).filter(
-        LearningProgress.user_id == user_id,
-        LearningProgress.subject == question.subject
-    ).first()
-    if not progress:
-        progress = LearningProgress(user_id=user_id, subject=question.subject,
-                                     total_questions=0, correct_count=0)
-        db.add(progress)
-    progress.total_questions += 1
-    if is_correct:
-        progress.correct_count += 1
-    progress.accuracy_rate = progress.correct_count / progress.total_questions if progress.total_questions > 0 else 0
-    progress.updated_at = datetime.utcnow()
-    db.commit()
-    db.refresh(practice_record)
-
+    practice_record = outcome["record"]
     record_id = practice_record.id
+    is_correct = outcome["is_correct"]
 
-    # 后台异步执行AI分析，不阻塞响应
+    # AI 仅补充错因说明，不参与确定性评分和错题归档。
     async def run_ai_analysis():
-        from ai_service import learning_ai
         try:
-            analysis = await learning_ai.analyze_answer(
-                question=f"{question.title}\n{question.content}",
-                correct_answer=question.correct_answer,
-                user_answer=practice.user_answer,
-                is_correct=is_correct
+            analysis = await ai_client.chat(
+                "你是学习错因分析助手，只依据题目、答案和基础评分给出三句以内的建议。",
+                f"题目：{question.title}\n{question.content}\n标准答案：{question.correct_answer}\n"
+                f"学生答案：{practice_record.user_answer}\n基础评分：{json.dumps(outcome['grading_detail'], ensure_ascii=False)}",
+                temperature=0.2,
+                max_tokens=600,
             )
             local_db = SessionLocal()
             try:
                 rec = local_db.query(PracticeRecord).filter(PracticeRecord.id == record_id).first()
                 if rec:
                     rec.ai_analysis = analysis
+                    if rec.ai_feedback is None:
+                        rec.ai_feedback = analysis
                     local_db.commit()
             finally:
                 local_db.close()
-        except Exception as e:
+        except Exception:
             local_db = SessionLocal()
             try:
                 rec = local_db.query(PracticeRecord).filter(PracticeRecord.id == record_id).first()
@@ -2605,14 +2816,28 @@ async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = 
     import asyncio
     asyncio.create_task(run_ai_analysis())
 
-    return practice_record
+    return {
+        "id": practice_record.id,
+        "question_id": practice_record.question_id,
+        "user_answer": practice_record.user_answer,
+        "is_correct": is_correct,
+        "answer_data": outcome["answer_data"],
+        "score": outcome["score"],
+        "grading_detail": outcome["grading_detail"],
+        "ai_feedback": practice_record.ai_feedback,
+        "ai_analysis": practice_record.ai_analysis,
+        "created_at": practice_record.created_at,
+    }
 
 @app.get("/api/practice/history/{user_id}")
 def get_practice_history(user_id: int, skip: int = 0, limit: int = 50, db: Session = Depends(get_db)):
     records = db.query(PracticeRecord).filter(PracticeRecord.user_id == user_id)\
         .order_by(PracticeRecord.created_at.desc()).offset(skip).limit(limit).all()
     return {"records": [{"id": r.id, "question_id": r.question_id, "user_answer": r.user_answer,
-                         "is_correct": r.is_correct, "time_spent": r.time_spent,
+                         "answer_data": json.loads(r.answer_data) if r.answer_data else None,
+                         "is_correct": r.is_correct, "score": r.score,
+                         "grading_detail": json.loads(r.grading_detail) if r.grading_detail else None,
+                         "ai_feedback": r.ai_feedback, "time_spent": r.time_spent,
                          "ai_analysis": r.ai_analysis, "created_at": str(r.created_at),
                          "question": {
                              "id": r.question.id,
@@ -2638,6 +2863,173 @@ def get_practice_statistics(user_id: int, db: Session = Depends(get_db)):
     for p in progresses:
         subject_stats[p.subject] = {"total": p.total_questions, "correct": p.correct_count, "accuracy": p.accuracy_rate * 100}
     return {"total_questions": total, "correct_count": correct, "accuracy": accuracy, "subject_stats": subject_stats}
+
+
+@app.get("/api/wrong-questions/{user_id}")
+def get_wrong_questions(
+    user_id: int,
+    subject: Optional[str] = None,
+    question_bank_path: Optional[str] = None,
+    knowledge_point: Optional[str] = None,
+    question_type: Optional[str] = None,
+    mastery_status: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    query = db.query(WrongQuestion).filter(WrongQuestion.user_id == user_id)
+    for column, value in (
+        (WrongQuestion.subject, subject),
+        (WrongQuestion.question_bank_path, question_bank_path),
+        (WrongQuestion.knowledge_point, knowledge_point),
+        (WrongQuestion.question_type, normalize_question_type(question_type) if question_type else None),
+        (WrongQuestion.mastery_status, mastery_status),
+    ):
+        if value:
+            query = query.filter(column == value)
+    items = query.order_by(WrongQuestion.error_time.desc()).all()
+    return {"items": [serialize_wrong_question(item) for item in items]}
+
+
+@app.post("/api/wrong-questions/{wrong_id}/review")
+def add_wrong_question_to_review(wrong_id: int, user_id: int, db: Session = Depends(get_db)):
+    entry = db.query(WrongQuestion).filter(
+        WrongQuestion.id == wrong_id,
+        WrongQuestion.user_id == user_id,
+    ).first()
+    if not entry or not entry.question:
+        raise HTTPException(status_code=404, detail="错题不存在或无权访问")
+    task = ensure_question_review_task(db, user_id, entry.question, force_due=True)
+    db.commit()
+    db.refresh(task)
+    return {"task": serialize_review_task(task)}
+
+
+@app.post("/api/wrong-questions/{wrong_id}/analyze")
+async def analyze_wrong_question(wrong_id: int, user_id: int, db: Session = Depends(get_db)):
+    entry = db.query(WrongQuestion).filter(
+        WrongQuestion.id == wrong_id,
+        WrongQuestion.user_id == user_id,
+    ).first()
+    if not entry or not entry.question:
+        raise HTTPException(status_code=404, detail="错题不存在或无权访问")
+    try:
+        client = x2_client_or_none() or ai_client
+        entry.latest_error_reason = (await client.chat(
+            "你是学习错因分析助手，只依据题目、学生答案和标准答案给出简洁建议。",
+            f"题目：{entry.question.content}\n学生答案：{entry.user_answer}\n标准答案：{entry.correct_answer}",
+            temperature=0.2,
+            max_tokens=700,
+        ))[:1200]
+    except Exception:
+        entry.latest_error_reason = "暂时无法生成 AI 错因分析，请先对照标准答案、解析与关联知识点完成复盘。"
+    db.commit()
+    return {"analysis": entry.latest_error_reason}
+
+
+@app.delete("/api/wrong-questions/{wrong_id}")
+def remove_wrong_question(wrong_id: int, user_id: int, db: Session = Depends(get_db)):
+    entry = db.query(WrongQuestion).filter(
+        WrongQuestion.id == wrong_id,
+        WrongQuestion.user_id == user_id,
+    ).first()
+    if not entry:
+        raise HTTPException(status_code=404, detail="错题不存在或无权访问")
+    db.delete(entry)
+    db.commit()
+    return {"message": "已移出错题库"}
+
+
+@app.post("/api/review-tasks")
+def create_review_task(payload: ReviewTaskCreate, db: Session = Depends(get_db)):
+    if payload.source_type != "question":
+        raise HTTPException(status_code=400, detail="当前仅支持将题目加入该复盘队列")
+    try:
+        question_id = int(payload.source_id)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="题目编号无效") from exc
+    question = db.query(Question).filter(Question.id == question_id, Question.deleted_at.is_(None)).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    task = ensure_question_review_task(db, payload.user_id, question)
+    db.commit()
+    db.refresh(task)
+    return {"task": serialize_review_task(task)}
+
+
+@app.get("/api/review-tasks/{user_id}")
+def get_review_tasks(user_id: int, scope: str = "today", db: Session = Depends(get_db)):
+    now = datetime.utcnow()
+    today_end = now.replace(hour=23, minute=59, second=59, microsecond=999999)
+    query = db.query(ReviewTask).filter(ReviewTask.user_id == user_id)
+    if scope == "completed":
+        query = query.filter(ReviewTask.status == "completed")
+    elif scope == "overdue":
+        query = query.filter(ReviewTask.status == "active", ReviewTask.next_review_at < now)
+    elif scope == "upcoming":
+        query = query.filter(ReviewTask.status == "active", ReviewTask.next_review_at > today_end)
+    else:
+        query = query.filter(ReviewTask.status == "active", ReviewTask.next_review_at <= today_end)
+    tasks = query.order_by(ReviewTask.next_review_at.asc()).all()
+    due_today = db.query(ReviewTask).filter(
+        ReviewTask.user_id == user_id,
+        ReviewTask.status == "active",
+        ReviewTask.next_review_at <= today_end,
+    ).count()
+    overdue = db.query(ReviewTask).filter(
+        ReviewTask.user_id == user_id,
+        ReviewTask.status == "active",
+        ReviewTask.next_review_at < now,
+    ).count()
+    return {"tasks": [serialize_review_task(task) for task in tasks], "summary": {"due_today": due_today, "overdue": overdue, "estimated_minutes": due_today * 3}}
+
+
+@app.get("/api/review-tasks/task/{task_id}")
+def get_review_task(task_id: int, user_id: int, db: Session = Depends(get_db)):
+    task = db.query(ReviewTask).filter(ReviewTask.id == task_id, ReviewTask.user_id == user_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="复盘任务不存在或无权访问")
+    return {"task": serialize_review_task(task)}
+
+
+@app.post("/api/review-tasks/task/{task_id}/check")
+def check_review_answer(task_id: int, payload: ReviewAnswerCheck, db: Session = Depends(get_db)):
+    task = db.query(ReviewTask).filter(ReviewTask.id == task_id, ReviewTask.user_id == payload.user_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="复盘任务不存在或无权访问")
+    grading = grade_question(task, payload.answer_data, payload.user_answer)
+    return {
+        "is_correct": is_passing_answer(task, grading),
+        "score": grading["score"],
+        "answer_data": grading["answer_data"],
+        "grading_detail": grading["grading_detail"],
+        "correct_answer": task.correct_answer,
+        "explanation": task.explanation,
+    }
+
+
+@app.post("/api/review-tasks/task/{task_id}/submit")
+def submit_review_task(task_id: int, payload: ReviewSubmit, db: Session = Depends(get_db)):
+    task = db.query(ReviewTask).filter(ReviewTask.id == task_id, ReviewTask.user_id == payload.user_id).first()
+    if not task:
+        raise HTTPException(status_code=404, detail="复盘任务不存在或无权访问")
+    result = submit_review_attempt(
+        db,
+        task,
+        payload.answer_data,
+        legacy_answer=payload.user_answer,
+        rating=payload.rating,
+        time_spent=payload.time_spent,
+    )
+    history = result["history"]
+    return {
+        "task": serialize_review_task(result["task"], include_solution=True),
+        "history": {
+            "id": history.id,
+            "is_correct": result["is_correct"],
+            "score": history.score,
+            "rating": history.rating,
+            "reviewed_at": history.reviewed_at.isoformat() if history.reviewed_at else None,
+        },
+    }
 
 @app.get("/api/progress/{user_id}", response_model=List[LearningProgressResponse])
 def get_learning_progress(user_id: int, db: Session = Depends(get_db)):
