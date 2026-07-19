@@ -1,0 +1,4681 @@
+from fastapi import FastAPI, BackgroundTasks, Depends, HTTPException, status, UploadFile, File, Form
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from sqlalchemy.orm import Session
+from sqlalchemy import or_
+from passlib.context import CryptContext
+from datetime import datetime, timedelta
+from typing import List, Optional
+import asyncio
+import hashlib
+import json
+import csv
+import io
+import random
+import re
+import uuid
+
+from database import (
+    get_db, init_db, SessionLocal, User, Question, PracticeRecord, LearningProgress,
+    StudentProfile, LearningPath, GeneratedResource, ImportRecord,
+    CourseMaterial, KnowledgeChunk, AgentWorkflowLog, LearningEvaluation, ChatConversation,
+    KnowledgeDocument, KnowledgeDocumentChunk, StageAssessmentAttempt, StageObjective, StageResourceBinding,
+    SubjectCategory
+)
+from knowledge.repository import PENDING_SUBJECT
+from knowledge.subject_categories import SubjectCategoryRegistry
+from question_bank_seed import ensure_extended_question_bank, backfill_question_categories, infer_question_category
+from schemas import (
+    UserCreate, UserLogin, UserResponse, LearningContextUpdate,
+    QuestionCreate, QuestionResponse, QuestionWithAnswer,
+    PracticeSubmit, PracticeResponse,
+    LearningProgressResponse
+)
+from agents.orchestrator import orchestrator
+from agents.safety_agent import SafetyAgent
+from agents.base import ai_client, get_ai_client
+from agents.contracts import question_set_schema
+from agents.model_policy import (
+    advanced_model_id_or_none,
+    should_use_x2_for_tutor,
+    x2_client_or_none,
+)
+from knowledge.router import integration_router, knowledge_router
+from knowledge.services import close_knowledge_services, get_knowledge_services
+from knowledge.errors import (
+    KnowledgeConfigurationError,
+    KnowledgeError,
+    XfyunAPIError,
+    XfyunAuthorizationError,
+    XfyunQuotaError,
+    XfyunTransientError,
+)
+from mastery import normalize_stage_objectives
+from mastery_service import (
+    bind_resource as bind_mastery_resource,
+    confirm_exact_legacy_binding,
+    due_reviews as list_due_mastery_reviews,
+    ensure_stage_objectives,
+    get_stage_mastery,
+    invalidate_survey_assessments,
+    is_valid_mastery_question,
+    record_answer_attempt as record_mastery_answer_attempt,
+    start_assessment as start_mastery_assessment,
+    submit_assessment as submit_mastery_assessment,
+)
+
+MASTERY_AI_TIMEOUT_SECONDS = 45
+_stage_prepare_locks: dict[str, asyncio.Lock] = {}
+
+
+async def iter_with_heartbeat(stream, *, interval: float = 12.0):
+    """Yield ``None`` while an upstream async stream is idle.
+
+    The caller turns those idle ticks into SSE comments so reverse proxies and
+    browsers do not mistake a slow first Lite token for a dead connection.
+    """
+    iterator = stream.__aiter__()
+    pending = asyncio.create_task(anext(iterator))
+    try:
+        while True:
+            done, _ = await asyncio.wait({pending}, timeout=max(0.001, interval))
+            if not done:
+                yield None
+                continue
+            try:
+                item = pending.result()
+            except StopAsyncIteration:
+                return
+            yield item
+            pending = asyncio.create_task(anext(iterator))
+    finally:
+        if not pending.done():
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
+
+def tutor_stream_error_payload(exc: Exception) -> dict:
+    code = getattr(exc, "code", None)
+    if isinstance(exc, XfyunTransientError):
+        message, retryable = "讯飞 Lite 当前繁忙或响应超时，请稍后重试。", True
+    elif isinstance(exc, XfyunQuotaError):
+        message, retryable = "讯飞模型额度不足，请检查控制台额度。", False
+    elif isinstance(exc, (XfyunAuthorizationError, KnowledgeConfigurationError)):
+        message, retryable = "讯飞模型未配置或无调用权限。", False
+    elif isinstance(exc, XfyunAPIError) and code in {10013, 10014, 10019}:
+        message, retryable = "内容未通过讯飞安全检查，请调整表述后重试。", False
+    elif isinstance(exc, XfyunAPIError) and code == 10907:
+        message, retryable = "问题或资料过长，请缩短后重试。", False
+    else:
+        message, retryable = "辅导回答意外中断，请重新尝试。", True
+    return {"error": message, "retryable": retryable, "code": code}
+
+
+def fixed_mastery_lecture(topic: str, subject: str = "", *, remedial: bool = False) -> dict:
+    purpose = "补救" if remedial else "核心"
+    return {
+        "title": f"{topic} {purpose}讲义",
+        "content": f"""# {topic} {purpose}讲义
+
+## 学习目标
+
+用自己的话解释「{topic}」，区分相近概念，并能把它应用到一道新情境题中。
+
+## 核心概念
+
+1. 写出「{topic}」解决的主要问题。
+2. 列出它成立的条件、常见边界和一个反例。
+3. 对照一个正确用法与一个常见误用，说明差异来自哪里。
+
+## 应用练习
+
+在{subject or '当前科目'}的新情境中设计一个必须使用「{topic}」才能解决的小任务。先说明选择依据，再写出解题步骤，最后检查边界情况。
+
+## 出门检查
+
+完成讲义后的 3 道小测。达到 2/3 才会记录为“已理解”；阅读进度本身不会产生掌握结论。
+""",
+        "tags": [topic, "固定模板", "补救学习" if remedial else "阶段讲义"],
+        "difficulty": "easy" if remedial else "medium",
+        "estimated_minutes": 8 if remedial else 12,
+        "safety_status": "passed",
+        "citations": [],
+    }
+
+
+async def generate_mastery_lecture(
+    *, topic: str, subject: str, profile: dict, context: str, difficulty: str,
+    remedial: bool = False,
+) -> dict:
+    try:
+        generated = await asyncio.wait_for(
+            orchestrator.generate_resources(
+                resource_type="lecture_doc",
+                topic=topic,
+                profile=profile,
+                context=context,
+                difficulty=difficulty,
+            ),
+            timeout=MASTERY_AI_TIMEOUT_SECONDS,
+        )
+        return generated if isinstance(generated, dict) else fixed_mastery_lecture(
+            topic, subject, remedial=remedial
+        )
+    except Exception:
+        return fixed_mastery_lecture(topic, subject, remedial=remedial)
+
+app = FastAPI(title="智能刷题学习平台 - 多智能体版")
+app.include_router(integration_router)
+app.include_router(knowledge_router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+safety_checker = SafetyAgent()
+
+FALLBACK_RECOMMENDATION_LIBRARY = {
+    "Python": {
+        "starter_topics": ["变量与数据类型", "列表与字典", "函数与参数", "循环与条件判断", "异常处理"],
+        "route_steps": ["先完成基础语法题", "再做集合与函数题", "最后进入综合编程题"],
+        "resources": ["从 10 道简单单选开始", "配合 1 份讲解文档", "完成 1 次列表与函数专项练习"],
+    },
+    "数学": {
+        "starter_topics": ["函数基础", "方程与不等式", "数列", "导数入门", "概率基础"],
+        "route_steps": ["先做公式识别题", "再做计算题", "最后做综合应用题"],
+        "resources": ["优先补公式卡片", "每天做 8-10 道基础题", "错题单独复算一遍"],
+    },
+    "英语": {
+        "starter_topics": ["基础语法", "高频词汇", "时态", "从句", "阅读理解"],
+        "route_steps": ["先做语法判断题", "再做词汇填空题", "最后做短文理解"],
+        "resources": ["先刷高频语法点", "整理 20 个高频词组", "每天完成 1 组阅读题"],
+    },
+    "物理": {
+        "starter_topics": ["受力分析", "运动学", "电学基础", "能量守恒", "热学基础"],
+        "route_steps": ["先做概念判断题", "再做公式代入题", "最后做情境综合题"],
+        "resources": ["优先完成受力与运动专题", "边画图边做题", "错题按公式来源复盘"],
+    },
+    "化学": {
+        "starter_topics": ["元素与化学式", "化学方程式", "酸碱盐", "氧化还原", "实验基础"],
+        "route_steps": ["先做概念记忆题", "再做方程式配平题", "最后做实验分析题"],
+        "resources": ["先背常见反应规律", "每天 1 组基础选择题", "整理易混元素符号"],
+    },
+    "数据结构": {
+        "starter_topics": ["数组与链表", "栈与队列", "树与遍历", "查找与排序", "图基础"],
+        "route_steps": ["先做复杂度判断题", "再做结构特性题", "最后做算法应用题"],
+        "resources": ["先刷数组/链表入门题", "配合 1 份排序总结", "把复杂度单独做成表"],
+    },
+}
+
+
+def build_recommendation_fallback(subject: str, stats: dict | None = None, weak_points: list | None = None):
+    library = FALLBACK_RECOMMENDATION_LIBRARY.get(subject) or {
+        "starter_topics": ["基础概念", "核心方法", "典型题型", "综合应用"],
+        "route_steps": ["先基础", "再专项", "后综合"],
+        "resources": ["先完成基础题", "配合讲解资源", "整理错题本"],
+    }
+    weak_points = weak_points or []
+    stats = stats or {}
+    total_questions = int(stats.get("total_questions", 0) or 0)
+    accuracy_rate = float(stats.get("accuracy_rate", 0) or 0)
+    starter_topics = library["starter_topics"][:]
+    random.shuffle(starter_topics)
+    route_steps = library["route_steps"][:]
+    random.shuffle(route_steps)
+    resources = library["resources"][:]
+    random.shuffle(resources)
+
+    if total_questions > 0:
+        level_text = "继续强化"
+        if accuracy_rate >= 0.8:
+            level_text = "进入进阶提升"
+        elif accuracy_rate < 0.6:
+            level_text = "先回补基础"
+        recommendation = (
+            f"你在 {subject} 已完成 {total_questions} 道练习，当前正确率约为 {accuracy_rate * 100:.1f}%。"
+            f" 建议本周先{level_text}：优先处理 {('、'.join(weak_points[:3])) if weak_points else starter_topics[0]}，"
+            f" 然后按“{route_steps[0]} -> {route_steps[1]} -> {route_steps[2]}”推进。"
+            f" 每次练习后挑 2 道错题做复盘，配合 {resources[0]}。"
+        )
+        mode = "progress_based"
+    else:
+        recommendation = (
+            f"你在 {subject} 还没有正式做题记录，我先给你一条适合起步的推荐路线。"
+            f" 建议先从 {starter_topics[0]} 和 {starter_topics[1]} 入手，"
+            f" 按“{route_steps[0]} -> {route_steps[1]} -> {route_steps[2]}”推进。"
+            f" 今天可以直接执行：{resources[0]}，完成后再开始第一轮专项练习。"
+        )
+        mode = "starter_route"
+
+    return {
+        "mode": mode,
+        "recommendations": recommendation,
+        "weak_points": weak_points,
+        "route_topics": starter_topics[:3],
+        "route_steps": route_steps[:3],
+        "resource_suggestions": resources[:3],
+        "has_progress": total_questions > 0,
+    }
+
+
+STOPWORDS = {
+    "the", "and", "for", "with", "this", "that", "from", "into", "about",
+    "一个", "一种", "以及", "如果", "因为", "所以", "进行", "通过", "可以",
+    "需要", "相关", "学习", "知识", "内容", "学生", "课程"
+}
+
+
+def extract_keywords(text: str, limit: int = 12) -> list:
+    words = re.findall(r"[A-Za-z][A-Za-z0-9_]{2,}|[\u4e00-\u9fff]{2,}", text or "")
+    scores = {}
+    for word in words:
+        normalized = word.lower()
+        if normalized in STOPWORDS or len(normalized) < 2:
+            continue
+        scores[normalized] = scores.get(normalized, 0) + 1
+    return [word for word, _ in sorted(scores.items(), key=lambda item: item[1], reverse=True)[:limit]]
+
+
+def extract_chapters(text: str) -> list:
+    chapters = []
+    for match in re.finditer(r"(?m)^(#{1,4})\s+(.+)$", text or ""):
+        chapters.append({"title": match.group(2).strip(), "level": len(match.group(1)), "offset": match.start()})
+    if not chapters:
+        for match in re.finditer(r"(?m)^第[一二三四五六七八九十\d]+[章节讲]\s*[:：]?\s*(.+)$", text or ""):
+            chapters.append({"title": match.group(0).strip(), "level": 1, "offset": match.start()})
+    if not chapters:
+        chapters.append({"title": "全文", "level": 1, "offset": 0})
+    return chapters[:80]
+
+
+def chunk_material_text(text: str, chapters: list, chunk_size: int = 900, overlap: int = 120) -> list:
+    clean = re.sub(r"\n{3,}", "\n\n", (text or "").strip())
+    if not clean:
+        return []
+    chunks = []
+    chapter_index = 0
+    start = 0
+    while start < len(clean):
+        end = min(start + chunk_size, len(clean))
+        if end < len(clean):
+            paragraph_break = clean.rfind("\n\n", start, end)
+            if paragraph_break > start + 300:
+                end = paragraph_break
+        while chapter_index + 1 < len(chapters) and chapters[chapter_index + 1]["offset"] <= start:
+            chapter_index += 1
+        content = clean[start:end].strip()
+        if content:
+            chunks.append({
+                "chapter_title": chapters[chapter_index]["title"] if chapters else "全文",
+                "content": content,
+                "keywords": extract_keywords(content)
+            })
+        if end >= len(clean):
+            break
+        start = max(end - overlap, start + 1)
+    return chunks
+
+
+def decode_text_file(content: bytes) -> str:
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return content.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return content.decode("utf-8", errors="ignore")
+
+
+def extract_upload_text(filename: str, content: bytes) -> tuple[str, str]:
+    lowered = (filename or "").lower()
+    if lowered.endswith(".pdf"):
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(content))
+            pages = [page.extract_text() or "" for page in reader.pages]
+            return "\n\n".join(pages).strip(), "pdf"
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"PDF解析失败: {exc}")
+    if lowered.endswith(".md") or lowered.endswith(".markdown"):
+        return decode_text_file(content), "markdown"
+    if lowered.endswith(".txt"):
+        return decode_text_file(content), "txt"
+    raise HTTPException(status_code=400, detail="仅支持 .md / .markdown / .txt / .pdf 课程资料")
+
+
+def search_knowledge_chunks(db: Session, user_id: int | None, query: str,
+                            subject: str | None = None, limit: int = 5) -> list:
+    tokens = set(extract_keywords(query, 16))
+    if query:
+        tokens.update([part.lower() for part in re.findall(r"[A-Za-z0-9_]+|[\u4e00-\u9fff]{2,}", query)])
+    q = db.query(KnowledgeChunk)
+    if user_id:
+        q = q.filter(KnowledgeChunk.user_id == user_id)
+    if subject:
+        q = q.filter(KnowledgeChunk.subject == subject)
+    candidates = q.order_by(KnowledgeChunk.created_at.desc()).limit(500).all()
+    ranked = []
+    for chunk in candidates:
+        haystack = f"{chunk.source_title} {chunk.chapter_title or ''} {chunk.content}".lower()
+        keywords = set((chunk.keywords or []))
+        score = sum(3 for token in tokens if token in keywords)
+        score += sum(1 for token in tokens if token and token in haystack)
+        if subject and chunk.subject == subject:
+            score += 2
+        if score > 0:
+            ranked.append((score, chunk))
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    return [chunk for _, chunk in ranked[:limit]]
+
+
+def serialize_citations(chunks: list) -> list:
+    citations = []
+    for chunk in chunks:
+        citations.append({
+            "chunk_id": chunk.id,
+            "material_id": chunk.material_id,
+            "title": chunk.source_title,
+            "chapter": chunk.chapter_title,
+            "subject": chunk.subject,
+            "snippet": (chunk.content or "")[:180]
+        })
+    return citations
+
+
+def build_rag_context(chunks: list) -> str:
+    if not chunks:
+        return ""
+    parts = ["以下是课程知识库检索到的可引用资料，请优先基于这些资料回答，并在必要处标注来源："]
+    for index, chunk in enumerate(chunks, start=1):
+        parts.append(
+            f"[资料{index}] 标题：{chunk.source_title}；章节：{chunk.chapter_title or '未分章'}；"
+            f"内容：{(chunk.content or '')[:900]}"
+        )
+    return "\n\n".join(parts)
+
+
+async def retrieve_learning_context(
+    db: Session,
+    user_id: int | None,
+    query: str,
+    subject: str | None,
+    *,
+    document_ids: list[int] | None = None,
+    limit: int = 5,
+) -> tuple[list[dict], str]:
+    """Prefer Xfyun hybrid retrieval and keep legacy local chunks as read-only fallback."""
+    if user_id:
+        try:
+            results = await get_knowledge_services().retriever.search(
+                user_id=user_id,
+                query=query,
+                subject=subject,
+                document_ids=document_ids or [],
+                top_n=limit,
+            )
+            if results:
+                citations = []
+                context_parts = []
+                for index, item in enumerate(results, 1):
+                    citation = {
+                        **item.citation,
+                        "title": item.citation.get("file_name"),
+                        "chapter": f"分段 {item.citation.get('chunk_index')}",
+                        "content": item.content,
+                        "score": item.score,
+                    }
+                    citations.append(citation)
+                    context_parts.append(
+                        f"[讯飞知识库引用 {index}] {citation['title']} · {citation['chapter']}\n{item.content}"
+                    )
+                return citations, "\n\n".join(context_parts)
+        except KnowledgeError:
+            pass
+
+    chunks = search_knowledge_chunks(db, user_id, query, subject, limit=limit)
+    return serialize_citations(chunks), build_rag_context(chunks)
+
+
+def add_workflow_log(db: Session, workflow_id: str, user_id: int | None,
+                     scenario: str, step_name: str, agent_name: str,
+                     input_summary: str = "", output_summary: str = "",
+                     citations: list | None = None, status: str = "completed"):
+    db.add(AgentWorkflowLog(
+        workflow_id=workflow_id,
+        user_id=user_id,
+        scenario=scenario,
+        step_name=step_name,
+        agent_name=agent_name,
+        status=status,
+        input_summary=input_summary[:1000] if input_summary else "",
+        output_summary=output_summary[:1000] if output_summary else "",
+        citations=citations or []
+    ))
+
+
+def derive_resource_status(progress_percent: int) -> str:
+    if progress_percent >= 100:
+        return "completed"
+    if progress_percent > 0:
+        return "in_progress"
+    return "active"
+
+
+def normalize_binary_progress(payload: dict | None) -> int:
+    """Lecture reading is binary: unread (0) or finished (100). No partial percentages."""
+    data = payload or {}
+    action = str(data.get("action") or "").strip().lower()
+    if action == "reset":
+        return 0
+    if action in {"mark_read", "complete", "finished"} or data.get("mark_read"):
+        return 100
+    raw = int(data.get("progress_percent", 0) or 0)
+    return 100 if raw > 0 else 0
+
+
+def build_assessment_next_step(
+    db: Session,
+    user_id: int,
+    path: LearningPath,
+    stage_index: int,
+    result: dict,
+) -> dict:
+    """Derive a single guided next CTA after an assessment submit."""
+    if result.get("remediation_resource"):
+        return {
+            "type": "remediation",
+            "label": "学习补救讲义",
+            "resource_id": result["remediation_resource"].get("id"),
+            "path_id": path.id,
+            "stage_index": stage_index,
+            "subject": path.subject or "",
+        }
+
+    if not result.get("passed"):
+        return {
+            "type": "retry",
+            "label": "换一组题再试",
+            "path_id": path.id,
+            "stage_index": stage_index,
+            "subject": path.subject or "",
+        }
+
+    try:
+        progress = compute_stage_progress(db, int(user_id), path, stage_index)
+    except HTTPException:
+        return {
+            "type": "back_to_stage",
+            "label": "返回阶段页",
+            "path_id": path.id,
+            "stage_index": stage_index,
+            "subject": path.subject or "",
+        }
+
+    next_action = progress.get("next_action") or {}
+    action_type = next_action.get("type") or "back_to_stage"
+    resources = progress.get("resources") or []
+    unfinished = next(
+        (
+            row
+            for row in resources
+            if row.get("understanding_status") not in {"understood", "skipped_by_diagnostic"}
+        ),
+        None,
+    )
+
+    if action_type == "learn":
+        return {
+            "type": "next_lecture",
+            "label": "学习下一份讲义",
+            "resource_id": unfinished["id"] if unfinished else None,
+            "path_id": path.id,
+            "stage_index": stage_index,
+            "subject": path.subject or "",
+            "topic": next_action.get("topic") or (unfinished or {}).get("topic") or "",
+        }
+    if action_type == "stage_gate":
+        return {
+            "type": "stage_gate",
+            "label": "参加阶段测验",
+            "path_id": path.id,
+            "stage_index": stage_index,
+            "subject": path.subject or "",
+            "topic": next_action.get("topic") or "",
+        }
+    if action_type == "complete":
+        return {
+            "type": "complete",
+            "label": "完成本阶段",
+            "path_id": path.id,
+            "stage_index": stage_index,
+            "subject": path.subject or "",
+            "topic": next_action.get("topic") or "",
+        }
+    if action_type == "diagnostic":
+        return {
+            "type": "diagnostic",
+            "label": "先做阶段诊断",
+            "path_id": path.id,
+            "stage_index": stage_index,
+            "subject": path.subject or "",
+        }
+    if action_type == "review":
+        return {
+            "type": "review",
+            "label": "开始延迟复测",
+            "path_id": path.id,
+            "stage_index": stage_index,
+            "subject": path.subject or "",
+        }
+    return {
+        "type": "back_to_stage",
+        "label": "返回阶段页",
+        "path_id": path.id,
+        "stage_index": stage_index,
+        "subject": path.subject or "",
+    }
+
+
+def normalize_evaluation_payload(evaluation: dict | None, quick_stats: dict | None = None) -> dict:
+    payload = dict(evaluation or {})
+    quick = quick_stats or {}
+    dimensions = payload.get("dimensions")
+    if not isinstance(dimensions, dict):
+        dimensions = {}
+    quick_dimensions = quick.get("dimensions") if isinstance(quick.get("dimensions"), dict) else {}
+
+    def as_number(value, default=0.0):
+        try:
+            return float(value)
+        except Exception:
+            return float(default)
+
+    def as_text(value, default=""):
+        if value is None:
+            return default
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, ensure_ascii=False, indent=2)
+        text = str(value).strip()
+        return text or default
+
+    def as_list(value):
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str) and value.strip():
+            return [item.strip("- ").strip() for item in re.split(r"[\n,;；]", value) if item.strip()]
+        return []
+
+    normalized = {
+        "overall_score": as_number(payload.get("overall_score"), quick.get("overall_score", 0)),
+        "dimensions": {
+            "accuracy_score": as_number(dimensions.get("accuracy_score"), quick_dimensions.get("accuracy_score", 0)),
+            "efficiency_score": as_number(dimensions.get("efficiency_score"), quick_dimensions.get("efficiency_score", 0)),
+            "stability_score": as_number(dimensions.get("stability_score"), quick_dimensions.get("stability_score", 0)),
+            "progress_score": as_number(dimensions.get("progress_score"), quick_dimensions.get("progress_score", 0)),
+            "coverage_score": as_number(dimensions.get("coverage_score"), quick_dimensions.get("coverage_score", 0)),
+        },
+        "strengths": as_list(payload.get("strengths") or quick.get("strengths")),
+        "weaknesses_to_address": as_list(payload.get("weaknesses_to_address") or quick.get("weaknesses_to_address")),
+        "specific_feedback": as_text(payload.get("specific_feedback"), quick.get("specific_feedback", "")),
+        "next_focus_recommendations": as_list(payload.get("next_focus_recommendations") or quick.get("next_focus_recommendations")),
+        "motivational_message": as_text(payload.get("motivational_message"), quick.get("motivational_message", "继续努力！")),
+    }
+
+    if normalized["overall_score"] <= 0:
+        dim_values = list(normalized["dimensions"].values())
+        if any(score > 0 for score in dim_values):
+            normalized["overall_score"] = round(sum(dim_values) / len(dim_values), 1)
+
+    return normalized
+
+
+def normalize_chat_messages(messages: list | None) -> list:
+    normalized = []
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        role = str(message.get("role", "")).strip()
+        content = message.get("content", "")
+        if role not in {"assistant", "user", "system"}:
+            continue
+        normalized.append({
+            "role": role,
+            "content": str(content or "").strip(),
+            "citations": message.get("citations") or [],
+            "workflow_id": message.get("workflow_id") or None
+        })
+    return normalized
+
+
+def extract_json_payload(text: str):
+    cleaned = (text or "").strip()
+    cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.IGNORECASE).replace("```", "").strip()
+    cleaned = cleaned.replace("“", '"').replace("”", '"').replace("‘", '"').replace("’", '"')
+    cleaned = cleaned.replace("：", ":")
+    candidates = [cleaned]
+    for pattern in (r"\[[\s\S]*\]", r"\{[\s\S]*\}"):
+        match = re.search(pattern, cleaned)
+        if match:
+            candidates.insert(0, match.group(0))
+    expanded_candidates = []
+    for candidate in candidates:
+        expanded_candidates.append(candidate)
+        repaired = re.sub(r'""([A-Za-z0-9_\u4e00-\u9fff]+)"\s*:', r'"\1":', candidate)
+        repaired = re.sub(r",(\s*[}\]])", r"\1", repaired)
+        if repaired != candidate:
+            expanded_candidates.append(repaired)
+    for candidate in expanded_candidates:
+        try:
+            return json.loads(candidate)
+        except Exception:
+            continue
+    return None
+
+
+def normalize_stage_completion(raw, topics: list | None = None, stage_name: str = "") -> dict:
+    """Ensure each stage has quantifiable finish criteria (lectures / topics / practice)."""
+    topics = [str(t).strip() for t in (topics or []) if str(t).strip()]
+    data = raw if isinstance(raw, dict) else {}
+
+    def as_int(value, default):
+        try:
+            return max(0, int(value))
+        except Exception:
+            return default
+
+    def as_float(value, default):
+        try:
+            return float(value)
+        except Exception:
+            return float(default)
+
+    def as_list(value):
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str) and value.strip():
+            return [item.strip("- ").strip() for item in re.split(r"[\n,;；]", value) if item.strip()]
+        return []
+
+    lecture_topics = as_list(data.get("lecture_topics")) or topics[:]
+    if not lecture_topics and stage_name:
+        lecture_topics = [stage_name]
+
+    topic_count = max(len(lecture_topics), len(topics), 1)
+    required_lectures = as_int(data.get("required_lectures"), min(max(topic_count, 3), 6))
+    required_lectures = max(3, min(required_lectures, 6))
+    # Align lecture_topics length with required_lectures
+    expansion_topics = [
+        f"{stage_name}综合应用" if stage_name else "综合应用",
+        f"{stage_name}典型案例" if stage_name else "典型案例",
+        f"{stage_name}常见误区与迁移" if stage_name else "常见误区与迁移",
+    ]
+    if len(lecture_topics) < required_lectures:
+        extras = expansion_topics + (topics or lecture_topics or [stage_name or "核心概念"])
+        i = 0
+        while len(lecture_topics) < required_lectures:
+            base = extras[i % len(extras)]
+            candidate = base if base not in lecture_topics else f"{base}·进阶 {i // len(extras) + 1}"
+            lecture_topics.append(candidate)
+            i += 1
+    lecture_topics = lecture_topics[:required_lectures]
+
+    required_practice = as_int(data.get("required_practice"), max(topic_count * 3, 8))
+    required_practice = max(8, min(required_practice, 12))
+    min_accuracy = as_float(data.get("min_accuracy"), 0.8)
+    min_accuracy = max(0.8, min(min_accuracy, 0.95))
+    pass_score = as_int(data.get("pass_score"), int(round(min_accuracy * 100)))
+    pass_score = max(50, min(pass_score, 95))
+
+    summary = str(data.get("summary") or "").strip()
+    if not summary:
+        topic_text = "、".join(lecture_topics[:3])
+        summary = (
+            f"完成阶段诊断与 {required_lectures} 份讲义（覆盖：{topic_text}），"
+            f"并通过 {required_practice} 题阶段测验（正确率 ≥ {int(min_accuracy * 100)}%）"
+        )
+
+    return {
+        "required_lectures": required_lectures,
+        "required_practice": required_practice,
+        "min_accuracy": min_accuracy,
+        "lecture_topics": lecture_topics,
+        "pass_score": pass_score,
+        "summary": summary,
+    }
+
+
+def _stage_lecture_target(stage: dict, objective_count: int) -> int:
+    """Plan a compact but sufficient 3-6 lecture pack from stage complexity."""
+    try:
+        estimated_hours = float(stage.get("estimated_hours") or 0)
+    except (TypeError, ValueError):
+        estimated_hours = 0
+    target = max(3, min(int(objective_count or 1), 4))
+    if estimated_hours >= 5:
+        target += 1
+    if estimated_hours >= 9:
+        target += 1
+    requested = (stage.get("completion") or {}).get("required_lectures")
+    try:
+        target = max(target, int(requested or 0))
+    except (TypeError, ValueError):
+        pass
+    return max(3, min(target, 6))
+
+
+def plan_stage_lecture_blueprints(stage: dict, objectives: list) -> list[dict]:
+    """Return stable, objective-bound lecture blueprints for one stage."""
+    objectives = list(objectives or [])
+    if not objectives:
+        return []
+
+    def value(item, name, default=None):
+        if isinstance(item, dict):
+            return item.get(name, default)
+        return getattr(item, name, default)
+
+    target = _stage_lecture_target(stage or {}, len(objectives))
+    stage_name = str((stage or {}).get("name") or "当前阶段").strip()
+    blueprints = []
+    all_ids = [value(item, "id") for item in objectives if value(item, "id") is not None]
+    for objective in objectives:
+        objective_id = value(objective, "id")
+        objective_key = str(value(objective, "objective_key", objective_id) or objective_id)
+        objective_title = str(value(objective, "title", "核心知识") or "核心知识").strip()
+        blueprints.append({
+            "key": f"objective:{objective_key}:core",
+            "title": f"{objective_title}：核心概念与方法",
+            "topic": objective_title,
+            "objective_ids": [objective_id],
+            "kind": "core",
+        })
+
+    expansion = [
+        ("integration", f"{stage_name}：综合应用", "综合应用与知识连接"),
+        ("cases", f"{stage_name}：典型案例", "典型案例与解题策略"),
+        ("transfer", f"{stage_name}：易错点与迁移", "常见误区与迁移训练"),
+        ("practice", f"{stage_name}：实践任务", "实践任务与自检清单"),
+    ]
+    for key, title, suffix in expansion:
+        if len(blueprints) >= target:
+            break
+        blueprints.append({
+            "key": f"stage:{key}",
+            "title": title,
+            "topic": f"{stage_name}{suffix}",
+            "objective_ids": all_ids,
+            "kind": key,
+        })
+    return blueprints[:target]
+
+
+def stage_lecture_pack_revision(blueprints: list[dict]) -> str:
+    payload = [
+        {
+            "key": item.get("key"),
+            "topic": item.get("topic"),
+            "objective_ids": item.get("objective_ids") or [],
+        }
+        for item in blueprints
+    ]
+    encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha1(encoded).hexdigest()[:12]
+
+
+def resource_matches_stage(resource, subject: str, stage: dict) -> bool:
+    """Heuristic match: subject + topic/title/tags overlap with stage topics/name."""
+    if subject and resource.subject and str(resource.subject) != str(subject):
+        # still allow general subject miss if topic matches strongly
+        pass
+    stage_name = str(stage.get("name") or "")
+    topics = list(stage.get("topics") or [])
+    lecture_topics = list((stage.get("completion") or {}).get("lecture_topics") or [])
+    needles = [t for t in (topics + lecture_topics + [stage_name]) if t]
+    hay = " ".join([
+        str(resource.title or ""),
+        str(resource.topic or ""),
+        str(resource.subject or ""),
+        " ".join(str(x) for x in (resource.tags or [])),
+    ]).lower()
+    if not needles:
+        return bool(subject and str(resource.subject or "") == str(subject))
+    for needle in needles:
+        if needle and str(needle).lower() in hay:
+            return True
+    return False
+
+
+def validate_stage_access(path: LearningPath, stage_index: int, operation: str = "read") -> None:
+    stages = path.stages or []
+    if stage_index < 1 or stage_index > len(stages):
+        raise HTTPException(status_code=404, detail="阶段不存在")
+
+    current_stage = max(int(path.current_stage or 1), 1)
+    if stage_index > current_stage:
+        raise HTTPException(status_code=403, detail="请先完成当前阶段后再访问后续阶段")
+
+    if operation in {"prepare", "complete"} and stage_index != current_stage:
+        detail = "已完成阶段只能查看已有讲义" if operation == "prepare" else "只能完成当前进行中的阶段"
+        raise HTTPException(status_code=403, detail=detail)
+
+
+def _compute_legacy_stage_progress(db: Session, user_id: int, path: LearningPath, stage_index: int) -> dict:
+    validate_stage_access(path, stage_index, operation="read")
+    stages = path.stages or []
+    stage = dict(stages[stage_index - 1] or {})
+    topics = stage.get("topics") or []
+    completion = normalize_stage_completion(stage.get("completion"), topics, stage.get("name") or f"阶段{stage_index}")
+    stage["completion"] = completion
+
+    # Resources for this stage
+    all_resources = db.query(GeneratedResource).filter(GeneratedResource.user_id == user_id).all()
+    stage_resources = [r for r in all_resources if resource_matches_stage(r, path.subject or "", stage)]
+    lecture_types = {"lecture_doc", "reading_material", "mind_map", "code_example"}
+    lectures = [r for r in stage_resources if (r.resource_type or "") in lecture_types]
+    completed_lectures = [
+        r for r in lectures
+        if (r.learning_status == "completed") or int(r.progress_percent or 0) >= 80
+    ]
+
+    # Topic coverage: each lecture_topic is covered if any lecture matches it
+    covered_topics = []
+    missing_topics = []
+    for topic in completion["lecture_topics"]:
+        matched = any(
+            topic.lower() in " ".join([
+                str(r.title or ""), str(r.topic or ""), " ".join(str(x) for x in (r.tags or []))
+            ]).lower()
+            for r in lectures
+        )
+        if matched:
+            covered_topics.append(topic)
+        else:
+            missing_topics.append(topic)
+
+    # Practice progress for subject (stage-scoped loosely)
+    practice_q = db.query(PracticeRecord).join(Question).filter(PracticeRecord.user_id == user_id)
+    if path.subject:
+        practice_q = practice_q.filter(Question.subject == path.subject)
+    records = practice_q.order_by(PracticeRecord.created_at.desc()).limit(80).all()
+    # Prefer records that mention stage topics in question title
+    topic_needles = [t.lower() for t in (topics + completion["lecture_topics"]) if t]
+    stage_records = []
+    for rec in records:
+        title = (rec.question.title if rec.question else "") or ""
+        content = (rec.question.content if rec.question else "") or ""
+        blob = f"{title} {content}".lower()
+        if not topic_needles or any(n in blob for n in topic_needles):
+            stage_records.append(rec)
+    if not stage_records:
+        stage_records = records[: completion["required_practice"] * 2]
+
+    practice_done = len(stage_records)
+    correct = sum(1 for r in stage_records if r.is_correct)
+    accuracy = (correct / practice_done) if practice_done else 0.0
+
+    req_lectures = completion["required_lectures"]
+    req_practice = completion["required_practice"]
+    min_accuracy = completion["min_accuracy"]
+
+    lectures_ok = len(completed_lectures) >= req_lectures or (
+        len(lectures) >= req_lectures and len(covered_topics) >= min(req_lectures, len(completion["lecture_topics"]))
+    )
+    # Stricter: need completed lectures OR (generated + covered topics with at least one completed)
+    lectures_metric_done = min(len(completed_lectures), req_lectures)
+    # If lectures generated for topics but not marked complete, count half only when covered
+    if lectures_metric_done < req_lectures and len(covered_topics) >= req_lectures and len(lectures) >= req_lectures:
+        # allow "studied" if progress > 0 on enough lectures
+        started = [r for r in lectures if int(r.progress_percent or 0) >= 50 or r.learning_status in ("in_progress", "completed")]
+        lectures_metric_done = min(max(len(completed_lectures), len(started)), req_lectures)
+
+    practice_ok = practice_done >= req_practice and accuracy >= min_accuracy
+    topics_ok = len(missing_topics) == 0 and len(covered_topics) >= min(req_lectures, len(completion["lecture_topics"]) or 1)
+
+    checklist = [
+        {
+            "key": "lectures",
+            "label": "学完指定讲义",
+            "detail": f"需 {req_lectures} 份讲义，覆盖：{'、'.join(completion['lecture_topics'])}",
+            "required": req_lectures,
+            "current": lectures_metric_done,
+            "done": lectures_metric_done >= req_lectures,
+            "unit": "份",
+        },
+        {
+            "key": "topics",
+            "label": "知识点覆盖",
+            "detail": f"讲义应覆盖 {len(completion['lecture_topics'])} 个知识点",
+            "required": len(completion["lecture_topics"]),
+            "current": len(covered_topics),
+            "done": topics_ok,
+            "unit": "个",
+            "covered": covered_topics,
+            "missing": missing_topics,
+        },
+        {
+            "key": "practice",
+            "label": "完成阶段练习",
+            "detail": f"至少 {req_practice} 题，正确率 ≥ {int(min_accuracy * 100)}%",
+            "required": req_practice,
+            "current": min(practice_done, req_practice),
+            "done": practice_ok,
+            "unit": "题",
+            "accuracy": round(accuracy * 100, 1),
+            "accuracy_required": int(min_accuracy * 100),
+        },
+    ]
+
+    done_count = sum(1 for item in checklist if item["done"])
+    can_complete = all(item["done"] for item in checklist)
+    # Next action for UI
+    if lectures_metric_done < req_lectures or missing_topics:
+        next_action = {
+            "type": "learn",
+            "label": "准备/学习讲义",
+            "topic": (missing_topics[0] if missing_topics else completion["lecture_topics"][lectures_metric_done] if lectures_metric_done < len(completion["lecture_topics"]) else completion["lecture_topics"][0]),
+        }
+    elif practice_done < req_practice or accuracy < min_accuracy:
+        next_action = {
+            "type": "practice",
+            "label": "做阶段练习",
+            "topic": topics[0] if topics else stage.get("name"),
+        }
+    else:
+        next_action = {"type": "complete", "label": "完成本阶段", "topic": stage.get("name")}
+
+    percent = int(round(100 * done_count / max(len(checklist), 1)))
+    return {
+        "path_id": path.id,
+        "subject": path.subject,
+        "stage_index": stage_index,
+        "stage": {
+            "stage": stage.get("stage") or stage_index,
+            "name": stage.get("name"),
+            "goals": stage.get("goals") or [],
+            "topics": topics,
+            "resources": stage.get("resources") or [],
+            "estimated_hours": stage.get("estimated_hours") or 0,
+            "prerequisites": stage.get("prerequisites") or [],
+            "completion": completion,
+        },
+        "completion": completion,
+        "checklist": checklist,
+        "percent": percent,
+        "can_complete": can_complete,
+        "next_action": next_action,
+        "resources": [
+            {
+                "id": r.id,
+                "title": r.title,
+                "topic": r.topic,
+                "resource_type": r.resource_type,
+                "learning_status": r.learning_status,
+                "progress_percent": r.progress_percent or 0,
+            }
+            for r in lectures[:12]
+        ],
+        "practice_stats": {
+            "total": practice_done,
+            "correct": correct,
+            "accuracy": round(accuracy * 100, 1),
+        },
+    }
+
+
+def compute_stage_progress(db: Session, user_id: int, path: LearningPath, stage_index: int) -> dict:
+    """Return stage progress derived only from explicitly linked mastery evidence."""
+    validate_stage_access(path, stage_index, operation="read")
+    stages = path.stages or []
+    stage = dict(stages[stage_index - 1] or {})
+    topics = stage.get("topics") or []
+    completion = normalize_stage_completion(
+        stage.get("completion"), topics, stage.get("name") or f"阶段{stage_index}"
+    )
+    objective_rows = ensure_stage_objectives(db, path, stage_index)
+    objective_map = {row.id: row for row in objective_rows}
+    lecture_blueprints = plan_stage_lecture_blueprints(stage, objective_rows)
+    completion = dict(completion)
+    completion["required_lectures"] = len(lecture_blueprints)
+    completion["lecture_topics"] = [item["topic"] for item in lecture_blueprints]
+
+    bindings = db.query(StageResourceBinding).filter(
+        StageResourceBinding.path_id == path.id,
+        StageResourceBinding.stage_index == stage_index,
+        StageResourceBinding.objective_id.in_(list(objective_map)),
+    ).all()
+    if not bindings:
+        all_resources = db.query(GeneratedResource).filter(GeneratedResource.user_id == user_id).all()
+        legacy_resources = [item for item in all_resources if resource_matches_stage(item, path.subject or "", stage)]
+        for resource in legacy_resources[:12]:
+            blob = " ".join([
+                str(resource.title or ""),
+                str(resource.topic or ""),
+                " ".join(str(tag) for tag in (resource.tags or [])),
+            ]).lower()
+            matched = [row for row in objective_rows if row.title.lower() in blob]
+            if matched:
+                bind_mastery_resource(
+                    db,
+                    path,
+                    stage_index,
+                    resource,
+                    [row.id for row in matched],
+                    verification_status="legacy_unverified",
+                )
+        bindings = db.query(StageResourceBinding).filter(
+            StageResourceBinding.path_id == path.id,
+            StageResourceBinding.stage_index == stage_index,
+        ).all()
+
+    resource_ids = list(dict.fromkeys(row.resource_id for row in bindings))
+    resources = db.query(GeneratedResource).filter(
+        GeneratedResource.id.in_(resource_ids),
+        GeneratedResource.user_id == user_id,
+    ).all() if resource_ids else []
+    resource_map = {row.id: row for row in resources}
+    bindings_by_resource = {}
+    for binding in bindings:
+        bindings_by_resource.setdefault(binding.resource_id, []).append(binding)
+
+    assessment_summary = {}
+    for assessment_type in ("diagnostic", "exit_ticket", "stage_gate", "delayed_review"):
+        attempts = db.query(StageAssessmentAttempt).filter(
+            StageAssessmentAttempt.user_id == user_id,
+            StageAssessmentAttempt.path_id == path.id,
+            StageAssessmentAttempt.stage_index == stage_index,
+            StageAssessmentAttempt.assessment_type == assessment_type,
+            StageAssessmentAttempt.status != "invalid",
+        ).order_by(StageAssessmentAttempt.created_at.desc()).all()
+        latest = attempts[0] if attempts else None
+        assessment_summary[assessment_type] = {
+            "attempts": len(attempts),
+            "status": latest.status if latest else "not_started",
+            "passed": bool(latest.passed) if latest else False,
+            "score_percent": latest.score_percent if latest and latest.score_percent is not None else 0,
+            "attempt_id": latest.id if latest else None,
+        }
+
+    objective_progress = get_stage_mastery(db, user_id, path.id, stage_index)
+    ready_states = {"understood", "provisional", "stable"}
+    understood_count = sum(1 for item in objective_progress if item["state"] in ready_states)
+    diagnostic_done = assessment_summary["diagnostic"]["status"] == "completed"
+    stage_gate_passed = db.query(StageAssessmentAttempt).filter(
+        StageAssessmentAttempt.user_id == user_id,
+        StageAssessmentAttempt.path_id == path.id,
+        StageAssessmentAttempt.stage_index == stage_index,
+        StageAssessmentAttempt.assessment_type == "stage_gate",
+        StageAssessmentAttempt.status == "completed",
+        StageAssessmentAttempt.passed.is_(True),
+    ).first() is not None
+    legacy_completed = (
+        stage_index < int(path.current_stage or 1)
+        or str(path.status or "").lower() == "completed"
+    )
+    can_complete = stage_gate_passed or legacy_completed
+
+    resource_payload = []
+    for resource_id in resource_ids:
+        resource = resource_map.get(resource_id)
+        if not resource:
+            continue
+        resource_bindings = bindings_by_resource.get(resource_id, [])
+        objective_items = [objective_map[row.objective_id] for row in resource_bindings if row.objective_id in objective_map]
+        exit_attempt = db.query(StageAssessmentAttempt).filter(
+            StageAssessmentAttempt.user_id == user_id,
+            StageAssessmentAttempt.resource_id == resource_id,
+            StageAssessmentAttempt.assessment_type == "exit_ticket",
+            StageAssessmentAttempt.status == "completed",
+        ).order_by(StageAssessmentAttempt.created_at.desc()).first()
+        progress_percent = int(resource.progress_percent or 0)
+        reading_status = "read" if progress_percent >= 100 or resource.learning_status == "completed" else (
+            "reading" if progress_percent > 0 else "unread"
+        )
+        understanding_status = "understood" if exit_attempt and exit_attempt.passed else "not_verified"
+        if not exit_attempt and objective_items:
+            related_ids = {row.id for row in objective_items}
+            related = [item for item in objective_progress if item["objective_id"] in related_ids]
+            if related and all(
+                item["state"] in {"provisional", "stable"}
+                and any(evidence.get("type") == "diagnostic" and evidence.get("passed") for evidence in item["evidence"])
+                for item in related
+            ):
+                understanding_status = "skipped_by_diagnostic"
+        resource_payload.append({
+            "id": resource.id,
+            "title": resource.title,
+            "topic": resource.topic,
+            "resource_type": resource.resource_type,
+            "learning_status": resource.learning_status,
+            "progress_percent": progress_percent,
+            "reading_status": reading_status,
+            "understanding_status": understanding_status,
+            "binding_status": resource_bindings[0].verification_status if resource_bindings else "unbound",
+            "objective_ids": [row.id for row in objective_items],
+            "objective_keys": [row.objective_key for row in objective_items],
+            "objective_titles": [row.title for row in objective_items],
+        })
+
+    checklist = [
+        {
+            "key": "diagnostic",
+            "label": "完成阶段诊断",
+            "detail": "每个知识点包含概念题和应用题；严格通过的内容可跳过讲义",
+            "required": 1,
+            "current": 1 if diagnostic_done else 0,
+            "done": diagnostic_done or legacy_completed,
+            "unit": "次",
+        },
+        {
+            "key": "understanding",
+            "label": "理解阶段知识点",
+            "detail": "讲义阅读不等于理解；需通过讲义出门题或严格诊断",
+            "required": len(objective_progress),
+            "current": understood_count,
+            "done": understood_count >= len(objective_progress) or legacy_completed,
+            "unit": "个",
+        },
+        {
+            "key": "stage_gate",
+            "label": "通过阶段测验",
+            "detail": "8-12 题，总分至少 80%，关键前置知识点至少答对 2/3",
+            "required": 1,
+            "current": 1 if stage_gate_passed else 0,
+            "done": stage_gate_passed or legacy_completed,
+            "unit": "次",
+            "accuracy": assessment_summary["stage_gate"]["score_percent"],
+            "accuracy_required": 80,
+        },
+    ]
+    done_count = sum(1 for item in checklist if item["done"])
+    percent = int(round(100 * done_count / len(checklist)))
+    if legacy_completed:
+        next_action = {"type": "review", "label": "复习已完成阶段", "topic": stage.get("name")}
+    elif stage_gate_passed:
+        next_action = {"type": "complete", "label": "完成本阶段", "topic": stage.get("name")}
+    elif not diagnostic_done:
+        next_action = {"type": "diagnostic", "label": "先做阶段诊断", "topic": stage.get("name")}
+    elif understood_count < len(objective_progress):
+        weak = next((item for item in objective_progress if item["state"] not in ready_states), objective_progress[0])
+        next_action = {"type": "learn", "label": "学习并完成讲义小测", "topic": weak["title"]}
+    elif not stage_gate_passed:
+        next_action = {"type": "stage_gate", "label": "参加阶段测验", "topic": stage.get("name")}
+    else:
+        next_action = {"type": "complete", "label": "完成本阶段", "topic": stage.get("name")}
+
+    completion_status = "legacy_completed" if legacy_completed else (
+        "ready_to_complete" if stage_gate_passed else "in_progress"
+    )
+    planned_lecture_count = len(lecture_blueprints)
+    ready_lecture_count = len(resource_payload)
+    return {
+        "path_id": path.id,
+        "subject": path.subject,
+        "stage_index": stage_index,
+        "stage": {
+            "stage": stage.get("stage") or stage_index,
+            "name": stage.get("name"),
+            "goals": stage.get("goals") or [],
+            "topics": topics,
+            "resources": stage.get("resources") or [],
+            "estimated_hours": stage.get("estimated_hours") or 0,
+            "prerequisites": stage.get("prerequisites") or [],
+            "completion": completion,
+            "knowledge_objectives": [{
+                "id": row.objective_key,
+                "title": row.title,
+                "is_prerequisite": row.is_prerequisite,
+            } for row in objective_rows],
+        },
+        "completion": completion,
+        "checklist": checklist,
+        "percent": percent,
+        "can_complete": can_complete,
+        "completion_status": completion_status,
+        "legacy_completed": legacy_completed,
+        "next_action": next_action,
+        "resources": resource_payload,
+        "lecture_plan": {
+            "planned_count": planned_lecture_count,
+            "ready_count": ready_lecture_count,
+            "status": "ready" if ready_lecture_count >= planned_lecture_count else "pending",
+            "topics": [item["topic"] for item in lecture_blueprints],
+            "rationale": "根据知识目标数量、关键前置关系和阶段预计学习时长智能规划",
+        },
+        "objectives": objective_progress,
+        "assessment_summary": assessment_summary,
+        "due_review": any(item.get("next_review_at") for item in objective_progress),
+        "practice_stats": {
+            "total": assessment_summary["stage_gate"]["attempts"],
+            "correct": 1 if stage_gate_passed else 0,
+            "accuracy": assessment_summary["stage_gate"]["score_percent"],
+        },
+    }
+
+
+def normalize_learning_path_payload(path: dict | None) -> dict:
+    payload = dict(path or {})
+    embedded = None
+
+    for field in ("description", "title"):
+        value = payload.get(field)
+        if isinstance(value, str):
+            parsed = extract_json_payload(value)
+            if isinstance(parsed, dict) and any(key in parsed for key in ("stages", "title", "description", "total_estimated_hours")):
+                embedded = parsed
+                break
+
+    def as_text(value, default=""):
+        if value is None:
+            return default
+        if isinstance(value, (dict, list)):
+            return json.dumps(value, ensure_ascii=False, indent=2)
+        text = str(value).strip()
+        return text or default
+
+    def as_float(value, default=0.0):
+        try:
+            return float(value)
+        except Exception:
+            return float(default)
+
+    def as_list(value):
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str) and value.strip():
+            return [item.strip("- ").strip() for item in re.split(r"[\n,;；]", value) if item.strip()]
+        return []
+
+    if embedded:
+        if embedded.get("title"):
+            payload["title"] = embedded.get("title")
+        if embedded.get("description"):
+            payload["description"] = embedded.get("description")
+        if embedded.get("stages") is not None:
+            payload["stages"] = embedded.get("stages")
+        if embedded.get("total_estimated_hours") is not None:
+            payload["total_estimated_hours"] = embedded.get("total_estimated_hours")
+        if embedded.get("adaptation_rules") is not None and not payload.get("adaptation_rules"):
+            payload["adaptation_rules"] = embedded.get("adaptation_rules")
+
+    raw_stages = payload.get("stages")
+    if isinstance(raw_stages, str):
+        parsed_stages = extract_json_payload(raw_stages)
+        raw_stages = parsed_stages if isinstance(parsed_stages, list) else []
+
+    normalized_stages = []
+    for index, stage in enumerate(raw_stages or [], start=1):
+        if isinstance(stage, str):
+            parsed_stage = extract_json_payload(stage)
+            stage = parsed_stage if isinstance(parsed_stage, dict) else {"name": stage}
+        if not isinstance(stage, dict):
+            continue
+        topics = as_list(stage.get("topics"))
+        completion = normalize_stage_completion(stage.get("completion") or stage.get("requirements"), topics, as_text(stage.get("name"), f"阶段 {index}"))
+        objectives = normalize_stage_objectives(stage, index)
+        raw_blueprint = stage.get("assessment_blueprint") if isinstance(stage.get("assessment_blueprint"), dict) else {}
+        stage_gate_questions = max(8, min(int(raw_blueprint.get("stage_gate_questions") or completion["required_practice"]), 12))
+        normalized_stages.append({
+            "stage": int(stage.get("stage") or index),
+            "name": as_text(stage.get("name"), f"阶段 {index}"),
+            "goals": as_list(stage.get("goals")),
+            "topics": topics,
+            "resources": as_list(stage.get("resources")),
+            "estimated_hours": as_float(stage.get("estimated_hours"), 0.0),
+            "prerequisites": as_list(stage.get("prerequisites")),
+            "completion": completion,
+            "knowledge_objectives": objectives,
+            "assessment_blueprint": {
+                "diagnostic_per_objective": 2,
+                "exit_ticket_questions": 3,
+                "stage_gate_questions": stage_gate_questions,
+                "delayed_review_questions": max(3, min(int(raw_blueprint.get("delayed_review_questions") or 4), 5)),
+            },
+        })
+
+    total_estimated_hours = as_float(payload.get("total_estimated_hours"), 0.0)
+    if total_estimated_hours <= 0 and normalized_stages:
+        total_estimated_hours = round(sum(stage.get("estimated_hours", 0.0) for stage in normalized_stages), 1)
+
+    stage_count = len(normalized_stages)
+    try:
+        current_stage = int(payload.get("current_stage") or 1)
+    except Exception:
+        current_stage = 1
+    if stage_count > 0:
+        current_stage = max(1, min(current_stage, stage_count))
+    else:
+        current_stage = 1
+
+    subject = as_text(payload.get("subject"), "")
+    title = as_text(payload.get("title"), "")
+    placeholder_titles = {
+        "路径名称", "路径名", "路径标题", "学习路径", "学习路径名称",
+        "title", "path title", "path name", "path_name",
+    }
+    if not title or title.strip().lower() in {item.lower() for item in placeholder_titles}:
+        title = f"{subject}学习路径" if subject else "学习路径"
+
+    return {
+        **payload,
+        "title": title,
+        "description": as_text(payload.get("description"), ""),
+        "stages": normalized_stages,
+        "total_estimated_hours": total_estimated_hours,
+        "current_stage": current_stage,
+        "status": as_text(payload.get("status"), "active"),
+    }
+
+
+def normalize_question_type(value: str | None, fallback: str = "single_choice") -> str:
+    text = str(value or fallback or "single_choice").strip().lower()
+    aliases = {
+        "单选题": "single_choice",
+        "单选": "single_choice",
+        "single": "single_choice",
+        "choice": "single_choice",
+        "multiple": "multiple_choice",
+        "多选题": "multiple_choice",
+        "多选": "multiple_choice",
+        "判断": "true_false",
+        "判断题": "true_false",
+        "true/false": "true_false",
+        "boolean": "true_false",
+        "fill": "fill_blank",
+        "填空": "fill_blank",
+        "填空题": "fill_blank",
+        "essay": "essay",
+        "问答": "essay",
+        "问答题": "essay",
+        "简答题": "essay",
+    }
+    return aliases.get(
+        text,
+        text if text in {"single_choice", "multiple_choice", "true_false", "fill_blank", "essay"} else fallback,
+    )
+
+
+def normalize_difficulty(value: str | None, fallback: str = "medium") -> str:
+    text = str(value or fallback or "medium").strip().lower()
+    aliases = {
+        "简单": "easy",
+        "中等": "medium",
+        "困难": "hard",
+    }
+    return aliases.get(text, text if text in {"easy", "medium", "hard"} else fallback)
+
+
+def normalize_choice_options(options, max_options: int = 4) -> list[str]:
+    if not isinstance(options, list):
+        return []
+    normalized = []
+    for index, raw in enumerate(options[:max_options]):
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        text = re.sub(r"^[A-DＡ-Ｄa-d][\.\、\)\s:：-]*", "", text).strip()
+        normalized.append(f"{chr(65 + index)}. {text}")
+    return normalized
+
+
+def normalize_correct_answer(answer, question_type: str) -> str:
+    text = str(answer or "").strip().upper()
+    if question_type == "single_choice":
+        match = re.match(r"^\s*([A-D])(?:\s|[.、:：)]|$)", text)
+        return match.group(1) if match else ""
+    if question_type == "multiple_choice":
+        compact = re.sub(r"[\s,，、/]+", "", text)
+        if not compact or any(char not in "ABCD" for char in compact):
+            return ""
+        picks = sorted(set(compact))
+        return "".join(picks)
+    if question_type == "true_false":
+        aliases = {
+            "A": "A", "正确": "A", "对": "A", "TRUE": "A",
+            "B": "B", "错误": "B", "错": "B", "FALSE": "B",
+        }
+        return aliases.get(text, "")
+    return text
+
+
+def build_fallback_question_item(subject: str, topic: str, difficulty: str, question_type: str, index: int) -> dict:
+    normalized_type = normalize_question_type(question_type)
+    normalized_difficulty = normalize_difficulty(difficulty)
+    keywords = extract_keywords(topic, 6)
+    core_topic = keywords[0] if keywords else (topic.strip() or "核心知识点")
+    category = infer_question_category(subject, core_topic, topic)
+    title_prefix = {
+        "single_choice": "概念理解",
+        "multiple_choice": "综合判断",
+        "fill_blank": "关键填空",
+        "essay": "思路表达",
+    }.get(normalized_type, "专项练习")
+    focus_map = {
+        "Python": "语法规则、运行机制与典型代码场景",
+        "数学": "定义、条件、公式与推导关系",
+        "英语": "语法、语义和固定搭配的使用场景",
+        "物理": "概念辨析、公式条件与情境分析",
+        "化学": "核心概念、反应规律与实验理解",
+        "数据结构": "结构特性、时间复杂度与算法过程",
+    }
+    focus = focus_map.get(subject, "核心概念、适用条件与典型例题")
+
+    if normalized_type == "single_choice":
+        return {
+            "title": f"{subject}·{core_topic}·{title_prefix}{index + 1}",
+            "content": f"关于 {subject} 中“{core_topic}”的学习，下列说法最恰当的是？",
+            "question_type": "single_choice",
+            "difficulty": normalized_difficulty,
+            "subject": subject,
+            "category": category,
+            "options": [
+                f"A. 只要记住结论即可，不需要理解 {core_topic} 的应用条件",
+                f"B. 需要结合 {focus} 来理解 {core_topic}，再配合题目练习巩固",
+                f"C. {core_topic} 只会在特别偏门的题目中出现",
+                f"D. 学习 {core_topic} 时可以完全跳过例题和错因分析",
+            ],
+            "correct_answer": "B",
+            "explanation": f"{core_topic} 不适合只背结论。更有效的方式是把定义、条件、典型例题和错因放在一起理解，再通过练习形成稳定掌握。"
+        }
+    if normalized_type == "multiple_choice":
+        return {
+            "title": f"{subject}·{core_topic}·{title_prefix}{index + 1}",
+            "content": f"关于 {subject} 中“{core_topic}”的高效复习方式，下列哪些说法更合理？",
+            "question_type": "multiple_choice",
+            "difficulty": normalized_difficulty,
+            "subject": subject,
+            "category": category,
+            "options": [
+                f"A. 先明确 {core_topic} 的定义和适用条件",
+                f"B. 完全脱离题目，只背一个固定模板即可",
+                f"C. 结合典型例题与错题复盘理解 {core_topic}",
+                f"D. 遇到变化题型时直接放弃分析",
+            ],
+            "correct_answer": "AC",
+            "explanation": f"学习 {core_topic} 时，先抓住定义和条件，再通过例题、变式题和错题复盘进行迁移，通常比机械套模板更稳。"
+        }
+    if normalized_type == "fill_blank":
+        return {
+            "title": f"{subject}·{core_topic}·{title_prefix}{index + 1}",
+            "content": f"学习 {subject} 中“{core_topic}”时，通常应先明确它的 ______ 、适用条件和典型例题。",
+            "question_type": "fill_blank",
+            "difficulty": normalized_difficulty,
+            "subject": subject,
+            "category": category,
+            "options": None,
+            "correct_answer": "定义",
+            "explanation": f"无论是 {core_topic} 还是其它知识点，先抓住定义，再看条件和例题，学习路径会更清晰。"
+        }
+    return {
+        "title": f"{subject}·{core_topic}·{title_prefix}{index + 1}",
+        "content": f"请围绕 {subject} 中“{core_topic}”说明：它的核心概念是什么？应如何判断适用场景？学习时最容易犯的错误有哪些？",
+        "question_type": "essay",
+        "difficulty": normalized_difficulty,
+        "subject": subject,
+        "category": category,
+        "options": None,
+        "correct_answer": f"示例要点：先说明 {core_topic} 的核心定义，再概括其适用条件，最后结合一个典型易错点说明如何避免误用。",
+        "explanation": f"这类问答题重点不在唯一措辞，而在是否能把 {core_topic} 的定义、条件、例题和易错点讲清楚。"
+    }
+
+
+def merge_generated_question_item(item, subject: str, topic: str, difficulty: str, question_type: str, index: int) -> dict:
+    fallback = build_fallback_question_item(subject, topic, difficulty, question_type, index)
+    if not isinstance(item, dict):
+        return fallback
+
+    merged = fallback.copy()
+    merged_type = normalize_question_type(item.get("question_type"), fallback["question_type"])
+    merged["question_type"] = merged_type
+    merged["difficulty"] = normalize_difficulty(item.get("difficulty"), fallback["difficulty"])
+    merged["title"] = str(item.get("title") or fallback["title"])[:200]
+    merged["content"] = str(item.get("content") or fallback["content"]).strip()
+    merged["subject"] = str(item.get("subject") or subject or fallback["subject"]).strip() or fallback["subject"]
+    merged["category"] = str(
+        item.get("category")
+        or infer_question_category(subject, merged["title"], merged["content"])
+        or fallback["category"]
+    )[:120]
+    merged["explanation"] = str(item.get("explanation") or fallback["explanation"]).strip()
+
+    if merged_type in {"single_choice", "multiple_choice"}:
+        normalized_options = normalize_choice_options(item.get("options"))
+        merged["options"] = normalized_options if normalized_options else fallback["options"]
+        merged["correct_answer"] = normalize_correct_answer(item.get("correct_answer"), merged_type) or fallback["correct_answer"]
+    else:
+        merged["options"] = None
+        merged["correct_answer"] = str(item.get("correct_answer") or fallback["correct_answer"]).strip()
+
+    if not merged["content"]:
+        merged["content"] = fallback["content"]
+    if not merged["correct_answer"]:
+        merged["correct_answer"] = fallback["correct_answer"]
+
+    return merged
+
+
+def get_or_create_conversation(db: Session, user_id: int, scenario: str,
+                               conversation_key: str | None = None,
+                               title: str | None = None,
+                               subject: str | None = None,
+                               context_summary: str | None = None,
+                               initial_messages: list | None = None,
+                               extra: dict | None = None) -> ChatConversation:
+    query = db.query(ChatConversation).filter(
+        ChatConversation.user_id == user_id,
+        ChatConversation.scenario == scenario
+    )
+    if conversation_key is None:
+        query = query.filter(ChatConversation.conversation_key.is_(None))
+    else:
+        query = query.filter(ChatConversation.conversation_key == conversation_key)
+    conversation = query.order_by(ChatConversation.updated_at.desc()).first()
+    if conversation:
+        if title:
+            conversation.title = title
+        if subject:
+            conversation.subject = subject
+        if context_summary:
+            conversation.context_summary = context_summary[:1000]
+        if extra:
+            merged_extra = dict(conversation.extra or {})
+            merged_extra.update(extra)
+            conversation.extra = merged_extra
+        return conversation
+
+    conversation = ChatConversation(
+        user_id=user_id,
+        scenario=scenario,
+        conversation_key=conversation_key,
+        subject=subject,
+        title=title,
+        context_summary=(context_summary or "")[:1000] or None,
+        messages=normalize_chat_messages(initial_messages),
+        extra=extra or {}
+    )
+    db.add(conversation)
+    db.flush()
+    return conversation
+
+@app.on_event("startup")
+async def startup_event():
+    init_db()
+    db = next(get_db())
+    invalidate_survey_assessments(db)
+    if db.query(Question).count() == 0:
+        sample_questions = [
+            # ==================== Python（15题）====================
+            Question(
+                title="Python基础：列表操作",
+                content="以下哪个方法可以在列表末尾添加元素？",
+                question_type="single_choice", difficulty="easy", subject="Python",
+                options=json.dumps(["A. insert()", "B. append()", "C. extend()", "D. add()"]),
+                correct_answer="B", explanation="append()方法用于在列表末尾添加单个元素"
+            ),
+            Question(
+                title="Python：字典遍历",
+                content="以下哪种方式可以同时获取字典的键和值？",
+                question_type="single_choice", difficulty="easy", subject="Python",
+                options=json.dumps(["A. for k in d:", "B. for v in d.values():", "C. for k,v in d.items():", "D. for k,v in d.keys():"]),
+                correct_answer="C", explanation="dict.items()返回键值对的元组迭代器"
+            ),
+            Question(
+                title="Python：装饰器",
+                content="关于Python装饰器，下列说法正确的是？",
+                question_type="single_choice", difficulty="hard", subject="Python",
+                options=json.dumps(["A. 装饰器只能接收一个参数", "B. 装饰器本质上是一个返回函数的高阶函数", "C. 装饰器不能嵌套使用", "D. 装饰器只能用于类的方法"]),
+                correct_answer="B", explanation="装饰器是接受函数作为参数并返回新函数的高阶函数，支持嵌套和带参"
+            ),
+            Question(
+                title="Python：生成器与yield",
+                content="yield关键字在Python中的作用是什么？",
+                question_type="single_choice", difficulty="medium", subject="Python",
+                options=json.dumps(["A. 终止函数执行", "B. 返回一个生成器对象", "C. 定义匿名函数", "D. 抛出异常"]),
+                correct_answer="B", explanation="yield将普通函数变为生成器函数，每次调用next()时从yield处恢复"
+            ),
+            Question(
+                title="Python：GIL锁",
+                content="什么是GIL（全局解释器锁）？",
+                question_type="single_choice", difficulty="hard", subject="Python",
+                options=json.dumps(["A. 用于保护数据库连接的锁", "B. 同一时刻只允许一个线程执行Python字节码的互斥锁", "C. 文件读写时的排他锁", "D. 网络请求的并发控制"]),
+                correct_answer="B", explanation="GIL是CPython解释器的机制，使得同一时刻只有一个线程能执行Python字节码，多线程无法利用多核CPU进行CPU密集型计算"
+            ),
+            Question(
+                title="Python：异常处理",
+                content="try-except-finally中finally块一定会执行吗？",
+                question_type="single_choice", difficulty="medium", subject="Python",
+                options=json.dumps(["A. 是的，除非程序被强制终止", "B. 只有发生异常时才执行", "C. 只有没发生异常时才执行", "D. 永远不会执行"]),
+                correct_answer="A", explanation="finally块无论是否发生异常都会执行，除非进程被kill或系统崩溃"
+            ),
+            Question(
+                title="Python：列表推导式",
+                content="[x*2 for x in range(5) if x%2==0] 的结果是什么？",
+                question_type="single_choice", difficulty="easy", subject="Python",
+                options=json.dumps(["A. [0,2,4,6,8]", "B. [0,4,8]", "C. [1,3,5,7,9]", "D. [2,4,6,8]"]),
+                correct_answer="B", explanation="range(5)产生[0,1,2,3,4]，过滤偶数后为[0,2,4]，乘2得[0,4,8]"
+            ),
+            Question(
+                title="Python：深拷贝vs浅拷贝",
+                content="copy.deepcopy()和copy.copy()的主要区别是什么？",
+                question_type="single_choice", difficulty="medium", subject="Python",
+                options=json.dumps(["A. 没有区别", "B. deepcopy递归复制所有嵌套对象，copy只复制顶层引用", "C. copy更快但功能相同", "D. deepcopy只能用于基本类型"]),
+                correct_answer="B", explanation="浅拷贝只复制容器本身，内部元素仍是引用；深拷贝递归创建所有对象的独立副本"
+            ),
+            Question(
+                title="Python：__init__ vs __new__",
+                content="__new__和__init__的区别是什么？",
+                question_type="single_choice", difficulty="hard", subject="Python",
+                options=json.dumps(["A. 完全相同", "B. __new__负责创建实例并返回，__init__负责初始化已创建的实例", "C. __init__先于__new__执行", "D. __new__只能用于元类"]),
+                correct_answer="B", explanation="__new__是构造方法，负责分配内存和返回实例；__init__是初始化方法，在实例创建后设置属性"
+            ),
+            Question(
+                title="Python：lambda表达式",
+                content="lambda x,y: x+y 这个表达式的返回类型是什么？",
+                question_type="fill_blank", difficulty="easy", subject="Python",
+                options=None, correct_answer="function", explanation="lambda表达式返回的是一个函数对象"
+            ),
+            Question(
+                title="Python：类变量vs实例变量",
+                content="类变量和实例变量的主要区别是？",
+                question_type="multiple_choice", difficulty="medium", subject="Python",
+                options=json.dumps(["A. 类变量所有实例共享", "B. 实例变量每个实例独立", "C. 类变量通过self定义", "D. 实例变量修改不影响其他实例"]),
+                correct_answer="ABD", explanation="类变量属于类本身，所有实例共享同一个值；实例变量属于各实例独立。类变量不在__init__中通过self定义"
+            ),
+            Question(
+                title="Python：上下文管理器",
+                content="实现上下文管理器需要定义哪两个特殊方法？",
+                question_type="fill_blank", difficulty="medium", subject="Python",
+                options=None, correct_answer="__enter__和__exit__", explanation="with语句会先调用__enter__获取资源，离开时自动调用__exit__释放资源"
+            ),
+            Question(
+                title="Python：切片操作",
+                content="s='Python', s[::-1]的结果是？",
+                question_type="fill_blank", difficulty="easy", subject="Python",
+                options=None, correct_answer="nohtyP", explanation="步长为-1表示反转序列"
+            ),
+            Question(
+                title="Python：集合运算",
+                content="{1,2,3} & {2,3,4}的结果是？",
+                question_type="fill_blank", difficulty="easy", subject="Python",
+                options=None, correct_answer="{2,3}", explanation="&运算符对集合求交集"
+            ),
+            Question(
+                title="Python：闭包",
+                content="关于闭包(closure)，以下说法正确的是？",
+                question_type="single_choice", difficulty="hard", subject="Python",
+                options=json.dumps(["A. 闭包只能包含一个外部变量", "B. 闭包是指引用了外部作用域变量的内部函数", "C. 闭包中的变量不能被修改", "D. Python不支持闭包"]),
+                correct_answer="B", explanation="闭包是一个函数对象，它记住了其定义时所处作用域中的环境变量"
+            ),
+
+            # ==================== 数学（12题）====================
+            Question(
+                title="数学：二次方程",
+                content="求解方程 x² - 5x + 6 = 0 的解",
+                question_type="single_choice", difficulty="medium", subject="数学",
+                options=json.dumps(["A. x=1或x=6", "B. x=2或x=3", "C. x=-2或x=-3", "D. x=1或x=5"]),
+                correct_answer="B", explanation="使用因式分解：(x-2)(x-3)=0，所以x=2或x=3"
+            ),
+            Question(
+                title="数学：三角函数",
+                content="sin(30°)的值等于多少？",
+                question_type="single_choice", difficulty="easy", subject="数学",
+                options=json.dumps(["A. √2/2", "B. 1/2", "C. √3/2", "D. 1"]),
+                correct_answer="B", explanation="30°角的正弦值为1/2"
+            ),
+            Question(
+                title="数学：导数计算",
+                content="f(x) = x³ + 2x² - x + 1，则f'(x) = ?",
+                question_type="single_choice", difficulty="medium", subject="数学",
+                options=json.dumps(["A. 3x² + 4x - 1", "B. 3x² + 2x - 1", "C. x³ + 4x - 1", "D. 3x³ + 4x² - x"]),
+                correct_answer="A", explanation="根据幂次法则求导：d/dx(x^n)=nx^(n-1)，所以f'(x)=3x²+4x-1"
+            ),
+            Question(
+                title="数学：概率论",
+                content="掷一枚均匀硬币3次，恰好出现2次正面的概率是多少？",
+                question_type="single_choice", difficulty="medium", subject="数学",
+                options=json.dumps(["A. 1/8", "B. 3/8", "C. 1/2", "D. 3/4"]),
+                correct_answer="B", explanation="C(3,2)×(1/2)³ = 3 × 1/8 = 3/8"
+            ),
+            Question(
+                title="数学：矩阵运算",
+                content="若A是3×2矩阵，B是2×4矩阵，则AB的维度是？",
+                question_type="single_choice", difficulty="easy", subject="数学",
+                options=json.dumps(["A. 2×3", "B. 3×4", "C. 4×3", "D. 无法相乘"]),
+                correct_answer="B", explanation="矩阵乘法规则：m×n 与 n×p 相乘结果为 m×p，即3×4"
+            ),
+            Question(
+                title="数学：极限",
+                content="lim(x→0) sin(x)/x 的值是？",
+                question_type="fill_blank", difficulty="medium", subject="数学",
+                options=None, correct_answer="1", explanation="这是重要极限之一，当x趋近于0时sin(x)/x→1"
+            ),
+            Question(
+                title="数学：等差数列",
+                content="等差数列首项a₁=2，公差d=3，第10项a₁₀=?",
+                question_type="fill_blank", difficulty="easy", subject="数学",
+                options=None, correct_answer="29", explanation="通项公式 aₙ=a₁+(n-1)d=2+(10-1)×3=29"
+            ),
+            Question(
+                title="数学：积分",
+                content="∫(2x+1)dx 在区间[0,1]上的定积分值是？",
+                question_type="single_choice", difficulty="medium", subject="数学",
+                options=json.dumps(["A. 1", "B. 2", "C. 3", "D. 4"]),
+                correct_answer="B", explanation="原函数F(x)=x²+x，定积分=F(1)-F(0)=(1+1)-(0+0)=2"
+            ),
+            Question(
+                title="数学：向量点积",
+                content="向量a=(1,2,3)与b=(4,-1,0)的点积a·b=?",
+                question_type="fill_blank", difficulty="easy", subject="数学",
+                options=None, correct_answer="2", explanation="点积公式：a·b=1×4+2×(-1)+3×0=4-2+0=2"
+            ),
+            Question(
+                title="数学：排列组合",
+                content="从5个人中选3人组成小组，有多少种选法？",
+                question_type="single_choice", difficulty="easy", subject="数学",
+                options=json.dumps(["A. 60", "B. 20", "C. 10", "D. 120"]),
+                correct_answer="C", explanation="组合数 C(5,3)=5!/(3!×2!)=120/(6×2)=10"
+            ),
+            Question(
+                title="数学：对数运算",
+                content="log₂(8) + log₃(27) = ?",
+                question_type="fill_blank", difficulty="easy", subject="数学",
+                options=None, correct_answer="6", explanation="log₂(8)=3（因为2³=8），log₃(27)=3（因为3³=27），所以3+3=6"
+            ),
+            Question(
+                title="数学：复数",
+                content="(2+3i)(1-2i)的实部是多少？（i为虚数单位）",
+                question_type="fill_blank", difficulty="medium", subject="数学",
+                options=None, correct_answer="8", explanation="(2+3i)(1-2i)=2-4i+3i-6i²=2-i+6=8-i，实部为8"
+            ),
+
+            # ==================== 英语（10题）====================
+            Question(
+                title="英语：时态选择",
+                content="I ___ to the park yesterday.",
+                question_type="single_choice", difficulty="easy", subject="英语",
+                options=json.dumps(["A. go", "B. goes", "C. went", "D. going"]),
+                correct_answer="C", explanation="yesterday表示过去时间，应使用过去式went"
+            ),
+            Question(
+                title="英语：虚拟语气",
+                content="If I ___ you, I would accept the offer.",
+                question_type="single_choice", difficulty="medium", subject="英语",
+                options=json.dumps(["A. am", "B. was", "C. were", "D. be"]),
+                correct_answer="C", explanation="虚拟语气中if从句表示与现在事实相反时，be动词统一用were"
+            ),
+            Question(
+                title="英语：定语从句",
+                content="The man ___ car was stolen called the police.",
+                question_type="single_choice", difficulty="medium", subject="英语",
+                options=json.dumps(["A. who", "B. whom", "C. whose", "D. which"]),
+                correct_answer="C", explanation="whose表示所属关系，相当于the man's"
+            ),
+            Question(
+                title="英语：非谓语动词",
+                content="___ from the top of the hill, the city looks beautiful.",
+                question_type="single_choice", difficulty="medium", subject="英语",
+                options=json.dumps(["A. See", "B. Seeing", "C. Seen", "D. To see"]),
+                correct_answer="C", explanation="city与see之间是被动关系，且位于句首作状语，用过去分词Seen"
+            ),
+            Question(
+                title="英语：介词搭配",
+                content="She is good ___ playing the piano.",
+                question_type="fill_blank", difficulty="easy", subject="英语",
+                options=None, correct_answer="at", explanation="be good at doing sth. 擅长做某事"
+            ),
+            Question(
+                title="英语：冠词用法",
+                content="___ United Nations was founded in 1945.",
+                question_type="single_choice", difficulty="easy", subject="英语",
+                options=json.dumps(["A. A", "B. An", "C. The", "D. /"]),
+                correct_answer="C", explanation="专有名词前通常加the，如the UN, the USA"
+            ),
+            Question(
+                title="英语：倒装句",
+                content="Only when he arrived ___ that she had left.",
+                question_type="single_choice", difficulty="hard", subject="英语",
+                options=json.dumps(["A. he realized", "B. did he realize", "C. he did realize", "D. realizes he"]),
+                correct_answer="B", explanation="Only+状语置于句首时主句需要部分倒装，助动词did提前"
+            ),
+            Question(
+                title="英语：词汇辨析",
+                content="The company has ___ a new policy to reduce carbon emissions.",
+                question_type="single_choice", difficulty="medium", subject="英语",
+                options=json.dumps(["A. adapted", "B. adopted", "C. adepted", "D. addicted"]),
+                correct_answer="B", explanation="adopted意为\"采纳、采用\"；adapted意为\"适应\"；addicted意为\"上瘾的\""
+            ),
+            Question(
+                title="英语：名词性从句",
+                content="___ he will come is still uncertain.",
+                question_type="single_choice", difficulty="medium", subject="英语",
+                options=json.dumps(["A. That", "B. What", "C. Which", "D. If"]),
+                correct_answer="A", explanation="that引导的主语从句，that不充当成分但不能省略"
+            ),
+            Question(
+                title="英语：情态动词",
+                content="You ___ have finished the work already; you started only an hour ago!",
+                question_type="single_choice", difficulty="hard", subject="英语",
+                options=json.dumps(["A. mustn't", "B. shouldn't", "C. can't", "D. needn't"]),
+                correct_answer="C", explanation="can't have done表示对过去的否定推测，意为\"不可能已经做完\""
+            ),
+
+            # ==================== 物理（10题）====================
+            Question(
+                title="物理：牛顿第二定律",
+                content="一个质量为2kg的物体受到10N的力，其加速度是多少？",
+                question_type="fill_blank", difficulty="medium", subject="物理",
+                options=None, correct_answer="5m/s²", explanation="根据F=ma，a=F/m=10/2=5m/s²"
+            ),
+            Question(
+                title="物理：动能定理",
+                content="一个2kg物体速度从4m/s增加到8m/s，动能变化量是多少焦耳？",
+                question_type="single_choice", difficulty="medium", subject="物理",
+                options=json.dumps(["A. 16J", "B. 24J", "C. 48J", "D. 64J"]),
+                correct_answer="C", explanation="ΔEk = ½mv₂² - ½mv₁² = ½×2×64 - ½×2×16 = 64-16=48J"
+            ),
+            Question(
+                title="物理：电磁感应",
+                content="法拉第电磁感应定律的核心内容是什么？",
+                question_type="single_choice", difficulty="hard", subject="物理",
+                options=json.dumps(["A. 感应电流方向由楞次定律决定", "B. 感应电动势大小与磁通量变化率成正比", "C. 通电导线周围存在磁场", "D. 电荷间的作用力与距离平方成反比"]),
+                correct_answer="B", explanation="法拉第电磁感应定律：ε=-dΦ/dt，感应电动势与磁通量变化率成正比"
+            ),
+            Question(
+                title="物理：光的干涉",
+                content="双缝干涉实验中，相邻亮条纹间距公式是？",
+                question_type="fill_blank", difficulty="hard", subject="物理",
+                options=None, correct_answer="Δx=Lλ/d", explanation="其中L为缝到屏距离，λ为波长，d为双缝间距"
+            ),
+            Question(
+                title="物理：热力学第一定律",
+                content="热力学第一定律的表达式 ΔU = Q + W 中，W代表什么？",
+                question_type="single_choice", difficulty="medium", subject="物理",
+                options=json.dumps(["A. 系统对外做功", "B. 外界对系统做功", "C. 功率", "D. 内能变化"]),
+                correct_answer="B", explanation="在此约定下，Q为系统吸热，W为外界对系统做功，两者均使内能增加"
+            ),
+            Question(
+                title="物理：简谐运动",
+                content="弹簧振子的周期T与什么因素有关？",
+                question_type="multiple_choice", difficulty="medium", subject="物理",
+                options=json.dumps(["A. 振幅", "B. 弹簧劲度系数k", "C. 振子质量m", "D. 初始位置"]),
+                correct_answer="BC", explanation="T=2π√(m/k)，仅取决于质量和劲度系数，与振幅无关（等时性）"
+            ),
+            Question(
+                title="物理：理想气体状态方程",
+                content="PV=nRT中R的理想气体常数值约为？",
+                question_type="fill_blank", difficulty="easy", subject="物理",
+                options=None, correct_answer="8.31 J/(mol·K)", explanation="R≈8.314 J/(mol·K) 或 0.082 L·atm/(mol·K)"
+            ),
+            Question(
+                title="物理：相对论",
+                content="狭义相对论的质能方程E=mc²中c的含义是？",
+                question_type="single_choice", difficulty="hard", subject="物理",
+                options=json.dumps(["A. 声速", "B. 光速", "C. 引力常数", "D. 电荷量"]),
+                correct_answer="B", explanation="c是真空中的光速，约3×10⁸ m/s"
+            ),
+            Question(
+                title="物理：电路分析",
+                content="三个10Ω电阻并联后的总电阻是？",
+                question_type="fill_blank", difficulty="easy", subject="物理",
+                options=None, correct_answer="10/3 Ω 或约3.33Ω", explanation="并联电阻公式：1/R总=1/R1+1/R2+1/R3=3/10，R总=10/3Ω"
+            ),
+            Question(
+                title="物理：动量守恒",
+                content="一个静止的物体爆炸成两块，质量比为1:2，速度之比为？",
+                question_type="single_choice", difficulty="medium", subject="物理",
+                options=json.dumps(["A. 1:2", "B. 2:1", "C. 1:1", "D. 4:1"]),
+                correct_answer="B", explanation="动量守恒：m₁v₁+m₂v₂=0 → m₁v₁=-m₂v₂ → |v₁/v₂|=m₂/m₁=2:1"
+            ),
+
+            # ==================== 化学（10题）====================
+            Question(
+                title="化学：元素周期表",
+                content="氧元素的化学符号是什么？",
+                question_type="fill_blank", difficulty="easy", subject="化学",
+                options=None, correct_answer="O", explanation="氧元素的化学符号是O"
+            ),
+            Question(
+                title="化学：氧化还原反应",
+                content="在反应 2Na + Cl₂ → 2NaCl 中，Cl₂的作用是什么？",
+                question_type="single_choice", difficulty="medium", subject="化学",
+                options=json.dumps(["A. 还原剂", "B. 氧化剂", "C. 催化剂", "D. 溶剂"]),
+                correct_answer="B", explanation="Cl₂中Cl的化合价从0降到-1，得到电子被还原，故Cl₂是氧化剂"
+            ),
+            Question(
+                title="化学：摩尔概念",
+                content="1摩尔水(H₂O)约含多少个分子？",
+                question_type="fill_blank", difficulty="easy", subject="化学",
+                options=None, correct_answer="6.02×10²³", explanation="阿伏伽德罗常数 NA ≈ 6.02×10²³ mol⁻¹"
+            ),
+            Question(
+                title="化学：pH值",
+                content="pH=3的溶液中H⁺浓度是pH=5溶液的多少倍？",
+                question_type="single_choice", difficulty="medium", subject="化学",
+                options=json.dumps(["A. 2倍", "B. 10倍", "C. 100倍", "D. 1000倍"]),
+                correct_answer="C", explanation="pH每降低1个单位，H⁺浓度增大10倍。pH差2，浓度差100倍"
+            ),
+            Question(
+                title="化学：有机化学命名",
+                content="CH₃CH₂CH₃的系统命名是？",
+                question_type="fill_blank", difficulty="easy", subject="化学",
+                options=None, correct_answer="丙烷", explanation="3个碳原子的烷烃称为丙烷(propane)"
+            ),
+            Question(
+                title="化学：化学平衡",
+                content="勒夏特列原理的核心思想是什么？",
+                question_type="single_choice", difficulty="medium", subject="化学",
+                options=json.dumps(["A. 平衡永远不变", "B. 平衡会向减弱外界改变的方向移动", "C. 反应速率始终相等", "D. 催化剂改变平衡位置"]),
+                correct_answer="B", explanation="改变条件时，平衡向抵消该改变的方向移动"
+            ),
+            Question(
+                title="化学：离子方程式",
+                content="HCl与NaOH中和反应的离子方程式是？",
+                question_type="fill_blank", difficulty="easy", subject="化学",
+                options=None, correct_answer="H⁺ + OH⁻ = H₂O", explanation="强酸强碱中和的本质是H⁺与OH⁻结合生成水"
+            ),
+            Question(
+                title="化学：电化学",
+                content="原电池中电子流动的方向是？",
+                question_type="single_choice", difficulty="medium", subject="化学",
+                options=json.dumps(["A. 从负极经外电路到正极", "B. 从正极经外电路到负极", "C. 通过电解质溶液", "D. 不流动"]),
+                correct_answer="A", explanation="负极失电子，电子经外电路流向正极（得电子）"
+            ),
+            Question(
+                title="化学：同分异构体",
+                content="丁醇(C₄H₉OH)的同分异构体共有几种？",
+                question_type="single_choice", difficulty="hard", subject="化学",
+                options=json.dumps(["A. 2种", "B. 4种", "C. 6种", "D. 8种"]),
+                correct_answer="B", explanation="丁基有4种异构体(-nBu, -iso-Bu, -sec-Bu, -tert-Bu)，每种对应一种丁醇"
+            ),
+            Question(
+                title="化学：配位化合物",
+                content="[Cu(NH₃)₄]SO₄中中心离子的配位数是？",
+                question_type="fill_blank", difficulty="hard", subject="化学",
+                options=None, correct_answer="4", explanation="Cu²⁺与4个NH₃配位形成配位数为4的配位络合物"
+            ),
+
+            # ==================== 数据结构与算法（8题）====================
+            Question(
+                title="数据结构：二叉树遍历",
+                content="前序遍历结果是ABC，中序遍历结果是BAC的二叉树形态是？",
+                question_type="single_choice", difficulty="medium", subject="数据结构",
+                options=json.dumps(["A. 根节点只有左孩子", "B. 根节点只有右孩子", "C. 根节点有两个孩子", "D. 不存在这样的树"]),
+                correct_answer="B", explanation="前序根-左-右=ABC，中序左-根-右=BAC，说明A是根，B在A左边，C在A右边"
+            ),
+            Question(
+                title="算法：时间复杂度",
+                content="快速排序的平均时间复杂度是？",
+                question_type="single_choice", difficulty="easy", subject="数据结构",
+                options=json.dumps(["A. O(n)", "B. O(n log n)", "C. O(n²)", "D. O(log n)"]),
+                correct_answer="B", explanation="快排平均O(n log n)，最坏O(n²)"
+            ),
+            Question(
+                title="数据结构：哈希表",
+                content="解决哈希冲突的开链法（链地址法）的时间复杂度最坏情况是？",
+                question_type="single_choice", difficulty="medium", subject="数据结构",
+                options=json.dumps(["A. O(1)", "B. O(log n)", "C. O(n)", "D. O(n²)"]),
+                correct_answer="C", explanation="最坏情况下所有元素冲突到同一个桶，退化为链表查找O(n)"
+            ),
+            Question(
+                title="算法：动态规划",
+                content="斐波那契数列第n项用动态规划的空间优化解法空间复杂度是？",
+                question_type="single_choice", difficulty="medium", subject="数据结构",
+                options=json.dumps(["A. O(1)", "B. O(n)", "C. O(log n)", "D. O(n²)"]),
+                correct_answer="A", explanation="只需保存前两项即可，滚动数组优化后空间复杂度为O(1)"
+            ),
+            Question(
+                title="数据结构：图论",
+                content="有V个顶点E条边的无向图中，邻接矩阵存储需要的空间是？",
+                question_type="single_choice", difficulty="easy", subject="数据结构",
+                options=json.dumps(["A. O(V+E)", "B. O(V²)", "C. O(E)", "D. O(V×E)"]),
+                correct_answer="B", explanation="邻接矩阵是V×V的二维数组，空间复杂度O(V²)"
+            ),
+            Question(
+                title="算法：排序稳定性",
+                content="以下哪个排序算法是稳定的？",
+                question_type="multiple_choice", difficulty="medium", subject="数据结构",
+                options=json.dumps(["A. 快速排序", "B. 归并排序", "C. 堆排序", "D. 插入排序"]),
+                correct_answer="BD", explanation="归并排序和插入排序是稳定排序；快速排序和堆排序不稳定"
+            ),
+            Question(
+                title="数据结构：栈的应用",
+                content="表达式求值中，操作符栈的作用不包括？",
+                question_type="single_choice", difficulty="easy", subject="数据结构",
+                options=json.dumps(["A. 保存待处理的操作符", "B. 处理优先级关系", "C. 存储中间结果", "D. 存储操作数"]),
+                correct_answer="D", explanation="操作符栈只处理操作符，操作数另外用操作数栈存储"
+            ),
+            Question(
+                title="算法：贪心算法",
+                content=" Huffman编码使用的策略是？",
+                question_type="single_choice", difficulty="medium", subject="数据结构",
+                options=json.dumps(["A. 分治法", "B. 贪心算法", "C. 回溯法", "D. 动态规划"]),
+                correct_answer="B", explanation="Huffman编码每次合并频率最小的两个节点，是典型的贪心策略"
+            )
+        ]
+        db.add_all(sample_questions)
+        db.commit()
+    ensure_extended_question_bank(db)
+    backfill_question_categories(db)
+    db.close()
+    await get_knowledge_services().pipeline.start_workers(count=2)
+
+
+@app.on_event("shutdown")
+async def shutdown_event():
+    await close_knowledge_services()
+
+
+# ========== 用户相关API ==========
+
+@app.post("/api/register", response_model=UserResponse)
+def register(user: UserCreate, db: Session = Depends(get_db)):
+    if db.query(User).filter(User.username == user.username).first():
+        raise HTTPException(status_code=400, detail="用户名已存在")
+    if db.query(User).filter(User.email == user.email).first():
+        raise HTTPException(status_code=400, detail="邮箱已被注册")
+    hashed_password = pwd_context.hash(user.password)
+    db_user = User(username=user.username, email=user.email, hashed_password=hashed_password)
+    db.add(db_user)
+    db.commit()
+    db.refresh(db_user)
+    return db_user
+
+@app.post("/api/login")
+def login(user: UserLogin, db: Session = Depends(get_db)):
+    db_user = db.query(User).filter(User.username == user.username).first()
+    if not db_user or not pwd_context.verify(user.password, db_user.hashed_password):
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    return {"message": "登录成功", "user": {"id": db_user.id, "username": db_user.username, "email": db_user.email}}
+
+@app.get("/api/users/{user_id}", response_model=UserResponse)
+def get_user(user_id: int, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return user
+
+
+def _serialize_learning_context_path(path: LearningPath) -> dict:
+    return {
+        "id": path.id,
+        "subject": path.subject,
+        "title": path.title,
+        "status": path.status,
+    }
+
+
+def _get_learning_context_subjects(db: Session, user_id: int) -> list[str]:
+    question_subjects = {
+        row[0] for row in db.query(Question.subject).filter(
+            or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id)
+        ).distinct().all()
+        if row[0]
+    }
+    material_subjects = {
+        row[0] for row in db.query(CourseMaterial.subject).filter(
+            CourseMaterial.user_id == user_id
+        ).distinct().all()
+        if row[0]
+    }
+    knowledge_subjects = {
+        row[0] for row in db.query(KnowledgeDocument.subject).filter(
+            KnowledgeDocument.user_id == user_id,
+            KnowledgeDocument.deleted_at.is_(None),
+            KnowledgeDocument.subject != PENDING_SUBJECT,
+        ).distinct().all()
+        if row[0]
+    }
+    category_subjects = {
+        row[0] for row in db.query(SubjectCategory.name).filter(
+            SubjectCategory.is_active.is_(True),
+            or_(
+                SubjectCategory.source == "system",
+                SubjectCategory.created_by_user_id == user_id,
+            ),
+        ).distinct().all()
+        if row[0]
+    }
+    return sorted(question_subjects | material_subjects | knowledge_subjects | category_subjects)
+
+
+def _build_learning_context(db: Session, user: User) -> dict:
+    paths = db.query(LearningPath).filter(
+        LearningPath.user_id == user.id,
+        LearningPath.status == "active",
+        LearningPath.subject.isnot(None),
+        LearningPath.subject != "",
+    ).order_by(
+        LearningPath.updated_at.desc(),
+        LearningPath.id.desc(),
+    ).all()
+
+    current_path = next((
+        path for path in paths
+        if path.id == user.active_path_id and path.subject == user.active_subject
+    ), None)
+    if current_path is None:
+        current_path = paths[0] if paths else None
+        active_subject = current_path.subject if current_path else None
+        active_path_id = current_path.id if current_path else None
+        if user.active_subject != active_subject or user.active_path_id != active_path_id:
+            user.active_subject = active_subject
+            user.active_path_id = active_path_id
+            db.commit()
+
+    available_by_subject = {}
+    for path in paths:
+        if path.subject not in available_by_subject:
+            available_by_subject[path.subject] = {
+                "subject": path.subject,
+                "path_id": path.id,
+                "title": path.title,
+                "status": path.status,
+            }
+    for subject in _get_learning_context_subjects(db, user.id):
+        available_by_subject.setdefault(subject, {
+            "subject": subject,
+            "path_id": None,
+            "title": None,
+            "status": None,
+        })
+
+    return {
+        "active_subject": current_path.subject if current_path else None,
+        "active_path_id": current_path.id if current_path else None,
+        "current_path": _serialize_learning_context_path(current_path) if current_path else None,
+        "paths": [_serialize_learning_context_path(path) for path in paths],
+        "available_subjects": list(available_by_subject.values()),
+    }
+
+
+@app.get("/api/users/{user_id}/learning-context")
+def get_learning_context(user_id: int, db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    return _build_learning_context(db, user)
+
+
+@app.patch("/api/users/{user_id}/learning-context")
+def update_learning_context(user_id: int, body: LearningContextUpdate,
+                            db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+
+    path = db.query(LearningPath).filter(
+        LearningPath.id == body.path_id,
+        LearningPath.user_id == user_id,
+        LearningPath.status == "active",
+        LearningPath.subject.isnot(None),
+        LearningPath.subject != "",
+    ).first()
+    if not path:
+        raise HTTPException(status_code=404, detail="学习路径不存在")
+    if path.subject != body.subject:
+        raise HTTPException(status_code=400, detail="学科与学习路径不匹配")
+
+    user.active_subject = body.subject
+    user.active_path_id = path.id
+    db.commit()
+    return _build_learning_context(db, user)
+
+
+# ========== 题目相关API ==========
+
+@app.get("/api/questions", response_model=List[QuestionResponse])
+def get_questions(subject: Optional[str] = None, difficulty: Optional[str] = None,
+                  category: Optional[str] = None,
+                  source_document_id: Optional[int] = None,
+                  user_id: Optional[int] = None,
+                  skip: int = 0, limit: int = 20, db: Session = Depends(get_db)):
+    query = db.query(Question).filter(
+        or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id)
+    )
+    if subject:
+        query = query.filter(Question.subject == subject)
+    if difficulty:
+        query = query.filter(Question.difficulty == difficulty)
+    if category:
+        query = query.filter(Question.category == category)
+    if source_document_id:
+        query = query.filter(Question.source_document_id == source_document_id)
+    return query.offset(skip).limit(limit).all()
+
+@app.get("/api/questions/{question_id}", response_model=QuestionResponse)
+def get_question(question_id: int, user_id: Optional[int] = None, db: Session = Depends(get_db)):
+    question = db.query(Question).filter(
+        Question.id == question_id,
+        or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id),
+    ).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    return question
+
+@app.get("/api/questions/{question_id}/full", response_model=QuestionWithAnswer)
+def get_question_with_answer(question_id: int, user_id: Optional[int] = None, db: Session = Depends(get_db)):
+    question = db.query(Question).filter(
+        Question.id == question_id,
+        or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id),
+    ).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    return question
+
+@app.get("/api/subjects")
+def get_subjects(db: Session = Depends(get_db)):
+    question_subjects = {s[0] for s in db.query(Question.subject).distinct().all() if s[0]}
+    material_subjects = {s[0] for s in db.query(CourseMaterial.subject).distinct().all() if s[0]}
+    knowledge_subjects = {s[0] for s in db.query(KnowledgeDocument.subject).filter(KnowledgeDocument.deleted_at.is_(None)).distinct().all() if s[0] and s[0] != PENDING_SUBJECT}
+    registry = SubjectCategoryRegistry(db)
+    categories = [registry.serialize(item) for item in registry.list_active()]
+    return {
+        "subjects": sorted(question_subjects | material_subjects | knowledge_subjects | {item["name"] for item in categories}),
+        "categories": categories,
+    }
+
+
+@app.get("/api/subject-categories")
+def get_subject_categories(db: Session = Depends(get_db)):
+    registry = SubjectCategoryRegistry(db)
+    return {"categories": [registry.serialize(item) for item in registry.list_active()]}
+
+@app.get("/api/question-categories")
+def get_question_categories(user_id: Optional[int] = None, db: Session = Depends(get_db)):
+    questions = db.query(Question).filter(
+        or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id)
+    ).all()
+    stats = {}
+    for question in questions:
+        subject_stats = stats.setdefault(question.subject, {
+            "subject": question.subject,
+            "total": 0,
+            "easy": 0,
+            "medium": 0,
+            "hard": 0,
+            "single_choice": 0,
+            "fill_blank": 0,
+            "multiple_choice": 0,
+            "essay": 0,
+            "specializations": {},
+        })
+        subject_stats["total"] += 1
+        if question.difficulty in ("easy", "medium", "hard"):
+            subject_stats[question.difficulty] += 1
+        if question.question_type in ("single_choice", "fill_blank", "multiple_choice", "essay"):
+            subject_stats[question.question_type] += 1
+        specialization_name = question.category or infer_question_category(question.subject, question.title, question.content)
+        specialization_stats = subject_stats["specializations"].setdefault(specialization_name, {
+            "name": specialization_name,
+            "total": 0,
+            "easy": 0,
+            "medium": 0,
+            "hard": 0,
+        })
+        specialization_stats["total"] += 1
+        if question.difficulty in ("easy", "medium", "hard"):
+            specialization_stats[question.difficulty] += 1
+    categories = sorted(stats.values(), key=lambda item: item["subject"])
+    for item in categories:
+        item["specializations"] = sorted(item["specializations"].values(), key=lambda spec: (-spec["total"], spec["name"]))
+    return {"categories": categories}
+
+
+@app.post("/api/questions/generate")
+async def generate_ai_questions(body: dict, db: Session = Depends(get_db)):
+    user_id = body.get("user_id")
+    subject = (body.get("subject") or "").strip()
+    topic = (body.get("topic") or "").strip()
+    difficulty = normalize_difficulty(body.get("difficulty"), "medium")
+    question_type = normalize_question_type(body.get("question_type"), "single_choice")
+    count = max(1, min(int(body.get("count", 5) or 5), 10))
+
+    if not subject:
+        raise HTTPException(status_code=400, detail="请选择课程/科目")
+    if not topic:
+        raise HTTPException(status_code=400, detail="请输入知识点或练习主题")
+
+    grounding_sections = []
+    supplied_context = str(body.get("source_context") or "").strip()
+    if supplied_context:
+        grounding_sections.append(f"调用方提供的课程依据：\n{supplied_context}")
+    if user_id:
+        materials = db.query(CourseMaterial).filter(
+            CourseMaterial.user_id == user_id,
+            CourseMaterial.subject == subject,
+        ).order_by(CourseMaterial.id.desc()).limit(4).all()
+        grounding_sections.extend(
+            f"用户导入资料《{item.title or item.id}》：\n{str(item.content or '')[:1800]}"
+            for item in materials
+            if str(item.content or "").strip()
+        )
+        chunks = db.query(KnowledgeChunk).filter(
+            KnowledgeChunk.user_id == user_id,
+            KnowledgeChunk.subject == subject,
+        ).order_by(KnowledgeChunk.id.desc()).limit(6).all()
+        grounding_sections.extend(
+            f"知识库片段 {item.source_title or item.id}：\n{str(item.content or '')[:1200]}"
+            for item in chunks
+            if str(item.content or "").strip()
+        )
+    grounding = "\n\n".join(grounding_sections)[:6000]
+    if not grounding:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "question_source_required",
+                "message": "事实题需要可追溯的课程依据。请先导入该科目的课程资料，再生成习题。",
+                "retryable": False,
+            },
+        )
+
+    prompt = f"""请为学习平台生成 {count} 道{subject}练习题，知识点主题为：{topic}。
+难度：{difficulty}
+题型优先：{question_type}
+
+请在 questions 数组中输出题目，每个元素都包含以下字段：
+- title
+- content
+- question_type（single_choice / multiple_choice / fill_blank / essay）
+- difficulty（easy / medium / hard）
+- subject
+- category
+- options（选择题必须提供字符串数组，非选择题返回空数组）
+- correct_answer
+- explanation
+
+要求：
+1. 题目要清晰、可直接用于练习
+2. 解析要能帮助学生理解
+3. 如果是 single_choice，options 必须为 4 个选项，答案用 A/B/C/D
+4. 如果是 multiple_choice，答案用如 AC / BD
+5. category 尽量贴近主题
+6. correct_answer 可以先写字母或完整选项文本，系统会统一规范化
+7. 不得用学习态度、复习方式或“是否读过”代替知识题"""
+    prompt += f"""
+
+课程依据（题干、答案和解析只能使用这里明确给出的事实）：
+{grounding}
+
+如果依据不足以生成某一道题，宁可少生成，也不得用常识猜测或编造。"""
+
+    parsed_items = []
+    generation_client = x2_client_or_none() or ai_client
+    for generation_round in range(2):
+        needed = count - len(parsed_items)
+        if needed <= 0:
+            break
+        round_prompt = (
+            prompt
+            + f"\n\n当前为第 {generation_round + 1} 轮，只生成还缺少的 {needed} 道题。"
+        )
+        try:
+            result = await asyncio.wait_for(
+                generation_client.structured(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "你是严谨的出题老师。只根据给定科目和主题出题，不得拿其他学科或学习调查题补数。",
+                        },
+                        {"role": "user", "content": round_prompt},
+                    ],
+                    tool_name="submit_generated_questions",
+                    schema=question_set_schema(max_items=needed),
+                    temperature=0.1,
+                    max_tokens=min(3600, 600 + needed * 420),
+                ),
+                timeout=MASTERY_AI_TIMEOUT_SECONDS,
+            )
+            for item in result.data.get("questions") or []:
+                if not isinstance(item, dict):
+                    continue
+                content_key = str(item.get("content") or "").strip()
+                if not content_key or any(
+                    content_key == str(existing.get("content") or "").strip()
+                    for existing in parsed_items
+                ):
+                    continue
+                parsed_items.append(item)
+                if len(parsed_items) >= count:
+                    break
+        except Exception:
+            continue
+    merged_items = []
+    for index, raw_item in enumerate(parsed_items[:count]):
+        if not isinstance(raw_item, dict):
+            continue
+        raw_content = str(raw_item.get("content") or "").strip()
+        raw_answer = str(raw_item.get("correct_answer") or "").strip()
+        raw_explanation = str(raw_item.get("explanation") or "").strip()
+        if not raw_content or not raw_answer or not raw_explanation:
+            continue
+        if question_type in {"single_choice", "multiple_choice"} and len(
+            normalize_choice_options(raw_item.get("options"))
+        ) != 4:
+            continue
+        merged = merge_generated_question_item(
+            raw_item, subject, topic, difficulty, question_type, index
+        )
+        if question_type in {"single_choice", "multiple_choice"}:
+            normalized_answer = normalize_correct_answer(raw_answer, question_type)
+            normalized_options = normalize_choice_options(raw_item.get("options"))
+            if not normalized_answer:
+                answer_text = re.sub(r"\s+", "", raw_answer).upper()
+                matches = [
+                    option_index
+                    for option_index, option in enumerate(normalized_options)
+                    if answer_text == re.sub(
+                        r"\s+",
+                        "",
+                        re.sub(
+                            r"^\s*[A-D][.、:：)\s]+",
+                            "",
+                            str(option).strip(),
+                            flags=re.I,
+                        ),
+                    ).upper()
+                ]
+                normalized_answer = (
+                    "ABCD"[matches[0]] if len(matches) == 1 else ""
+                )
+            if not normalized_answer:
+                continue
+            merged["correct_answer"] = normalized_answer
+        merged["subject"] = subject
+        merged["question_type"] = question_type
+        if str(merged.get("title") or "").strip() in {
+            "请描述您的问题。", "请输入问题", "问题", "题目"
+        }:
+            merged["title"] = f"{subject}·{topic}·第{index + 1}题"
+        merged_items.append(merged)
+
+    created_questions = []
+    for item in merged_items:
+        generated_type = item.get("question_type") or question_type or "single_choice"
+        options = item.get("options")
+        question = Question(
+            title=str(item.get("title") or f"{subject}：{topic}练习题")[:200],
+            content=str(item.get("content") or "").strip(),
+            question_type=generated_type,
+            difficulty=normalize_difficulty(item.get("difficulty"), difficulty or "medium"),
+            subject=str(item.get("subject") or subject),
+            category=str(item.get("category") or topic or infer_question_category(subject, str(item.get("title") or ""), str(item.get("content") or "")))[:120],
+            ai_generated=True,
+            source_topic=topic[:120],
+            options=json.dumps(options, ensure_ascii=False) if isinstance(options, list) else None,
+            correct_answer=str(item.get("correct_answer") or "").strip(),
+            explanation=str(item.get("explanation") or "").strip()
+        )
+        if not question.content or not question.correct_answer:
+            continue
+        db.add(question)
+        created_questions.append(question)
+
+    if not created_questions:
+        raise HTTPException(status_code=400, detail="当前主题暂时无法生成有效习题，请换一个知识点试试")
+
+    db.commit()
+    for question in created_questions:
+        db.refresh(question)
+
+    return {
+        "message": f"已生成 {len(created_questions)} 道 AI 习题",
+        "generation_model": getattr(generation_client, "model_id", "lite"),
+        "questions": [{
+            "id": question.id,
+            "title": question.title,
+            "subject": question.subject,
+            "category": question.category,
+            "difficulty": question.difficulty,
+            "question_type": question.question_type,
+            "ai_generated": question.ai_generated,
+            "source_topic": question.source_topic
+        } for question in created_questions]
+    }
+
+
+# ========== 练习相关API ==========
+
+@app.post("/api/practice/submit", response_model=PracticeResponse)
+async def submit_practice(practice: PracticeSubmit, user_id: int, db: Session = Depends(get_db)):
+    question = db.query(Question).filter(
+        Question.id == practice.question_id,
+        or_(Question.owner_user_id.is_(None), Question.owner_user_id == user_id),
+    ).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    is_correct = practice.user_answer.strip().upper() == question.correct_answer.strip().upper()
+
+    # 先保存记录（不含AI分析），立即返回
+    practice_record = PracticeRecord(
+        user_id=user_id, question_id=practice.question_id,
+        user_answer=practice.user_answer, is_correct=is_correct,
+        time_spent=practice.time_spent, ai_analysis=None
+    )
+    db.add(practice_record)
+    progress = db.query(LearningProgress).filter(
+        LearningProgress.user_id == user_id,
+        LearningProgress.subject == question.subject
+    ).first()
+    if not progress:
+        progress = LearningProgress(user_id=user_id, subject=question.subject,
+                                     total_questions=0, correct_count=0)
+        db.add(progress)
+    progress.total_questions += 1
+    if is_correct:
+        progress.correct_count += 1
+    progress.accuracy_rate = progress.correct_count / progress.total_questions if progress.total_questions > 0 else 0
+    progress.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(practice_record)
+
+    record_id = practice_record.id
+
+    # 后台异步执行AI分析，不阻塞响应
+    async def run_ai_analysis():
+        from ai_service import learning_ai
+        try:
+            analysis = await learning_ai.analyze_answer(
+                question=f"{question.title}\n{question.content}",
+                correct_answer=question.correct_answer,
+                user_answer=practice.user_answer,
+                is_correct=is_correct
+            )
+            local_db = SessionLocal()
+            try:
+                rec = local_db.query(PracticeRecord).filter(PracticeRecord.id == record_id).first()
+                if rec:
+                    rec.ai_analysis = analysis
+                    local_db.commit()
+            finally:
+                local_db.close()
+        except Exception as e:
+            local_db = SessionLocal()
+            try:
+                rec = local_db.query(PracticeRecord).filter(PracticeRecord.id == record_id).first()
+                if rec:
+                    rec.ai_analysis = f"AI分析暂时不可用（{'正确' if is_correct else '错误'}）"
+                    local_db.commit()
+            finally:
+                local_db.close()
+
+    import asyncio
+    asyncio.create_task(run_ai_analysis())
+
+    return practice_record
+
+@app.get("/api/practice/history/{user_id}")
+def get_practice_history(user_id: int, skip: int = 0, limit: int = 50, db: Session = Depends(get_db)):
+    records = db.query(PracticeRecord).filter(PracticeRecord.user_id == user_id)\
+        .order_by(PracticeRecord.created_at.desc()).offset(skip).limit(limit).all()
+    return {"records": [{"id": r.id, "question_id": r.question_id, "user_answer": r.user_answer,
+                         "is_correct": r.is_correct, "time_spent": r.time_spent,
+                         "ai_analysis": r.ai_analysis, "created_at": str(r.created_at),
+                         "question": {
+                             "id": r.question.id,
+                             "title": r.question.title,
+                             "subject": r.question.subject,
+                             "content": r.question.content,
+                             "category": r.question.category,
+                             "difficulty": r.question.difficulty,
+                             "question_type": r.question.question_type,
+                             "correct_answer": r.question.correct_answer,
+                             "explanation": r.question.explanation,
+                             "ai_generated": bool(r.question.ai_generated),
+                             "source_topic": r.question.source_topic
+                         } if r.question else None} for r in records]}
+
+@app.get("/api/practice/statistics/{user_id}")
+def get_practice_statistics(user_id: int, db: Session = Depends(get_db)):
+    total = db.query(PracticeRecord).filter(PracticeRecord.user_id == user_id).count()
+    correct = db.query(PracticeRecord).filter(PracticeRecord.user_id == user_id, PracticeRecord.is_correct == True).count()
+    accuracy = (correct / total * 100) if total > 0 else 0
+    subject_stats = {}
+    progresses = db.query(LearningProgress).filter(LearningProgress.user_id == user_id).all()
+    for p in progresses:
+        subject_stats[p.subject] = {"total": p.total_questions, "correct": p.correct_count, "accuracy": p.accuracy_rate * 100}
+    return {"total_questions": total, "correct_count": correct, "accuracy": accuracy, "subject_stats": subject_stats}
+
+@app.get("/api/progress/{user_id}", response_model=List[LearningProgressResponse])
+def get_learning_progress(user_id: int, db: Session = Depends(get_db)):
+    return db.query(LearningProgress).filter(LearningProgress.user_id == user_id).all()
+
+
+# ========== 原有AI接口（兼容保留）==========
+
+@app.post("/api/recommendations/{user_id}")
+async def get_recommendations(user_id: int, subject: str, db: Session = Depends(get_db)):
+    progress = db.query(LearningProgress).filter(LearningProgress.user_id == user_id, LearningProgress.subject == subject).first()
+    weak_records = db.query(PracticeRecord).join(Question).filter(
+        PracticeRecord.user_id == user_id, Question.subject == subject, PracticeRecord.is_correct == False
+    ).limit(10).all()
+    weak_points = [f"{record.question.title}" for record in weak_records]
+    progress_stats = None
+    if progress:
+        progress_stats = {
+            "subject": subject,
+            "total_questions": progress.total_questions,
+            "correct_count": progress.correct_count,
+            "accuracy_rate": progress.accuracy_rate,
+        }
+
+    fallback = build_recommendation_fallback(subject, progress_stats, weak_points)
+
+    if not progress:
+        return fallback
+    progress.weak_points = json.dumps(weak_points, ensure_ascii=False)
+    progress.recommendations = fallback["recommendations"]
+    db.commit()
+    return fallback
+
+@app.get("/api/explain/{question_id}")
+async def explain_question(question_id: int, db: Session = Depends(get_db)):
+    question = db.query(Question).filter(Question.id == question_id).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="题目不存在")
+    from ai_service import learning_ai
+    explanation = await learning_ai.explain_question(question=f"{question.title}\n{question.content}", answer=question.correct_answer)
+    return {"explanation": explanation}
+
+
+# ========== 多智能体新API ==========
+
+# --- 学生画像 ---
+
+@app.get("/api/profile/{user_id}")
+def get_profile(user_id: int, db: Session = Depends(get_db)):
+    profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if not profile:
+        return {"exists": False, "profile": None}
+    return {
+        "exists": True,
+        "profile": {
+            "id": profile.id, "knowledge_base": profile.knowledge_base,
+            "cognitive_style": profile.cognitive_style, "learning_pace": profile.learning_pace,
+            "weak_points": profile.weak_points, "goal_orientation": profile.goal_orientation,
+            "subject_interests": profile.subject_interests,
+            "chat_history": profile.chat_history or [],
+            "profile_completeness": profile.profile_completeness,
+            "created_at": str(profile.created_at), "updated_at": str(profile.updated_at)
+        }
+    }
+
+@app.post("/api/profile/{user_id}/init")
+async def init_profile(user_id: int, db: Session = Depends(get_db)):
+    subjects_row = db.query(Question.subject).distinct().all()
+    subjects = [s[0] for s in subjects_row]
+    result = await orchestrator.profile_agent.build_initial_profile(
+        db.query(User).filter(User.id == user_id).first().username, subjects)
+    existing = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if existing:
+        existing.knowledge_base = result.get("updated_profile", {}).get("knowledge_base")
+        existing.cognitive_style = result.get("updated_profile", {}).get("cognitive_style")
+        existing.learning_pace = result.get("updated_profile", {}).get("learning_pace")
+        existing.weak_points = result.get("updated_profile", {}).get("weak_points", [])
+        existing.goal_orientation = result.get("updated_profile", {}).get("goal_orientation")
+        existing.subject_interests = result.get("updated_profile", {}).get("subject_interests", [])
+        existing.chat_history = [{"role": "assistant", "content": result.get("response", "")}]
+        existing.updated_at = datetime.utcnow()
+        db.commit()
+        profile = existing
+    else:
+        upd = result.get("updated_profile", {})
+        profile = StudentProfile(
+            user_id=user_id,
+            knowledge_base=upd.get("knowledge_base"),
+            cognitive_style=upd.get("cognitive_style"),
+            learning_pace=upd.get("learning_pace"),
+            weak_points=upd.get("weak_points", []),
+            goal_orientation=upd.get("goal_orientation"),
+            subject_interests=upd.get("subject_interests", []),
+            chat_history=[{"role": "assistant", "content": result.get("response", "")}],
+            profile_completeness=0.1
+        )
+        db.add(profile)
+        db.commit()
+        db.refresh(profile)
+    return {"profile_id": profile.id, "initial_message": result.get("response", ""),
+            "next_questions": result.get("next_questions", [])}
+
+@app.post("/api/profile/{user_id}/chat")
+async def profile_chat(user_id: int, body: dict, db: Session = Depends(get_db)):
+    message = body.get("message", "")
+    profile = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    current = {}
+    if profile:
+        current = {
+            "knowledge_base": profile.knowledge_base,
+            "cognitive_style": profile.cognitive_style,
+            "learning_pace": profile.learning_pace,
+            "weak_points": profile.weak_points or [],
+            "goal_orientation": profile.goal_orientation,
+            "subject_interests": profile.subject_interests or []
+        }
+    result = await orchestrator.handle_profile_chat(user_id, message, current,
+                                                      [s[0] for s in db.query(Question.subject).distinct().all()])
+    if not profile:
+        profile = StudentProfile(user_id=user_id, chat_history=[], weak_points=[], subject_interests=[])
+        db.add(profile)
+    history = profile.chat_history or []
+    history.append({"role": "user", "content": message})
+    history.append({"role": "assistant", "content": result.get("response", "")})
+    upd = result.get("updated_profile", {})
+    if upd.get("knowledge_base"):
+        profile.knowledge_base = upd["knowledge_base"]
+    if upd.get("cognitive_style"):
+        profile.cognitive_style = upd["cognitive_style"]
+    if upd.get("learning_pace"):
+        profile.learning_pace = upd["learning_pace"]
+    if upd.get("weak_points"):
+        profile.weak_points = upd["weak_points"]
+    if upd.get("goal_orientation"):
+        profile.goal_orientation = upd["goal_orientation"]
+    if upd.get("subject_interests"):
+        profile.subject_interests = upd["subject_interests"]
+    profile.chat_history = history[-20:]
+    filled = sum(1 for v in [profile.knowledge_base, profile.cognitive_style, profile.learning_pace,
+                              profile.goal_orientation] if v)
+    profile.profile_completeness = min(filled / 4.0, 1.0)
+    profile.updated_at = datetime.utcnow()
+    db.commit()
+    return {"response": result.get("response", ""), "updated_profile": current,
+            "next_questions": result.get("next_questions", []),
+            "completeness": profile.profile_completeness}
+
+
+@app.post("/api/conversations/{user_id}/ensure")
+def ensure_conversation(user_id: int, body: dict, db: Session = Depends(get_db)):
+    scenario = body.get("scenario", "tutor")
+    conversation_key = body.get("conversation_key")
+    title = body.get("title")
+    subject = body.get("subject")
+    context_summary = body.get("context_summary")
+    initial_messages = body.get("initial_messages", [])
+    extra = body.get("extra", {})
+    conversation = get_or_create_conversation(
+        db, user_id, scenario, conversation_key, title, subject, context_summary, initial_messages, extra
+    )
+    if initial_messages and not (conversation.messages or []):
+        conversation.messages = normalize_chat_messages(initial_messages)
+    conversation.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(conversation)
+    return {
+        "id": conversation.id,
+        "scenario": conversation.scenario,
+        "conversation_key": conversation.conversation_key,
+        "subject": conversation.subject,
+        "title": conversation.title,
+        "context_summary": conversation.context_summary,
+        "messages": normalize_chat_messages(conversation.messages),
+        "extra": conversation.extra or {},
+        "updated_at": str(conversation.updated_at)
+    }
+
+
+@app.get("/api/conversations/{user_id}")
+def get_conversations(user_id: int, scenario: str, conversation_key: Optional[str] = None,
+                      db: Session = Depends(get_db)):
+    query = db.query(ChatConversation).filter(
+        ChatConversation.user_id == user_id,
+        ChatConversation.scenario == scenario
+    )
+    if conversation_key is None:
+        query = query.filter(ChatConversation.conversation_key.is_(None))
+    else:
+        query = query.filter(ChatConversation.conversation_key == conversation_key)
+    conversation = query.order_by(ChatConversation.updated_at.desc()).first()
+    if not conversation:
+        return {"exists": False, "conversation": None}
+    return {
+        "exists": True,
+        "conversation": {
+            "id": conversation.id,
+            "scenario": conversation.scenario,
+            "conversation_key": conversation.conversation_key,
+            "subject": conversation.subject,
+            "title": conversation.title,
+            "context_summary": conversation.context_summary,
+            "messages": normalize_chat_messages(conversation.messages),
+            "extra": conversation.extra or {},
+            "updated_at": str(conversation.updated_at)
+        }
+    }
+
+
+@app.delete("/api/conversations/{user_id}")
+def clear_conversation(user_id: int, scenario: str, conversation_key: Optional[str] = None,
+                       db: Session = Depends(get_db)):
+    query = db.query(ChatConversation).filter(
+        ChatConversation.user_id == user_id,
+        ChatConversation.scenario == scenario
+    )
+    if conversation_key is None:
+        query = query.filter(ChatConversation.conversation_key.is_(None))
+    else:
+        query = query.filter(ChatConversation.conversation_key == conversation_key)
+    conversation = query.order_by(ChatConversation.updated_at.desc()).first()
+    if not conversation:
+        return {"message": "会话不存在，无需清空"}
+    conversation.messages = []
+    conversation.updated_at = datetime.utcnow()
+    db.commit()
+    return {"message": "会话历史已清空"}
+
+
+# --- 智能辅导（SSE流式） ---
+
+@app.post("/api/tutor/stream")
+async def tutor_stream(body: dict, db: Session = Depends(get_db)):
+    question = body.get("question", "")
+    context = body.get("context", "")
+    profile = body.get("profile")
+    user_id = body.get("user_id")
+    subject = body.get("subject")
+    scenario = body.get("scenario", "tutor")
+    conversation_key = body.get("conversation_key")
+    conversation_title = body.get("title")
+    history = normalize_chat_messages(body.get("history", []))
+    requested_model = str(body.get("processing_model") or "").strip()
+    workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
+    document_ids = [int(value) for value in body.get("document_ids", []) if str(value).isdigit()]
+    citations, rag_context = await retrieve_learning_context(
+        db, user_id, f"{question}\n{context}", subject,
+        document_ids=document_ids, limit=4,
+    )
+    merged_context = "\n\n".join(part for part in [context, rag_context] if part)
+    resolved_model = requested_model
+    if requested_model == "hybrid":
+        resolved_model = (
+            advanced_model_id_or_none()
+            if should_use_x2_for_tutor(
+                question, subject=subject or "", has_grounding=bool(citations)
+            )
+            else "lite"
+        ) or "lite"
+    try:
+        tutor_client = get_ai_client(resolved_model or None)
+    except KnowledgeConfigurationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    actual_model = getattr(tutor_client, "model_id", None) or resolved_model or "lite"
+    profile_fields = 0
+    if isinstance(profile, dict):
+        profile_fields = sum(1 for value in profile.values() if value not in (None, "", [], {}))
+
+    add_workflow_log(
+        db, workflow_id, user_id, "tutor", "画像分析", "ProfileAgent",
+        input_summary=subject or "general",
+        output_summary=f"识别当前科目 {subject or '综合'}，读取 {profile_fields} 项画像信息，补充上下文 {len(context or '')} 字"
+    )
+    add_workflow_log(db, workflow_id, user_id, "tutor", "资料检索", "KnowledgeRetriever",
+                     input_summary=question, output_summary=f"命中 {len(citations)} 条课程资料", citations=citations)
+    add_workflow_log(db, workflow_id, user_id, "tutor", "智能辅导", "TutoringAgent",
+                     input_summary=question, output_summary=f"使用 {actual_model} 流式生成个性化答疑")
+    db.commit()
+
+    async def generate():
+        response_text = ""
+        yield f"data: {json.dumps({'workflow_id': workflow_id, 'citations': citations, 'processing_model': actual_model, 'routing_mode': requested_model or 'default'}, ensure_ascii=False)}\n\n"
+        model_history = history[:-1] if history and history[-1].get("content") == question else history
+        try:
+            upstream = orchestrator.tutoring_agent.tutor_stream(
+                question,
+                merged_context,
+                profile,
+                history=model_history,
+                client=tutor_client,
+            )
+            async for chunk in iter_with_heartbeat(upstream):
+                if chunk is None:
+                    yield ": keep-alive\n\n"
+                    continue
+                response_text += chunk or ""
+                yield f"data: {json.dumps({'content': chunk}, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            error_payload = tutor_stream_error_payload(exc)
+            yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+        if not response_text.strip():
+            yield f"data: {json.dumps({'error': '讯飞模型未返回有效内容，请重试。', 'retryable': True, 'code': None}, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+        sanitized_response = safety_checker.sanitize_output(response_text)
+        safety_result = await safety_checker.check_content_safety(sanitized_response)
+        safety_summary = "安全检测通过，回答可直接展示"
+        if not safety_result.get("is_safe", True):
+            issues = "；".join(safety_result.get("issues", [])[:2]) or "检测到潜在风险"
+            safety_summary = f"检测到需要关注的问题：{issues}"
+        if user_id:
+            local_db = SessionLocal()
+            try:
+                add_workflow_log(
+                    local_db, workflow_id, user_id, "tutor", "安全校验", "SafetyAgent",
+                    input_summary=question[:300],
+                    output_summary=safety_summary,
+                    citations=citations,
+                    status="completed" if safety_result.get("is_safe", True) else "running"
+                )
+                default_titles = {
+                    "tutor": "AI 智能辅导",
+                    "practice_followup": "答题后复盘追问"
+                }
+                conversation = get_or_create_conversation(
+                    local_db,
+                    user_id=user_id,
+                    scenario=scenario,
+                    conversation_key=conversation_key,
+                    title=conversation_title or default_titles.get(scenario, "AI 对话"),
+                    subject=subject,
+                    context_summary=context[:1000] if context else None,
+                    extra={"workflow_id": workflow_id}
+                )
+                messages = normalize_chat_messages(conversation.messages)
+                if history:
+                    messages = history
+                if not messages or messages[-1].get("role") != "user" or messages[-1].get("content") != question:
+                    messages.append({"role": "user", "content": question, "citations": []})
+                messages.append({
+                    "role": "assistant",
+                    "content": sanitized_response,
+                    "citations": citations,
+                    "workflow_id": workflow_id
+                })
+                conversation.messages = messages[-40:]
+                conversation.updated_at = datetime.utcnow()
+                local_db.commit()
+            finally:
+                local_db.close()
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(generate(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# --- 资源生成 ---
+
+@app.post("/api/resources/generate")
+async def generate_resource(body: dict, db: Session = Depends(get_db)):
+    resource_type = body.get("resource_type", "lecture_doc")
+    topic = body.get("topic", "")
+    user_id = body.get("user_id")
+    profile = body.get("profile", {})
+    context = body.get("context", "")
+    difficulty = body.get("difficulty", "medium")
+    subject = body.get("subject")
+    workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
+    document_ids = [int(value) for value in body.get("document_ids", []) if str(value).isdigit()]
+    citations, rag_context = await retrieve_learning_context(
+        db, user_id, f"{topic}\n{context}", subject,
+        document_ids=document_ids, limit=5,
+    )
+    merged_context = "\n\n".join(part for part in [context, rag_context] if part)
+
+    add_workflow_log(db, workflow_id, user_id, "resource", "画像分析", "ProfileAgent",
+                     input_summary=topic, output_summary=f"画像维度：{', '.join(profile.keys()) if isinstance(profile, dict) else '未提供'}")
+    add_workflow_log(db, workflow_id, user_id, "resource", "资料检索", "KnowledgeRetriever",
+                     input_summary=topic, output_summary=f"命中 {len(citations)} 条课程资料", citations=citations)
+    resource = await orchestrator.generate_resources(resource_type, topic, profile, merged_context, difficulty)
+    add_workflow_log(
+        db,
+        workflow_id,
+        user_id,
+        "resource",
+        "资源生成",
+        resource.get("source_agent") or f"ResourceAgent-{resource_type}",
+        input_summary=topic,
+        output_summary=f"生成个性化学习资源；模型来源：{resource.get('generation_source', 'unknown')}",
+    )
+    add_workflow_log(db, workflow_id, user_id, "resource", "安全校验", "SafetyAgent",
+                     input_summary=resource.get("title", topic), output_summary=f"状态：{resource.get('safety_status', 'passed')}",
+                     citations=citations)
+    if user_id:
+        db_resource = GeneratedResource(
+            user_id=user_id, resource_type=resource_type, title=resource.get("title", topic),
+            content=str(resource.get("content", "")), tags=resource.get("tags", []),
+            difficulty=difficulty, subject=subject, topic=topic,
+            estimated_minutes=resource.get("estimated_minutes", 5),
+            safety_status=resource.get("safety_status", "passed"),
+            source_agent=resource.get("source_agent") or f"ResourceAgent-{resource_type}",
+            citations=citations,
+            workflow_id=workflow_id,
+            learning_status="active",
+            progress_percent=0
+        )
+        db.add(db_resource)
+        db.commit()
+        db.refresh(db_resource)
+        resource["id"] = db_resource.id
+        resource["created_at"] = str(db_resource.created_at)
+    else:
+        db.commit()
+    resource["citations"] = citations
+    resource["workflow_id"] = workflow_id
+    return resource
+
+@app.get("/api/resources/{user_id}")
+def get_user_resources(user_id: int, resource_type: Optional[str] = None,
+                       subject: Optional[str] = None,
+                       difficulty: Optional[str] = None,
+                       learning_status: Optional[str] = None,
+                       keyword: Optional[str] = None,
+                       limit: int = 80,
+                       db: Session = Depends(get_db)):
+    query = db.query(GeneratedResource).filter(GeneratedResource.user_id == user_id)
+    if resource_type:
+        query = query.filter(GeneratedResource.resource_type == resource_type)
+    if subject:
+        query = query.filter(GeneratedResource.subject == subject)
+    if difficulty:
+        query = query.filter(GeneratedResource.difficulty == difficulty)
+    if learning_status:
+        query = query.filter(GeneratedResource.learning_status == learning_status)
+    if keyword:
+        keyword_like = f"%{keyword}%"
+        query = query.filter(
+            (GeneratedResource.title.like(keyword_like)) |
+            (GeneratedResource.topic.like(keyword_like)) |
+            (GeneratedResource.content.like(keyword_like))
+        )
+    resources = query.order_by(GeneratedResource.created_at.desc()).limit(min(limit, 200)).all()
+    status_counts = {"active": 0, "in_progress": 0, "completed": 0}
+    for resource in resources:
+        status_counts[resource.learning_status or "active"] = status_counts.get(resource.learning_status or "active", 0) + 1
+    return {"resources": [{"id": r.id, "resource_type": r.resource_type, "title": r.title,
+                           "content_preview": (r.content or "")[:200],
+                           "tags": r.tags, "difficulty": r.difficulty,
+                           "subject": r.subject, "topic": r.topic,
+                           "estimated_minutes": r.estimated_minutes,
+                           "safety_status": r.safety_status,
+                           "workflow_id": r.workflow_id,
+                           "learning_status": r.learning_status or "active",
+                           "progress_percent": r.progress_percent or 0,
+                           "last_studied_at": str(r.last_studied_at) if r.last_studied_at else None,
+                           "completed_at": str(r.completed_at) if r.completed_at else None,
+                           "created_at": str(r.created_at)} for r in resources],
+            "status_counts": status_counts}
+
+def resolve_resource_stage_context(db: Session, user_id: int, resource_id: int) -> dict:
+    """Locate path/stage/objective bindings so exit tickets work from the resource library."""
+    bindings = (
+        db.query(StageResourceBinding)
+        .filter(
+            StageResourceBinding.resource_id == int(resource_id),
+            StageResourceBinding.verification_status.in_(
+                ["explicit", "remedial", "legacy_unverified"]
+            ),
+        )
+        .all()
+    )
+    if not bindings:
+        return {
+            "path_id": None,
+            "stage_index": None,
+            "objective_ids": [],
+            "objective_keys": [],
+            "objective_titles": [],
+            "binding_status": "unbound",
+            "stage_bindings": [],
+        }
+
+    path_ids = {int(item.path_id) for item in bindings if item.path_id is not None}
+    paths = {
+        int(path.id): path
+        for path in db.query(LearningPath).filter(
+            LearningPath.id.in_(list(path_ids)),
+            LearningPath.user_id == user_id,
+        ).all()
+    }
+    # Prefer the user's active path, then current-stage bindings, then first owned binding.
+    user = db.query(User).filter(User.id == user_id).first()
+    active_path_id = int(user.active_path_id) if user and user.active_path_id else None
+
+    def binding_rank(item: StageResourceBinding) -> tuple:
+        path = paths.get(int(item.path_id))
+        owned = 0 if path else 1
+        active = 0 if active_path_id and int(item.path_id) == active_path_id else 1
+        current = 0
+        if path and int(item.stage_index or 0) == int(path.current_stage or 1):
+            current = 0
+        else:
+            current = 1
+        status_rank = {
+            "explicit": 0,
+            "remedial": 1,
+            "legacy_unverified": 2,
+        }.get(str(item.verification_status or ""), 3)
+        return (owned, active, current, status_rank, int(item.stage_index or 0), int(item.id or 0))
+
+    ranked = sorted(bindings, key=binding_rank)
+    primary = ranked[0]
+    primary_path_id = int(primary.path_id)
+    primary_stage = int(primary.stage_index)
+    primary_bindings = [
+        item
+        for item in bindings
+        if int(item.path_id) == primary_path_id and int(item.stage_index) == primary_stage
+    ]
+    objective_ids = list(dict.fromkeys(int(item.objective_id) for item in primary_bindings))
+    objectives = (
+        db.query(StageObjective)
+        .filter(StageObjective.id.in_(objective_ids))
+        .all()
+        if objective_ids
+        else []
+    )
+    objective_map = {int(item.id): item for item in objectives}
+    usable_ids = [
+        int(item.objective_id)
+        for item in primary_bindings
+        if str(item.verification_status) in {"explicit", "remedial"}
+        and int(item.objective_id) in objective_map
+    ]
+    # Keep legacy ids too — start_assessment can promote exact legacy links.
+    if not usable_ids:
+        usable_ids = objective_ids
+
+    stage_bindings = []
+    for item in ranked:
+        stage_bindings.append(
+            {
+                "path_id": int(item.path_id),
+                "stage_index": int(item.stage_index),
+                "objective_id": int(item.objective_id),
+                "verification_status": item.verification_status,
+            }
+        )
+
+    return {
+        "path_id": primary_path_id if primary_path_id in paths else None,
+        "stage_index": primary_stage if primary_path_id in paths else None,
+        "objective_ids": usable_ids,
+        "objective_keys": [
+            objective_map[oid].objective_key
+            for oid in usable_ids
+            if oid in objective_map
+        ],
+        "objective_titles": [
+            objective_map[oid].title
+            for oid in usable_ids
+            if oid in objective_map
+        ],
+        "binding_status": (
+            primary_bindings[0].verification_status if primary_bindings else "unbound"
+        ),
+        "stage_bindings": stage_bindings,
+    }
+
+
+@app.get("/api/resources/detail/{resource_id}")
+def get_resource_detail(resource_id: int, user_id: int, db: Session = Depends(get_db)):
+    resource = db.query(GeneratedResource).filter(
+        GeneratedResource.id == resource_id,
+        GeneratedResource.user_id == user_id
+    ).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="资源不存在")
+    stage_context = resolve_resource_stage_context(db, user_id, resource_id)
+    return {
+        "id": resource.id,
+        "resource_type": resource.resource_type,
+        "title": resource.title,
+        "content": resource.content or "",
+        "tags": resource.tags,
+        "difficulty": resource.difficulty,
+        "subject": resource.subject,
+        "topic": resource.topic,
+        "estimated_minutes": resource.estimated_minutes,
+        "safety_status": resource.safety_status,
+        "source_agent": resource.source_agent,
+        "citations": resource.citations or [],
+        "workflow_id": resource.workflow_id,
+        "learning_status": resource.learning_status or "active",
+        "progress_percent": resource.progress_percent or 0,
+        "last_studied_at": str(resource.last_studied_at) if resource.last_studied_at else None,
+        "completed_at": str(resource.completed_at) if resource.completed_at else None,
+        "created_at": str(resource.created_at),
+        "path_id": stage_context["path_id"],
+        "stage_index": stage_context["stage_index"],
+        "objective_ids": stage_context["objective_ids"],
+        "objective_keys": stage_context["objective_keys"],
+        "objective_titles": stage_context["objective_titles"],
+        "binding_status": stage_context["binding_status"],
+        "stage_bindings": stage_context["stage_bindings"],
+    }
+
+
+@app.post("/api/resources/{resource_id}/progress")
+def update_resource_progress(resource_id: int, body: dict, user_id: Optional[int] = None,
+                             db: Session = Depends(get_db)):
+    payload = body or {}
+    resolved_user_id = payload.get("user_id") or user_id
+    # Binary reading only: unread (0) or finished (100). Partial % is rejected by normalization.
+    progress_percent = normalize_binary_progress(payload)
+    resource = db.query(GeneratedResource).filter(
+        GeneratedResource.id == resource_id,
+        GeneratedResource.user_id == resolved_user_id
+    ).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="资源不存在")
+
+    resource.progress_percent = progress_percent
+    resource.learning_status = derive_resource_status(progress_percent)
+    resource.last_studied_at = datetime.utcnow() if progress_percent > 0 else resource.last_studied_at
+    resource.completed_at = datetime.utcnow() if progress_percent >= 100 else None
+    db.commit()
+    return {
+        "id": resource.id,
+        "learning_status": resource.learning_status,
+        "progress_percent": resource.progress_percent,
+        "completed_at": str(resource.completed_at) if resource.completed_at else None
+    }
+
+
+@app.delete("/api/resources/{resource_id}")
+def delete_resource(resource_id: int, user_id: int, db: Session = Depends(get_db)):
+    resource = db.query(GeneratedResource).filter(
+        GeneratedResource.id == resource_id,
+        GeneratedResource.user_id == user_id
+    ).first()
+    if not resource:
+        raise HTTPException(status_code=404, detail="资源不存在")
+    db.delete(resource)
+    db.commit()
+    return {"message": "资源已删除"}
+
+
+# --- 学习路径规划 ---
+
+@app.post("/api/path/plan")
+async def plan_path(
+    body: dict,
+    db: Session = Depends(get_db),
+    background_tasks: BackgroundTasks = None,
+):
+    user_id = body.get("user_id")
+    profile = body.get("profile", {})
+    subject = body.get("subject")
+    stats = body.get("progress_data", {})
+    workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
+    add_workflow_log(db, workflow_id, user_id, "path", "画像分析", "ProfileAgent",
+                     input_summary=subject or "general", output_summary="读取学生画像与学习偏好")
+    add_workflow_log(db, workflow_id, user_id, "path", "路径规划", "PathAgent",
+                     input_summary=json.dumps(stats, ensure_ascii=False)[:600],
+                     output_summary="规划阶段式学习路径")
+    path_data = normalize_learning_path_payload(await orchestrator.plan_learning_path(profile, stats, subject))
+    if user_id:
+        normalized_subject = subject or "general"
+        existing = db.query(LearningPath).filter(
+            LearningPath.user_id == user_id,
+            LearningPath.subject == normalized_subject
+        ).first()
+        if existing:
+            existing.stages = path_data.get("stages", [])
+            existing.title = path_data.get("title", existing.title)
+            existing.description = path_data.get("description", "")
+            existing.total_estimated_hours = path_data.get("total_estimated_hours", 0)
+            existing.updated_at = datetime.utcnow()
+            db.commit()
+            path_data["id"] = existing.id
+        else:
+            new_path = LearningPath(
+                user_id=user_id, subject=normalized_subject, title=path_data.get("title", ""),
+                description=path_data.get("description", ""),
+                stages=path_data.get("stages", []),
+                total_estimated_hours=path_data.get("total_estimated_hours", 0)
+            )
+            db.add(new_path)
+            db.commit()
+            db.refresh(new_path)
+            path_data["id"] = new_path.id
+    add_workflow_log(db, workflow_id, user_id, "path", "资源衔接", "ResourceAgent",
+                     input_summary=subject or "general",
+                     output_summary=f"路径包含 {len(path_data.get('stages', []))} 个阶段")
+    db.commit()
+    path_data["workflow_id"] = workflow_id
+    if user_id and path_data.get("id") and background_tasks is not None:
+        current_stage = 1
+        persisted = db.query(LearningPath).filter(LearningPath.id == path_data["id"]).first()
+        if persisted:
+            current_stage = max(int(persisted.current_stage or 1), 1)
+        background_tasks.add_task(
+            prepare_stage_pack_background,
+            int(path_data["id"]),
+            current_stage,
+            int(user_id),
+        )
+    return path_data
+
+@app.get("/api/path/{user_id}")
+def get_paths(user_id: int, db: Session = Depends(get_db)):
+    paths = db.query(LearningPath).filter(LearningPath.user_id == user_id)\
+        .order_by(LearningPath.updated_at.desc()).all()
+    serialized_paths = []
+    should_commit = False
+    for p in paths:
+        normalized = normalize_learning_path_payload({
+            "id": p.id,
+            "subject": p.subject,
+            "title": p.title,
+            "description": p.description,
+            "stages": p.stages,
+            "total_estimated_hours": p.total_estimated_hours,
+            "current_stage": p.current_stage,
+            "status": p.status,
+        })
+
+        if (
+            p.title != normalized["title"]
+            or p.description != normalized["description"]
+            or p.stages != normalized["stages"]
+            or float(p.total_estimated_hours or 0) != float(normalized["total_estimated_hours"] or 0)
+            or int(p.current_stage or 1) != int(normalized["current_stage"] or 1)
+            or (p.status or "active") != normalized["status"]
+        ):
+            p.title = normalized["title"]
+            p.description = normalized["description"]
+            p.stages = normalized["stages"]
+            p.total_estimated_hours = normalized["total_estimated_hours"]
+            p.current_stage = normalized["current_stage"]
+            p.status = normalized["status"]
+            should_commit = True
+
+        serialized_paths.append({
+            "id": p.id,
+            "subject": p.subject,
+            "title": normalized["title"],
+            "description": normalized["description"],
+            "stages": normalized["stages"],
+            "total_estimated_hours": normalized["total_estimated_hours"],
+            "current_stage": normalized["current_stage"],
+            "status": normalized["status"],
+            "created_at": str(p.created_at)
+        })
+
+    if should_commit:
+        db.commit()
+    return {"paths": serialized_paths}
+
+
+@app.post("/api/path/{path_id}/advance")
+async def advance_path(path_id: int, body: dict, db: Session = Depends(get_db)):
+    user_id = body.get("user_id")
+    event = body.get("event", {})
+    path = db.query(LearningPath).filter(LearningPath.id == path_id, LearningPath.user_id == user_id).first()
+    if not path:
+        raise HTTPException(status_code=404, detail="学习路径不存在")
+    stage_count = len(path.stages or [])
+    if stage_count:
+        path.current_stage = min((path.current_stage or 1) + 1, stage_count)
+    path.updated_at = datetime.utcnow()
+    workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
+    add_workflow_log(db, workflow_id, user_id, "path", "路径调整", "PathAgent",
+                     input_summary=json.dumps(event, ensure_ascii=False),
+                     output_summary=f"当前阶段调整为 {path.current_stage}/{stage_count or 1}")
+    db.commit()
+    return {"id": path.id, "current_stage": path.current_stage, "workflow_id": workflow_id}
+
+
+def build_mastery_question_context(
+    db: Session,
+    path: LearningPath,
+    stage_index: int,
+    objectives: list[StageObjective],
+    resource_id: int | None = None,
+    max_chars: int = 12000,
+) -> str:
+    """Build exact-user, exact-subject grounding for arbitrary course assessments."""
+    stage = dict((path.stages or [])[stage_index - 1] or {})
+    sections = []
+    used_chars = 0
+
+    def append(label: str, value) -> None:
+        nonlocal used_chars
+        if value is None or used_chars >= max_chars:
+            return
+        if isinstance(value, (dict, list)):
+            text = json.dumps(value, ensure_ascii=False)
+        else:
+            text = str(value).strip()
+        if not text:
+            return
+        available = max_chars - used_chars
+        excerpt = text[:available]
+        sections.append(f"【{label}】\n{excerpt}")
+        used_chars += len(excerpt)
+
+    append("阶段结构", {
+        "subject": path.subject,
+        "stage": stage.get("name"),
+        "goals": stage.get("goals") or [],
+        "topics": stage.get("topics") or [],
+        "objectives": [item.title for item in objectives],
+    })
+
+    objective_ids = [item.id for item in objectives]
+    binding_query = db.query(StageResourceBinding).filter(
+        StageResourceBinding.path_id == path.id,
+        StageResourceBinding.stage_index == stage_index,
+        StageResourceBinding.objective_id.in_(objective_ids),
+        StageResourceBinding.verification_status.in_(["explicit", "remedial"]),
+    )
+    if resource_id:
+        binding_query = binding_query.filter(StageResourceBinding.resource_id == resource_id)
+    resource_ids = list(dict.fromkeys(item.resource_id for item in binding_query.all()))
+    if resource_ids:
+        resources = db.query(GeneratedResource).filter(
+            GeneratedResource.user_id == path.user_id,
+            GeneratedResource.id.in_(resource_ids),
+        ).order_by(GeneratedResource.id.desc()).all()
+        for resource in resources[:6]:
+            append(f"阶段讲义：{resource.title or resource.topic or resource.id}", resource.content)
+
+    if path.subject:
+        materials = db.query(CourseMaterial).filter(
+            CourseMaterial.user_id == path.user_id,
+            CourseMaterial.subject == path.subject,
+        ).order_by(CourseMaterial.updated_at.desc()).limit(4).all()
+        for material in materials:
+            append(f"用户导入资料：{material.title or material.id}", material.content)
+
+        chunks = db.query(KnowledgeChunk).filter(
+            KnowledgeChunk.user_id == path.user_id,
+            KnowledgeChunk.subject == path.subject,
+        ).order_by(KnowledgeChunk.id.desc()).limit(6).all()
+        for chunk in chunks:
+            append(f"资料片段：{chunk.source_title or chunk.chapter_title or chunk.id}", chunk.content)
+
+        documents = db.query(KnowledgeDocument).filter(
+            KnowledgeDocument.user_id == path.user_id,
+            KnowledgeDocument.subject == path.subject,
+            KnowledgeDocument.deleted_at.is_(None),
+        ).order_by(KnowledgeDocument.updated_at.desc()).limit(4).all()
+        for document in documents:
+            append(f"知识库文档：{document.file_name}", document.summary or document.analysis)
+
+        document_ids = [item.id for item in documents]
+        if document_ids:
+            document_chunks = db.query(KnowledgeDocumentChunk).filter(
+                KnowledgeDocumentChunk.user_id == path.user_id,
+                KnowledgeDocumentChunk.document_id.in_(document_ids),
+            ).order_by(KnowledgeDocumentChunk.id.desc()).limit(6).all()
+            for chunk in document_chunks:
+                append(f"知识库片段：{chunk.source_key}", chunk.content)
+
+    return "\n\n".join(sections)
+
+
+async def generate_mastery_question_items(
+    path: LearningPath,
+    objectives: list[StageObjective],
+    assessment_type: str,
+    attempt_number: int = 1,
+    source_context: str = "",
+) -> dict[str, list[dict]]:
+    """Dynamically generate grounded questions and repair only objective shortages."""
+    if not objectives:
+        return {}
+    per_objective = 3 if assessment_type == "exit_ticket" else 2
+    if assessment_type == "stage_gate":
+        per_objective = 4
+    if assessment_type == "delayed_review":
+        per_objective = 2
+
+    type_sequence = {
+        "diagnostic": ["single_choice", "true_false"],
+        "exit_ticket": ["single_choice", "fill_blank", "true_false"],
+        "stage_gate": ["single_choice", "multiple_choice", "fill_blank", "true_false"],
+        "delayed_review": ["single_choice", "fill_blank"],
+    }.get(assessment_type, ["single_choice", "true_false"])
+    type_plans = {
+        item.objective_key: [type_sequence[index % len(type_sequence)] for index in range(per_objective)]
+        for item in objectives
+    }
+
+    grouped: dict[str, list[dict]] = {item.objective_key: [] for item in objectives}
+    fallback_context = json.dumps(
+        {"subject": path.subject, "stages": path.stages or []}, ensure_ascii=False
+    )
+    grounding = (source_context or fallback_context)[:6500]
+    generation_client = x2_client_or_none() or ai_client
+
+    async def request_objective(
+        objective: StageObjective,
+        requested_types: list[str],
+        generation_round: int,
+    ) -> tuple[StageObjective, list[dict], list[str]]:
+        needed = len(requested_types)
+        prompt = f"""请为一个真实课程知识目标生成 {needed} 道内容互不重复、形式多样且可客观评分的题目。
+科目：{path.subject or '综合'}
+测验类型：{assessment_type}
+测验次数：{attempt_number}
+知识目标键：{objective.objective_key}
+知识目标名称：{objective.title}
+是否关键前置：{bool(objective.is_prerequisite)}
+
+课程依据：
+{grounding}
+
+本轮题型顺序：{json.dumps(requested_types, ensure_ascii=False)}
+
+规则：
+1. 题目必须直接检验“{objective.title}”的事实、概念、推理或应用，不得询问学习感受、信心、复习方式或是否读过讲义。
+2. 优先依据课程资料；资料不足时只能使用“{path.subject or '当前科目'}”的公认基础知识，不得混入其他学科或虚构资料原文。
+3. 每题的 title 或 content 必须原样出现“{objective.title}”，但不得把“必须包含”等指令文字写进题目。
+4. 只在 questions 数组中返回题目，不要 Markdown 或补充说明。
+5. 每项字段固定为 objective_key、objective_title、title、content、question_type、difficulty、options、correct_answer、explanation。
+6. 必须严格按照“本轮题型顺序”逐题生成：single_choice 为 4 选 1，correct_answer 写一个字母；multiple_choice 为 4 个选项且有 2-3 个正确项，correct_answer 写排序后的字母组合（如 AC）；true_false 的 options 固定写 ["正确", "错误"]，correct_answer 写 A 或 B；fill_blank 的 options 写空数组，答案必须是唯一、简短、可精确核对的术语/数值/公式。
+7. 题型要检验不同认知层次：概念辨析、条件判断、主动回忆或情境应用，不能只是把同一句话换个问法。
+8. explanation 必须说明知识依据；当前是第 {generation_round + 1} 轮补题，只生成 {needed} 道新题。"""
+        try:
+            result = await asyncio.wait_for(
+                generation_client.structured(
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": (
+                                "你是严谨的教学测评设计师。只根据当前知识目标和课程上下文出题；"
+                                "禁止学习行为调查问卷，禁止用其他学科题目补数。"
+                            ),
+                        },
+                        {"role": "user", "content": prompt},
+                    ],
+                    tool_name="submit_mastery_questions",
+                    schema=question_set_schema(max_items=needed),
+                    temperature=0.1,
+                    max_tokens=min(2400, 500 + needed * 475),
+                ),
+                timeout=MASTERY_AI_TIMEOUT_SECONDS,
+            )
+            parsed = result.data.get("questions") or []
+            return objective, parsed if isinstance(parsed, list) else [], requested_types
+        except Exception:
+            return objective, [], requested_types
+
+    for generation_round in range(2):
+        shortages = {
+            item.objective_key: per_objective - len(grouped[item.objective_key])
+            for item in objectives
+            if len(grouped[item.objective_key]) < per_objective
+        }
+        if not shortages:
+            break
+        pending_batches = []
+        for objective in objectives:
+            if objective.objective_key not in shortages:
+                continue
+            remaining_types = list(type_plans[objective.objective_key])
+            for existing in grouped[objective.objective_key]:
+                existing_type = str(existing.get("question_type") or "")
+                if existing_type in remaining_types:
+                    remaining_types.remove(existing_type)
+            pending_batches.append(
+                request_objective(objective, remaining_types, generation_round)
+            )
+        if getattr(generation_client, "model_id", None) == "lite":
+            batches = []
+            for pending_batch in pending_batches:
+                batches.append(await pending_batch)
+        else:
+            batches = await asyncio.gather(*pending_batches)
+
+        for objective, items, requested_types in batches:
+            candidates = grouped[objective.objective_key]
+            remaining_types = list(requested_types)
+            for item in items:
+                if not isinstance(item, dict) or len(candidates) >= per_objective:
+                    continue
+                candidate = {
+                    **item,
+                    "objective_key": objective.objective_key,
+                    "objective_title": objective.title,
+                    "ai_generated": True,
+                }
+                title = str(candidate.get("title") or "知识测验").strip()
+                if objective.title not in " ".join([
+                    title,
+                    str(candidate.get("content") or ""),
+                ]):
+                    candidate["title"] = f"{objective.title}｜{title}"
+                question_type = normalize_question_type(candidate.get("question_type"), remaining_types[0])
+                if question_type not in remaining_types:
+                    continue
+                candidate["question_type"] = question_type
+                if question_type in {"single_choice", "multiple_choice"}:
+                    candidate["options"] = normalize_choice_options(candidate.get("options"))
+                elif question_type == "true_false":
+                    candidate["options"] = ["A. 正确", "B. 错误"]
+                else:
+                    candidate["options"] = []
+
+                normalized_answer = normalize_correct_answer(
+                    candidate.get("correct_answer"), question_type
+                )
+                if not normalized_answer and question_type == "single_choice":
+                    answer = str(candidate.get("correct_answer") or "").strip().upper()
+                    matching_indexes = [
+                        index
+                        for index, option in enumerate(candidate.get("options") or [])
+                        if answer
+                        and re.sub(r"\s+", "", answer)
+                        == re.sub(
+                            r"\s+", "",
+                            re.sub(r"^\s*[A-D][.、:：)\s]+", "", str(option).strip(), flags=re.I).upper(),
+                        )
+                    ]
+                    if len(matching_indexes) == 1:
+                        normalized_answer = "ABCD"[matching_indexes[0]]
+                candidate["correct_answer"] = normalized_answer
+                content = str(candidate.get("content") or "").strip()
+                if not content or any(
+                    content == str(existing.get("content") or "").strip()
+                    for existing in candidates
+                ):
+                    continue
+                if is_valid_mastery_question(candidate, objective):
+                    candidates.append(candidate)
+                    remaining_types.remove(question_type)
+
+    return {
+        key: items[:per_objective]
+        for key, items in grouped.items()
+    }
+
+
+@app.post("/api/path/{path_id}/stage/{stage_index}/assessment/start")
+async def start_stage_assessment(path_id: int, stage_index: int, body: dict,
+                                 db: Session = Depends(get_db)):
+    user_id = body.get("user_id")
+    assessment_type = str(body.get("assessment_type") or "").strip()
+    idempotency_key = str(body.get("idempotency_key") or "").strip()
+    resource_id = body.get("resource_id")
+    if not user_id or not idempotency_key:
+        raise HTTPException(status_code=400, detail="缺少 user_id 或 idempotency_key")
+    if assessment_type not in {"diagnostic", "exit_ticket", "stage_gate", "delayed_review"}:
+        raise HTTPException(status_code=400, detail="不支持的测验类型")
+    path = db.query(LearningPath).filter(
+        LearningPath.id == path_id,
+        LearningPath.user_id == user_id,
+    ).first()
+    if not path:
+        raise HTTPException(status_code=404, detail="学习路径不存在")
+    validate_stage_access(path, stage_index, operation="read")
+    # Exit tickets are resource-scoped: allow from the resource library even if the
+    # bound stage is not the "current" stage. Diagnostic / stage_gate stay sequential.
+    if (
+        assessment_type not in {"delayed_review", "exit_ticket"}
+        and stage_index != int(path.current_stage or 1)
+    ):
+        raise HTTPException(status_code=403, detail="只能在当前阶段开始该测验")
+    if assessment_type == "exit_ticket" and resource_id:
+        bound_exists = db.query(StageResourceBinding).filter(
+            StageResourceBinding.path_id == path.id,
+            StageResourceBinding.stage_index == stage_index,
+            StageResourceBinding.resource_id == int(resource_id),
+        ).first()
+        if not bound_exists and stage_index != int(path.current_stage or 1):
+            raise HTTPException(
+                status_code=403,
+                detail="该讲义未绑定到此阶段，请从对应学习阶段或已绑定的讲义入口开始小测",
+            )
+
+    existing = db.query(StageAssessmentAttempt).filter(
+        StageAssessmentAttempt.user_id == user_id,
+        StageAssessmentAttempt.idempotency_key == idempotency_key,
+    ).first()
+    supplied = None
+    if existing is None:
+        if assessment_type == "stage_gate":
+            progress = compute_stage_progress(db, int(user_id), path, stage_index)
+            diagnostic_ready = progress["assessment_summary"]["diagnostic"]["status"] == "completed"
+            understanding_ready = all(
+                item["state"] in {"understood", "provisional", "stable"}
+                for item in progress.get("objectives") or []
+            )
+            if not diagnostic_ready or not understanding_ready:
+                raise HTTPException(status_code=409, detail="请先完成阶段诊断和所有未跳过讲义的小测")
+        if assessment_type == "delayed_review":
+            due = list_due_mastery_reviews(db, int(user_id))
+            if not any(
+                item["path_id"] == path.id and item["stage_index"] == stage_index
+                for item in due
+            ):
+                raise HTTPException(status_code=409, detail="当前阶段尚未到复测时间")
+        objectives = ensure_stage_objectives(db, path, stage_index)
+        if assessment_type == "exit_ticket" and resource_id:
+            confirm_exact_legacy_binding(
+                db, int(user_id), path, stage_index, int(resource_id), objectives
+            )
+            bound = db.query(StageResourceBinding).filter(
+                StageResourceBinding.path_id == path.id,
+                StageResourceBinding.stage_index == stage_index,
+                StageResourceBinding.resource_id == int(resource_id),
+                StageResourceBinding.verification_status.in_(["explicit", "remedial"]),
+            ).all()
+            objective_ids = {item.objective_id for item in bound}
+            objectives = [item for item in objectives if item.id in objective_ids]
+        previous_count = db.query(StageAssessmentAttempt).filter(
+            StageAssessmentAttempt.user_id == user_id,
+            StageAssessmentAttempt.path_id == path.id,
+            StageAssessmentAttempt.stage_index == stage_index,
+            StageAssessmentAttempt.assessment_type == assessment_type,
+            StageAssessmentAttempt.resource_id == (int(resource_id) if resource_id else None),
+            StageAssessmentAttempt.status != "invalid",
+        ).count()
+        source_context = build_mastery_question_context(
+            db,
+            path,
+            stage_index,
+            objectives,
+            int(resource_id) if resource_id else None,
+        )
+        supplied = await generate_mastery_question_items(
+            path,
+            objectives,
+            assessment_type,
+            attempt_number=previous_count + 1,
+            source_context=source_context,
+        )
+    try:
+        return start_mastery_assessment(
+            db,
+            int(user_id),
+            path,
+            stage_index,
+            assessment_type,
+            idempotency_key,
+            int(resource_id) if resource_id else None,
+            supplied_questions=supplied,
+        )
+    except ValueError as exc:
+        if "有效题量不足" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "code": "assessment_questions_unavailable",
+                    "message": "没有足够的知识点相关题目，本次不会生成掌握结论。请稍后重试出题。",
+                    "reason": str(exc),
+                    "retryable": True,
+                },
+            ) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/assessment/{attempt_id}/submit")
+async def submit_stage_assessment(attempt_id: int, body: dict, db: Session = Depends(get_db)):
+    user_id = body.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="缺少 user_id")
+    try:
+        result = submit_mastery_assessment(db, attempt_id, int(user_id), body.get("answers") or [])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    attempt = db.query(StageAssessmentAttempt).filter(
+        StageAssessmentAttempt.id == attempt_id,
+        StageAssessmentAttempt.user_id == user_id,
+    ).first()
+    if not attempt:
+        return result
+
+    path = db.query(LearningPath).filter(LearningPath.id == attempt.path_id).first()
+
+    if result.get("remediation_required") and path:
+        remedial_count = db.query(StageResourceBinding).filter(
+            StageResourceBinding.path_id == attempt.path_id,
+            StageResourceBinding.stage_index == attempt.stage_index,
+            StageResourceBinding.verification_status == "remedial",
+        ).count()
+        if remedial_count >= 2:
+            result["remediation_message"] = "已达到自动补救内容上限，建议进入 AI 辅导继续追问"
+        else:
+            weak = next(
+                (
+                    item
+                    for item in result.get("objective_results", {}).values()
+                    if item.get("state") == "needs_review"
+                ),
+                None,
+            )
+            objective = db.query(StageObjective).filter(
+                StageObjective.id == (weak or {}).get("objective_id"),
+                StageObjective.path_id == attempt.path_id,
+            ).first()
+            if objective:
+                try:
+                    generated = await generate_mastery_lecture(
+                        topic=objective.title,
+                        subject=path.subject or "",
+                        profile={},
+                        context="讲义出门题连续两次未通过；请生成 5-10 分钟的短补救讲义，聚焦常见误区和一个新例题。",
+                        difficulty="easy",
+                        remedial=True,
+                    )
+                    resource = GeneratedResource(
+                        user_id=int(user_id),
+                        resource_type="lecture_doc",
+                        title=generated.get("title") or f"{objective.title} 补救讲义",
+                        content=(
+                            generated.get("content")
+                            if isinstance(generated.get("content"), str)
+                            else json.dumps(generated.get("content") or {}, ensure_ascii=False)
+                        ),
+                        tags=list(set((generated.get("tags") or []) + [objective.title, "补救学习"])),
+                        difficulty=generated.get("difficulty") or "easy",
+                        subject=path.subject,
+                        topic=objective.title,
+                        estimated_minutes=int(generated.get("estimated_minutes") or 8),
+                        safety_status=generated.get("safety_status") or "passed",
+                        source_agent=generated.get("source_agent") or "ResourceAgent",
+                        citations=generated.get("citations") or [],
+                        workflow_id=generated.get("workflow_id"),
+                        learning_status="active",
+                        progress_percent=0,
+                    )
+                    db.add(resource)
+                    db.flush()
+                    bind_mastery_resource(
+                        db, path, attempt.stage_index, resource, [objective.id], verification_status="remedial"
+                    )
+                    db.commit()
+                    result["remediation_resource"] = {
+                        "id": resource.id,
+                        "title": resource.title,
+                        "objective_id": objective.id,
+                    }
+                except Exception:
+                    result["remediation_message"] = "补救讲义暂时无法生成，可进入 AI 辅导继续追问"
+
+    if path:
+        result["next_step"] = build_assessment_next_step(
+            db, int(user_id), path, attempt.stage_index, result
+        )
+    return result
+
+
+@app.post("/api/assessment/{attempt_id}/questions/{question_id}/attempt")
+async def record_stage_assessment_answer(
+    attempt_id: int,
+    question_id: int,
+    body: dict,
+    db: Session = Depends(get_db),
+):
+    user_id = body.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="缺少 user_id")
+    try:
+        return record_mastery_answer_attempt(
+            db,
+            attempt_id,
+            int(user_id),
+            question_id,
+            str(body.get("answer") or ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/reviews/due")
+async def get_due_mastery_reviews(user_id: int, db: Session = Depends(get_db)):
+    return {"reviews": list_due_mastery_reviews(db, user_id)}
+
+
+@app.get("/api/path/{path_id}/stage/{stage_index}/progress")
+def get_stage_progress(path_id: int, stage_index: int, user_id: int, db: Session = Depends(get_db)):
+    """Return quantifiable checklist for a stage: lectures, topics, practice."""
+    path = db.query(LearningPath).filter(LearningPath.id == path_id, LearningPath.user_id == user_id).first()
+    if not path:
+        raise HTTPException(status_code=404, detail="学习路径不存在")
+    # Persist normalized completion onto stages if missing (self-heal)
+    stages = list(path.stages or [])
+    changed = False
+    for i, st in enumerate(stages):
+        if not isinstance(st, dict):
+            continue
+        if not st.get("completion"):
+            st = dict(st)
+            st["completion"] = normalize_stage_completion(None, st.get("topics") or [], st.get("name") or f"阶段{i+1}")
+            stages[i] = st
+            changed = True
+    if changed:
+        path.stages = stages
+        db.commit()
+    return compute_stage_progress(db, user_id, path, stage_index)
+
+
+async def _prepare_stage_pack_unlocked(path_id: int, stage_index: int, body: dict, db: Session):
+    """Idempotently pre-generate the current stage's intelligently planned lecture pack."""
+    user_id = body.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="缺少 user_id")
+    path = db.query(LearningPath).filter(LearningPath.id == path_id, LearningPath.user_id == user_id).first()
+    if not path:
+        raise HTTPException(status_code=404, detail="学习路径不存在")
+    validate_stage_access(path, stage_index, operation="prepare")
+
+    progress = compute_stage_progress(db, user_id, path, stage_index)
+    objective_rows = ensure_stage_objectives(db, path, stage_index)
+    stage = dict((path.stages or [])[stage_index - 1] or {})
+    blueprints = plan_stage_lecture_blueprints(stage, objective_rows)
+    pack_revision = stage_lecture_pack_revision(blueprints)
+    source_prefix = f"path:{path.id}:stage:{stage_index}:pack:{pack_revision}:lecture:"
+    existing_keys = {
+        row.source_key
+        for row in db.query(GeneratedResource).filter(
+            GeneratedResource.user_id == user_id,
+            GeneratedResource.source_key.like(f"{source_prefix}%"),
+        ).all()
+        if row.source_key
+    }
+    missing = [
+        item for item in blueprints
+        if f"{source_prefix}{item['key']}" not in existing_keys
+    ]
+
+    profile = {}
+    profile_row = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    if profile_row:
+        profile = {
+            "knowledge_base": profile_row.knowledge_base,
+            "cognitive_style": profile_row.cognitive_style,
+            "learning_pace": profile_row.learning_pace,
+            "weak_points": profile_row.weak_points,
+            "goal_orientation": profile_row.goal_orientation,
+            "subject_interests": profile_row.subject_interests,
+        }
+
+    lecture_grounding = build_mastery_question_context(
+        db, path, stage_index, objective_rows
+    )
+
+    generation_tasks = [
+        generate_mastery_lecture(
+            topic=item["topic"],
+            subject=path.subject or "",
+            profile=profile,
+            context=(
+                f"科目:{path.subject or ''}；路径阶段:{progress['stage'].get('name')}；"
+                f"讲义定位:{item['title']}；阶段目标:{'；'.join(progress['stage'].get('goals') or [])}"
+                f"\n\n{lecture_grounding}"
+            ),
+            difficulty="medium",
+        )
+        for item in missing
+    ]
+    generated_payloads = await gather_after_transaction_release(db, generation_tasks)
+
+    generated = []
+    for blueprint, resource in zip(missing, generated_payloads):
+        topic = blueprint["topic"]
+        title = blueprint["title"] or resource.get("title") or f"{topic} 讲义"
+        row = GeneratedResource(
+            user_id=user_id,
+            resource_type="lecture_doc",
+            title=title,
+            content=resource.get("content") if isinstance(resource.get("content"), str) else json.dumps(resource.get("content") or {}, ensure_ascii=False),
+            tags=list(set((resource.get("tags") or []) + [topic, progress["stage"].get("name") or ""])),
+            difficulty=resource.get("difficulty") or "medium",
+            subject=path.subject,
+            topic=topic,
+            estimated_minutes=int(resource.get("estimated_minutes") or 15),
+            safety_status=resource.get("safety_status") or "passed",
+            source_agent=resource.get("source_agent") or "ResourceAgent",
+            citations=resource.get("citations") or [],
+            workflow_id=resource.get("workflow_id"),
+            source_key=f"{source_prefix}{blueprint['key']}",
+            learning_status="active",
+            progress_percent=0,
+        )
+        db.add(row)
+        db.flush()
+        bind_mastery_resource(
+            db,
+            path,
+            stage_index,
+            row,
+            blueprint["objective_ids"],
+            verification_status="explicit",
+        )
+        generated.append({
+            "id": row.id,
+            "title": row.title,
+            "topic": row.topic,
+            "objective_ids": blueprint["objective_ids"],
+            "blueprint_key": blueprint["key"],
+        })
+
+    db.commit()
+    refreshed = compute_stage_progress(db, user_id, path, stage_index)
+    refreshed["generated"] = generated
+    refreshed["message"] = (
+        f"已为本阶段准备 {len(generated)} 份讲义" if generated else "本阶段讲义已齐备，无需再生成"
+    )
+    return refreshed
+
+
+async def gather_after_transaction_release(db: Session, generation_tasks: list) -> list:
+    """Do not keep a SQLite transaction open while waiting on external AI calls."""
+    db.commit()
+    if not generation_tasks:
+        return []
+    results = []
+    # Real X2 probing showed occasional timeouts with only two concurrent fact
+    # calls. Keep stage-pack generation sequential: slower, but deterministic
+    # and still outside the SQLite transaction.
+    for generation_task in generation_tasks:
+        results.append(await generation_task)
+    return results
+
+
+@app.post("/api/path/{path_id}/stage/{stage_index}/prepare")
+async def prepare_stage_pack(path_id: int, stage_index: int, body: dict, db: Session = Depends(get_db)):
+    user_id = int(body.get("user_id") or 0)
+    lock_key = f"{user_id}:{path_id}:{stage_index}"
+    lock = _stage_prepare_locks.setdefault(lock_key, asyncio.Lock())
+    async with lock:
+        return await _prepare_stage_pack_unlocked(path_id, stage_index, body, db)
+
+
+async def prepare_stage_pack_background(path_id: int, stage_index: int, user_id: int) -> None:
+    db = SessionLocal()
+    try:
+        await prepare_stage_pack(path_id, stage_index, {"user_id": user_id}, db)
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
+@app.post("/api/path/{path_id}/stage/{stage_index}/complete")
+async def complete_stage(
+    path_id: int,
+    stage_index: int,
+    body: dict,
+    db: Session = Depends(get_db),
+    background_tasks: BackgroundTasks = None,
+):
+    """Complete stage only when checklist is satisfied — prevents infinite loop on same stage."""
+    user_id = body.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="缺少 user_id")
+    path = db.query(LearningPath).filter(LearningPath.id == path_id, LearningPath.user_id == user_id).first()
+    if not path:
+        raise HTTPException(status_code=404, detail="学习路径不存在")
+    validate_stage_access(path, stage_index, operation="complete")
+
+    progress = compute_stage_progress(db, user_id, path, stage_index)
+
+    if not progress["can_complete"]:
+        return {
+            "ok": False,
+            "advanced": False,
+            "message": "阶段指标尚未达标，请先完成清单中的讲义与练习",
+            "progress": progress,
+        }
+
+    stage_count = len(path.stages or [])
+    if stage_count and stage_index >= (path.current_stage or 1):
+        path.current_stage = min(stage_index + 1, stage_count)
+        if path.current_stage >= stage_count and progress["can_complete"]:
+            # if finishing last stage, mark completed path
+            if stage_index >= stage_count:
+                path.status = "completed"
+                path.current_stage = stage_count
+        path.updated_at = datetime.utcnow()
+        db.commit()
+
+    if path.current_stage > stage_index and background_tasks is not None:
+        background_tasks.add_task(
+            prepare_stage_pack_background,
+            path.id,
+            int(path.current_stage),
+            int(user_id),
+        )
+
+    return {
+        "ok": True,
+        "advanced": True,
+        "current_stage": path.current_stage,
+        "status": path.status,
+        "message": f"已完成第 {stage_index} 阶段，进入第 {path.current_stage} 阶段" if path.current_stage > stage_index else f"已完成第 {stage_index} 阶段",
+        "progress": compute_stage_progress(db, user_id, path, min(path.current_stage or stage_index, stage_count or stage_index)),
+    }
+
+
+# --- 学习效果评估 ---
+
+@app.post("/api/evaluate")
+async def evaluate_learning(body: dict, db: Session = Depends(get_db)):
+    user_id = body.get("user_id")
+    profile = body.get("profile", {})
+    subject = body.get("subject")
+    practice_history_raw = body.get("practice_history", [])
+    if user_id and not practice_history_raw:
+        query = db.query(PracticeRecord).join(Question).filter(PracticeRecord.user_id == user_id)
+        if subject:
+            query = query.filter(Question.subject == subject)
+        records = query.order_by(PracticeRecord.created_at.desc()).limit(50).all()
+        practice_history_raw = [{
+            "question": record.question.title if record.question else "",
+            "subject": record.question.subject if record.question else subject,
+            "is_correct": record.is_correct,
+            "time_spent": record.time_spent,
+            "created_at": str(record.created_at)
+        } for record in records]
+    workflow_id = f"wf_{uuid.uuid4().hex[:12]}"
+    add_workflow_log(db, workflow_id, user_id, "evaluate", "学习数据汇总", "EvaluatorAgent",
+                     input_summary=subject or "general", output_summary=f"汇总 {len(practice_history_raw)} 条练习记录")
+    evaluation = await orchestrator.evaluate_learning(practice_history_raw, profile, subject)
+    quick = orchestrator.evaluator_agent.quick_evaluate(body.get("stats", {}))
+    evaluation = normalize_evaluation_payload(evaluation, quick)
+    evaluation["quick_stats"] = quick
+    report = (
+        f"# 学习效果评估报告\n\n"
+        f"## 综合得分\n\n{evaluation.get('overall_score', 0)}\n\n"
+        f"## 优势\n\n" + "\n".join(f"- {item}" for item in evaluation.get("strengths", [])) + "\n\n"
+        f"## 待提升\n\n" + "\n".join(f"- {item}" for item in evaluation.get("weaknesses_to_address", [])) + "\n\n"
+        f"## 个性化反馈\n\n{evaluation.get('specific_feedback', '')}\n\n"
+        f"## 下一步建议\n\n" + "\n".join(f"- {item}" for item in evaluation.get("next_focus_recommendations", []))
+    )
+    adjusted_path_id = None
+    if user_id and subject:
+        path = db.query(LearningPath).filter(LearningPath.user_id == user_id, LearningPath.subject == subject).first()
+        if path and evaluation.get("overall_score", 0) >= 75 and len(path.stages or []) > 0:
+            path.current_stage = min((path.current_stage or 1) + 1, len(path.stages or []))
+            path.updated_at = datetime.utcnow()
+            adjusted_path_id = path.id
+    if user_id:
+        evaluation_row = LearningEvaluation(
+            user_id=user_id,
+            subject=subject,
+            overall_score=float(evaluation.get("overall_score", quick.get("overall_score", 0)) or 0),
+            dimensions=evaluation.get("dimensions", {}),
+            strengths=evaluation.get("strengths", []),
+            weaknesses_to_address=evaluation.get("weaknesses_to_address", []),
+            specific_feedback=evaluation.get("specific_feedback", ""),
+            next_focus_recommendations=evaluation.get("next_focus_recommendations", []),
+            motivational_message=evaluation.get("motivational_message", ""),
+            quick_stats=quick,
+            report=report,
+            adjusted_path_id=adjusted_path_id
+        )
+        db.add(evaluation_row)
+        db.flush()
+        evaluation["id"] = evaluation_row.id
+    add_workflow_log(db, workflow_id, user_id, "evaluate", "路径与资源反馈", "PathAgent",
+                     input_summary=str(evaluation.get("weaknesses_to_address", [])),
+                     output_summary=f"调整路径：{'是' if adjusted_path_id else '否'}")
+    db.commit()
+    evaluation["report"] = report
+    evaluation["adjusted_path_id"] = adjusted_path_id
+    evaluation["workflow_id"] = workflow_id
+    return evaluation
+
+
+@app.get("/api/evaluations/{user_id}")
+def get_evaluations(user_id: int, subject: Optional[str] = None, limit: int = 20,
+                    db: Session = Depends(get_db)):
+    query = db.query(LearningEvaluation).filter(LearningEvaluation.user_id == user_id)
+    if subject:
+        query = query.filter(LearningEvaluation.subject == subject)
+    rows = query.order_by(LearningEvaluation.created_at.desc()).limit(min(limit, 100)).all()
+    return {"evaluations": [{
+        "id": row.id,
+        "subject": row.subject,
+        "overall_score": row.overall_score,
+        "dimensions": row.dimensions,
+        "strengths": row.strengths,
+        "weaknesses_to_address": row.weaknesses_to_address,
+        "specific_feedback": row.specific_feedback,
+        "next_focus_recommendations": row.next_focus_recommendations,
+        "motivational_message": row.motivational_message,
+        "quick_stats": row.quick_stats,
+        "report": row.report,
+        "adjusted_path_id": row.adjusted_path_id,
+        "created_at": str(row.created_at)
+    } for row in rows]}
+
+
+# ========== 课程知识库 ==========
+
+@app.post("/api/materials/import")
+async def import_course_material(
+    file: UploadFile = File(...),
+    user_id: int = Form(...),
+    subject: str = Form(...),
+    title: str = Form(""),
+    source_url: str = Form(""),
+    db: Session = Depends(get_db)
+):
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="请选择课程资料文件")
+    raw = await file.read()
+    text_content, source_type = extract_upload_text(file.filename, raw)
+    if len(text_content.strip()) < 20:
+        raise HTTPException(status_code=400, detail="资料内容过短或无法解析")
+    material_title = title.strip() or file.filename
+    chapters = extract_chapters(text_content)
+    knowledge_points = extract_keywords(text_content, 30)
+    chunks = chunk_material_text(text_content, chapters)
+    material = CourseMaterial(
+        user_id=user_id,
+        title=material_title,
+        subject=subject,
+        source_type=source_type,
+        source_name=file.filename,
+        source_url=source_url or None,
+        chapters=chapters,
+        knowledge_points=knowledge_points,
+        content=text_content,
+        chunk_count=len(chunks)
+    )
+    db.add(material)
+    db.flush()
+    for index, chunk in enumerate(chunks):
+        db.add(KnowledgeChunk(
+            material_id=material.id,
+            user_id=user_id,
+            subject=subject,
+            chapter_title=chunk["chapter_title"],
+            chunk_index=index,
+            content=chunk["content"],
+            keywords=chunk["keywords"],
+            source_title=material_title
+        ))
+    db.add(ImportRecord(
+        user_id=user_id,
+        import_type="materials",
+        source=f"{source_type}_file",
+        file_name=file.filename,
+        total_count=len(chunks),
+        success_count=len(chunks),
+        failed_count=0,
+        subjects_covered=[subject],
+        status="completed"
+    ))
+    db.commit()
+    db.refresh(material)
+    return {
+        "id": material.id,
+        "title": material.title,
+        "subject": material.subject,
+        "source_type": material.source_type,
+        "chapters": material.chapters,
+        "knowledge_points": material.knowledge_points,
+        "chunk_count": material.chunk_count,
+        "message": f"课程资料已导入，生成 {material.chunk_count} 个知识片段"
+    }
+
+
+@app.get("/api/materials/{user_id}")
+def get_materials(user_id: int, subject: Optional[str] = None, keyword: Optional[str] = None,
+                  db: Session = Depends(get_db)):
+    query = db.query(CourseMaterial).filter(CourseMaterial.user_id == user_id)
+    if subject:
+        query = query.filter(CourseMaterial.subject == subject)
+    if keyword:
+        like = f"%{keyword}%"
+        query = query.filter((CourseMaterial.title.like(like)) | (CourseMaterial.content.like(like)))
+    rows = query.order_by(CourseMaterial.updated_at.desc()).all()
+    return {"materials": [{
+        "id": row.id,
+        "title": row.title,
+        "subject": row.subject,
+        "source_type": row.source_type,
+        "source_name": row.source_name,
+        "source_url": row.source_url,
+        "chapters": row.chapters,
+        "knowledge_points": row.knowledge_points,
+        "chunk_count": row.chunk_count,
+        "created_at": str(row.created_at),
+        "updated_at": str(row.updated_at)
+    } for row in rows]}
+
+
+@app.get("/api/materials/detail/{material_id}")
+def get_material_detail(material_id: int, user_id: int, db: Session = Depends(get_db)):
+    material = db.query(CourseMaterial).filter(CourseMaterial.id == material_id,
+                                               CourseMaterial.user_id == user_id).first()
+    if not material:
+        raise HTTPException(status_code=404, detail="课程资料不存在")
+    chunks = db.query(KnowledgeChunk).filter(KnowledgeChunk.material_id == material_id)\
+        .order_by(KnowledgeChunk.chunk_index.asc()).limit(120).all()
+    return {
+        "id": material.id,
+        "title": material.title,
+        "subject": material.subject,
+        "source_type": material.source_type,
+        "source_name": material.source_name,
+        "source_url": material.source_url,
+        "chapters": material.chapters,
+        "knowledge_points": material.knowledge_points,
+        "content_preview": (material.content or "")[:3000],
+        "chunk_count": material.chunk_count,
+        "chunks": [{
+            "id": chunk.id,
+            "chapter_title": chunk.chapter_title,
+            "chunk_index": chunk.chunk_index,
+            "content": chunk.content,
+            "keywords": chunk.keywords
+        } for chunk in chunks],
+        "created_at": str(material.created_at)
+    }
+
+
+@app.delete("/api/materials/{material_id}")
+def delete_material(material_id: int, user_id: int, db: Session = Depends(get_db)):
+    material = db.query(CourseMaterial).filter(CourseMaterial.id == material_id,
+                                               CourseMaterial.user_id == user_id).first()
+    if not material:
+        raise HTTPException(status_code=404, detail="课程资料不存在")
+    db.query(KnowledgeChunk).filter(KnowledgeChunk.material_id == material_id).delete()
+    db.delete(material)
+    db.commit()
+    return {"message": "课程资料已删除"}
+
+
+@app.get("/api/knowledge/search")
+def search_knowledge(user_id: int, q: str, subject: Optional[str] = None,
+                     limit: int = 5, db: Session = Depends(get_db)):
+    chunks = search_knowledge_chunks(db, user_id, q, subject, limit=min(limit, 10))
+    return {"results": [{
+        "chunk_id": chunk.id,
+        "material_id": chunk.material_id,
+        "title": chunk.source_title,
+        "subject": chunk.subject,
+        "chapter": chunk.chapter_title,
+        "content": chunk.content,
+        "keywords": chunk.keywords
+    } for chunk in chunks]}
+
+
+@app.get("/api/workflows/{workflow_id}")
+def get_workflow_logs(workflow_id: str, user_id: Optional[int] = None, db: Session = Depends(get_db)):
+    query = db.query(AgentWorkflowLog).filter(AgentWorkflowLog.workflow_id == workflow_id)
+    if user_id:
+        query = query.filter(AgentWorkflowLog.user_id == user_id)
+    logs = query.order_by(AgentWorkflowLog.created_at.asc()).all()
+    return {"workflow_id": workflow_id, "logs": [{
+        "id": log.id,
+        "scenario": log.scenario,
+        "step_name": log.step_name,
+        "agent_name": log.agent_name,
+        "status": log.status,
+        "input_summary": log.input_summary,
+        "output_summary": log.output_summary,
+        "citations": log.citations or [],
+        "created_at": str(log.created_at)
+    } for log in logs]}
+
+
+# ========== 学习资料导入功能 ==========
+
+@app.post("/api/import/questions")
+def import_questions_json(body: dict, user_id: int, db: Session = Depends(get_db)):
+    """批量导入题目（JSON格式）"""
+    questions_data = body.get("questions", [])
+    if not questions_data:
+        raise HTTPException(status_code=400, detail="题目数据不能为空")
+    if len(questions_data) > 200:
+        raise HTTPException(status_code=400, detail="单次最多导入200道题")
+
+    success_count = 0
+    failed_items = []
+    subjects_covered = set()
+
+    for idx, q in enumerate(questions_data):
+        try:
+            required_fields = ["title", "content", "question_type", "difficulty", "subject", "correct_answer"]
+            for f in required_fields:
+                if not q.get(f):
+                    raise ValueError(f"缺少必要字段: {f}")
+
+            options_str = json.dumps(q["options"]) if q.get("options") else None
+            question = Question(
+                title=q["title"][:200],
+                content=q["content"],
+                question_type=q.get("question_type", "single_choice"),
+                difficulty=q.get("difficulty", "medium"),
+                subject=q.get("subject", "通用"),
+                category=q.get("category") or infer_question_category(q.get("subject", "通用"), q["title"], q["content"]),
+                options=options_str,
+                correct_answer=str(q["correct_answer"]),
+                explanation=q.get("explanation", "")
+            )
+            db.add(question)
+            success_count += 1
+            subjects_covered.add(q.get("subject", "通用"))
+        except Exception as e:
+            failed_items.append({"index": idx, "error": str(e)})
+
+    db.commit()
+
+    record = ImportRecord(
+        user_id=user_id,
+        import_type="questions",
+        source="json_file",
+        total_count=len(questions_data),
+        success_count=success_count,
+        failed_count=len(failed_items),
+        subjects_covered=list(subjects_covered),
+        status="completed",
+        error_log=json.dumps(failed_items[:20], ensure_ascii=False) if failed_items else None
+    )
+    db.add(record)
+    db.commit()
+
+    return {
+        "message": f"导入完成：成功 {success_count} 题，失败 {len(failed_items)} 题",
+        "import_id": record.id,
+        "success_count": success_count,
+        "failed_count": len(failed_items),
+        "subjects_covered": list(subjects_covered),
+        "failed_details": failed_items[:10]
+    }
+
+
+@app.post("/api/import/file")
+async def import_questions_file(file: UploadFile = File(...), user_id: int = 0,
+                                 subject: str = "", difficulty: str = "",
+                                 db: Session = Depends(get_db)):
+    """通过文件上传导入题目（支持 JSON / CSV）"""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="请选择文件")
+
+    filename = file.filename.lower()
+    content = await file.read()
+    text_content = content.decode("utf-8")
+
+    questions_to_import = []
+    failed_items = []
+    subjects_covered = set()
+
+    if filename.endswith(".json"):
+        try:
+            data = json.loads(text_content)
+            if isinstance(data, list):
+                questions_to_import = data
+            elif isinstance(data, dict) and "questions" in data:
+                questions_to_import = data["questions"]
+            else:
+                raise ValueError("JSON格式错误：需要数组或包含questions字段的对象")
+        except json.JSONDecodeError as e:
+            raise HTTPException(status_code=400, detail=f"JSON解析失败: {str(e)}")
+
+    elif filename.endswith(".csv"):
+        try:
+            reader = csv.DictReader(io.StringIO(text_content))
+            for row in reader:
+                q = {
+                    "title": row.get("title", row.get("题目标题", "")),
+                    "content": row.get("content", row.get("题目内容", "")),
+                    "question_type": row.get("question_type", row.get("题型", "single_choice")),
+                    "difficulty": row.get("difficulty", row.get("难度", difficulty or "medium")),
+                    "subject": row.get("subject", row.get("科目", subject or "通用")),
+                    "options": _parse_csv_options(row.get("options", row.get("选项", ""))),
+                    "correct_answer": row.get("correct_answer", row.get("正确答案", "")),
+                    "explanation": row.get("explanation", row.get("解析", ""))
+                }
+                if q["title"] and q["content"] and q["correct_answer"]:
+                    questions_to_import.append(q)
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"CSV解析失败: {str(e)}")
+    else:
+        raise HTTPException(status_code=400, detail="仅支持 .json 和 .csv 格式文件")
+
+    if not questions_to_import:
+        raise HTTPException(status_code=400, detail="文件中没有有效的题目数据")
+
+    if len(questions_to_import) > 500:
+        raise HTTPException(status_code=400, detail="单次最多导入500道题")
+
+    # 批量写入数据库
+    success_count = 0
+    for idx, q in enumerate(questions_to_import):
+        try:
+            options_str = json.dumps(q["options"]) if q.get("options") else None
+            question = Question(
+                title=q["title"][:200],
+                content=q["content"],
+                question_type=q.get("question_type", "single_choice"),
+                difficulty=q.get("difficulty", "medium"),
+                subject=q.get("subject", "通用"),
+                category=q.get("category") or infer_question_category(q.get("subject", "通用"), q["title"], q["content"]),
+                options=options_str,
+                correct_answer=str(q["correct_answer"]),
+                explanation=q.get("explanation", "")
+            )
+            db.add(question)
+            success_count += 1
+            subjects_covered.add(q.get("subject", "通用"))
+        except Exception as e:
+            failed_items.append({"index": idx, "title": q.get("title", ""), "error": str(e)})
+
+    db.commit()
+
+    record = ImportRecord(
+        user_id=user_id,
+        import_type="questions",
+        source="json_file" if filename.endswith(".json") else "csv_file",
+        file_name=file.filename,
+        total_count=len(questions_to_import),
+        success_count=success_count,
+        failed_count=len(failed_items),
+        subjects_covered=list(subjects_covered),
+        status="completed",
+        error_log=json.dumps(failed_items[:50], ensure_ascii=False) if failed_items else None
+    )
+    db.add(record)
+    db.commit()
+
+    return {
+        "message": f"文件导入完成：成功 {success_count} 题，失败 {len(failed_items)} 题",
+        "import_id": record.id,
+        "filename": file.filename,
+        "success_count": success_count,
+        "failed_count": len(failed_items),
+        "subjects_covered": list(subjects_covered)
+    }
+
+
+def _parse_csv_options(raw: str):
+    """解析CSV中的选项字段，支持多种格式"""
+    if not raw:
+        return None
+    raw = raw.strip()
+    # 尝试JSON格式
+    if raw.startswith("[") or raw.startswith("{"):
+        try:
+            return json.loads(raw)
+        except:
+            pass
+    # 尝试分号/竖线分隔的选项列表
+    for sep in [";", "|", "，"]:
+        parts = [p.strip() for p in raw.split(sep)]
+        if len(parts) >= 2 and all(p for p in parts):
+            return parts
+    return [raw]
+
+
+@app.get("/api/import/history/{user_id}")
+def get_import_history(user_id: int, skip: int = 0, limit: int = 20,
+                       db: Session = Depends(get_db)):
+    """获取导入历史记录"""
+    records = db.query(ImportRecord).filter(ImportRecord.user_id == user_id)\
+        .order_by(ImportRecord.created_at.desc()).offset(skip).limit(limit).all()
+    return {"records": [{"id": r.id, "import_type": r.import_type, "file_name": r.file_name,
+                         "source": r.source, "total_count": r.total_count,
+                         "success_count": r.success_count, "failed_count": r.failed_count,
+                         "subjects_covered": r.subjects_covered, "status": r.status,
+                         "created_at": str(r.created_at)} for r in records]}
+
+
+@app.delete("/api/import/{record_id}")
+def delete_import_record(record_id: int, user_id: int, db: Session = Depends(get_db)):
+    """删除导入记录（同时删除关联的题目）"""
+    record = db.query(ImportRecord).filter(ImportRecord.id == record_id,
+                                           ImportRecord.user_id == user_id).first()
+    if not record:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    db.delete(record)
+    db.commit()
+    return {"message": "已删除导入记录"}
+
+
+@app.get("/api/import/template")
+def get_import_template():
+    """获取导入模板示例（JSON格式）"""
+    template = {
+        "description": "题目导入模板，支持JSON和CSV两种格式",
+        "fields": {
+            "title": "题目标题（必填）",
+            "content": "题目内容（必填）",
+            "question_type": "题型：single_choice / multiple_choice / fill_blank / essay（默认single_choice）",
+            "difficulty": "难度：easy / medium / hard（默认medium）",
+            "subject": "科目名称（必填）",
+            "category": "专业方向/专题分类，如 Python基础、概率统计、树与图（可选，不填会自动推断）",
+            "options": "选项列表，如 ['A. xxx', 'B. xxx', 'C. xxx', 'D. xxx']，填空题可不填",
+            "correct_answer": "正确答案（必填），多选题用逗号分隔如'A,C'",
+            "explanation": "答案解析"
+        },
+        "example_questions": [
+            {
+                "title": "Python：变量命名规则",
+                "content": "以下哪个是合法的Python变量名？",
+                "question_type": "single_choice",
+                "difficulty": "easy",
+                "subject": "Python",
+                "category": "Python基础",
+                "options": ["A. 2name", "B. _name", "C. class", "D. my-name"],
+                "correct_answer": "B",
+                "explanation": "变量名可以下划线开头，但不能以数字开头，class是保留字，不能用连字符"
+            },
+            {
+                "title": "数学：勾股定理",
+                "content": "直角三角形两直角边为3和4，斜边长度是多少？",
+                "question_type": "fill_blank",
+                "difficulty": "easy",
+                "subject": "数学",
+                "category": "高等数学",
+                "options": None,
+                "correct_answer": "5",
+                "explanation=": "a²+b²=c² → 9+16=25 → c=5"
+            }
+        ]
+    }
+    return template
+
+
+# ========== 健康检查 & 元信息 ==========
+
+@app.get("/")
+def root():
+    return {"message": "智能刷题学习平台API (多智能体版)", "version": "2.0.0", "status": "running",
+            "agents": ["ProfileAgent", "ResourceAgent", "PathAgent", "TutoringAgent", "EvaluatorAgent", "SafetyAgent"]}
+
+@app.get("/health")
+def health_check():
+    return {"status": "healthy", "version": "2.0.0"}

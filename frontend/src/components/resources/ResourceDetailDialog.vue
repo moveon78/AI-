@@ -1,0 +1,1147 @@
+<template>
+  <el-dialog
+    :model-value="modelValue"
+    :title="resource?.title || '资源详情'"
+    :width="dialogWidth"
+    top="4vh"
+    destroy-on-close
+    @update:model-value="$emit('update:modelValue', $event)"
+    @closed="onClosed"
+  >
+    <div v-if="resource" class="detail-body" v-loading="loadingDetail">
+      <div class="detail-meta">
+        <el-tag :type="typeMeta(resource.resource_type).tag" size="small" effect="plain">
+          {{ typeMeta(resource.resource_type).label }}
+        </el-tag>
+        <el-tag :type="DIFF_MAP[resource.difficulty]" size="small" effect="plain">
+          {{ DIFF_TEXT[resource.difficulty] || resource.difficulty }}
+        </el-tag>
+        <span>{{ resource.subject || '综合' }}</span>
+        <span v-if="resource.topic">{{ resource.topic }}</span>
+        <span>{{ resource.estimated_minutes || 5 }} 分钟</span>
+      </div>
+
+      <div class="detail-actions">
+        <button type="button" class="btn-secondary" @click="copyContent">复制内容</button>
+        <button type="button" class="btn-secondary" @click="downloadContent">下载 Markdown</button>
+        <button type="button" class="btn-text danger" @click="removeResource">删除</button>
+      </div>
+
+      <div class="production-panel">
+        <div class="production-item">
+          <span>学习证据</span>
+          <strong>{{ resourceEvidenceLabel(resource) }}</strong>
+        </div>
+        <div class="production-item">
+          <span>参考资料</span>
+          <strong>{{ citationCount(resource) }} 处</strong>
+        </div>
+        <div class="production-item">
+          <span>生成记录</span>
+          <strong>{{ workflowLogs.length || 0 }} 条</strong>
+        </div>
+        <div class="production-item">
+          <span>推荐下一步</span>
+          <strong>{{ detailSuggestion }}</strong>
+        </div>
+      </div>
+
+      <div v-if="needsSourceReview" class="source-review-notice" role="status">
+        <strong>这份内容没有可核对的课程原文</strong>
+        <p>Lite 适合整理与讲解，但不能作为数学定义、公式和结论的最终事实来源。涉及关键结论时请结合教材核对；导入课程资料后重新生成可获得带引用版本。</p>
+      </div>
+
+      <el-tabs v-model="detailTab" class="detail-tabs">
+        <el-tab-pane label="内容视图" name="content">
+          <div class="detail-pane">
+            <div v-if="resource.resource_type === 'mind_map' && fullContent" class="mermaid-render">
+              <div class="mindmap-toolbar">
+                <div>
+                  <strong>导图视图</strong>
+                  <p>已默认放大，拖动滚动条可查看完整结构。</p>
+                </div>
+                <div class="mindmap-actions">
+                  <button type="button" class="btn-text" @click="changeMindMapZoom(-0.15)">缩小</button>
+                  <button type="button" class="btn-secondary" @click="resetMindMapZoom">默认</button>
+                  <button type="button" class="btn-text" @click="changeMindMapZoom(0.15)">放大</button>
+                  <span>{{ Math.round(mindMapZoom * 100) }}%</span>
+                </div>
+              </div>
+              <div v-if="mermaidSvg" class="mermaid-shell">
+                <div class="mermaid-svg" :style="{ zoom: mindMapZoom }" v-html="mermaidSvg"></div>
+              </div>
+              <pre v-else class="mermaid-code">{{ fullContent }}</pre>
+            </div>
+
+            <div v-else-if="resource.resource_type === 'code_example' && fullContent" class="code-render">
+              <div class="markdown-body" v-html="renderMarkdown(fullContent)"></div>
+            </div>
+
+            <div
+              v-else-if="resource.resource_type === 'practice_questions' && fullContent"
+              class="question-pack-render"
+            >
+              <div v-if="practiceQuestionItems.length" class="question-pack-list">
+                <article
+                  v-for="(question, index) in practiceQuestionItems"
+                  :key="index"
+                  class="question-pack-card"
+                >
+                  <div class="question-pack-top">
+                    <strong>第 {{ index + 1 }} 题</strong>
+                    <el-tag size="small" type="warning" effect="plain">
+                      {{ question.question_type || question.type || '练习题' }}
+                    </el-tag>
+                  </div>
+                  <p class="question-pack-title">
+                    {{ question.content || question.question || question.title || '题干未提供' }}
+                  </p>
+                  <ul v-if="(question.options || question.choices)?.length" class="question-choice-list">
+                    <li v-for="(choice, choiceIndex) in (question.options || question.choices)" :key="choiceIndex">
+                      {{ choice }}
+                    </li>
+                  </ul>
+                  <div class="question-pack-answer">
+                    <span>参考答案</span>
+                    <strong>{{ question.answer || question.correct_answer || '未提供' }}</strong>
+                  </div>
+                  <p v-if="question.explanation" class="question-pack-explanation">
+                    {{ question.explanation }}
+                  </p>
+                </article>
+              </div>
+              <div v-else class="markdown-body" v-html="renderMarkdown(fullContent)"></div>
+            </div>
+
+            <div v-else-if="resource.resource_type === 'animation_script' && fullContent" class="animation-render">
+              <div class="media-placeholder">
+                <el-icon :size="28"><VideoCamera /></el-icon>
+                <div>
+                  <strong>可视化教学动画占位</strong>
+                  <p>当前版本生成教学动画分镜脚本，可后续接入视频/动画生成服务。</p>
+                </div>
+              </div>
+              <div class="markdown-body" v-html="renderMarkdown(fullContent)"></div>
+            </div>
+
+            <div v-else-if="fullContent" class="markdown-body" v-html="renderMarkdown(fullContent)"></div>
+            <el-empty v-else description="暂无内容" :image-size="56" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`参考资料 ${citationCount(resource)}`" name="citations">
+          <div class="detail-pane">
+            <div v-if="resource.citations?.length" class="citation-panel">
+              <div class="panel-header">
+                <h4>引用课程资料</h4>
+                <p>生成本资源时参考过的课程资料片段，方便核对来源。</p>
+              </div>
+              <div v-for="cite in resource.citations" :key="cite.chunk_id" class="citation-item">
+                <strong>{{ cite.title }}</strong>
+                <span>{{ cite.chapter || '未分章' }} · {{ cite.subject || '综合' }}</span>
+                <p>{{ cite.snippet }}</p>
+              </div>
+            </div>
+            <el-empty v-else description="当前资源未引用课程资料" :image-size="56" />
+          </div>
+        </el-tab-pane>
+
+        <el-tab-pane :label="`生成记录 ${workflowLogs.length}`" name="workflow">
+          <div class="detail-pane">
+            <div v-if="workflowLogs.length" class="workflow-panel">
+              <WorkflowVisualizer
+                headline="资源生成记录"
+                caption="资源整理时的步骤摘要、输出结果和参考依据。"
+                :logs="workflowLogs"
+              />
+              <div class="workflow-list">
+                <article
+                  v-for="(log, index) in workflowLogs"
+                  :key="log.id"
+                  class="workflow-card"
+                  :class="workflowTone(log.step_name)"
+                >
+                  <div class="workflow-index">
+                    <span>{{ index + 1 }}</span>
+                    <i v-if="index < workflowLogs.length - 1"></i>
+                  </div>
+                  <div class="workflow-body">
+                    <div class="workflow-top">
+                      <div>
+                        <strong>{{ log.step_name }}</strong>
+                        <p>{{ workflowStageHint(log.step_name) }}</p>
+                      </div>
+                      <div class="workflow-badges">
+                        <el-tag size="small" effect="plain">{{ simplifyAgentName(log.agent_name) }}</el-tag>
+                        <el-tag size="small" :type="workflowStatusType(log.status)" effect="plain">
+                          {{ workflowStatusText(log.status) }}
+                        </el-tag>
+                        <span class="workflow-time">{{ formatDateTime(log.created_at) }}</span>
+                      </div>
+                    </div>
+                    <div class="workflow-grid">
+                      <div class="workflow-block">
+                        <span>输入摘要</span>
+                        <p>{{ log.input_summary || '系统内部流转，无额外输入摘要。' }}</p>
+                      </div>
+                      <div class="workflow-block">
+                        <span>输出结果</span>
+                        <p>{{ log.output_summary || '该步骤已完成。' }}</p>
+                      </div>
+                    </div>
+                    <div v-if="log.citations?.length" class="workflow-citations">
+                      <span>引用课程资料 {{ log.citations.length }} 处</span>
+                      <div class="workflow-citation-tags">
+                        <el-tag
+                          v-for="cite in log.citations.slice(0, 3)"
+                          :key="`${log.id}-${cite.chunk_id}`"
+                          size="small"
+                          type="info"
+                          effect="plain"
+                        >
+                          {{ cite.chapter || cite.title || '知识片段' }}
+                        </el-tag>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              </div>
+            </div>
+            <el-empty v-else description="当前资源暂无协同日志" :image-size="56" />
+          </div>
+        </el-tab-pane>
+      </el-tabs>
+
+      <section v-if="isLectureResource" class="lecture-completion">
+        <div>
+          <span>讲义学习完成后</span>
+          <strong>用 3 道知识点小题验证理解</strong>
+          <p :class="{ error: exitTicketError }">{{ exitTicketStateLabel }}</p>
+        </div>
+        <button
+          type="button"
+          class="btn-primary"
+          :disabled="!canTakeExitTicket || markingRead"
+          @click="finishAndOpenExitTicket"
+        >
+          已学完，开始测试
+        </button>
+      </section>
+    </div>
+  </el-dialog>
+</template>
+
+<script setup>
+import { computed, nextTick, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { VideoCamera } from '@element-plus/icons-vue'
+import { marked } from 'marked'
+import api from '../../api'
+import WorkflowVisualizer from '../WorkflowVisualizer.vue'
+import {
+  buildMasteryAssessmentRoute,
+  formatAssessmentErrorDetail,
+  getOrCreateMasteryAttemptKey,
+  isLectureRead,
+  isLectureUnderstood,
+  resourceEvidenceLabel
+} from '../../utils/mastery.mjs'
+import {
+  DIFF_MAP,
+  DIFF_TEXT,
+  citationCount,
+  formatDateTime,
+  normalizeResourcePayload,
+  parsePracticeQuestions,
+  simplifyAgentName,
+  typeMeta,
+  workflowStageHint,
+  workflowStatusText,
+  workflowStatusType,
+  workflowTone
+} from '../../utils/resourceHelpers.mjs'
+
+const props = defineProps({
+  modelValue: Boolean,
+  resourceSeed: { type: Object, default: null },
+  userId: { type: [Number, String], default: null },
+  pathId: { type: [Number, String], default: null },
+  stageIndex: { type: [Number, String], default: null }
+})
+
+const emit = defineEmits(['update:modelValue', 'updated', 'deleted'])
+const router = useRouter()
+
+const resource = ref(null)
+const fullContent = ref('')
+const mermaidSvg = ref('')
+const workflowLogs = ref([])
+const mindMapZoom = ref(1.35)
+const detailTab = ref('content')
+const loadingDetail = ref(false)
+const markingRead = ref(false)
+const exitTicketPreparing = ref(false)
+const exitTicketReady = ref(false)
+const exitTicketError = ref('')
+let mermaidLib = null
+
+const dialogWidth = computed(() =>
+  resource.value?.resource_type === 'mind_map' ? '92vw' : '860px'
+)
+
+const practiceQuestionItems = computed(() => parsePracticeQuestions(fullContent.value))
+
+const isRead = computed(() => isLectureRead(resource.value))
+const isUnderstood = computed(() => isLectureUnderstood(resource.value))
+
+const isLectureResource = computed(() =>
+  ['lecture_doc', 'reading_material', 'mind_map', 'code_example'].includes(
+    resource.value?.resource_type
+  )
+)
+
+const needsSourceReview = computed(() => {
+  if (!resource.value) return false
+  const status = String(resource.value.safety_status || '')
+  return ['review_required', 'warning'].includes(status) || (
+    isLectureResource.value && citationCount(resource.value) === 0
+  )
+})
+
+/** Prefer explicit props (learning-stage entry), else bindings returned by resource detail. */
+const resolvedPathId = computed(() => {
+  const fromProp = props.pathId
+  if (fromProp != null && String(fromProp).trim() !== '') return fromProp
+  return resource.value?.path_id ?? null
+})
+
+const resolvedStageIndex = computed(() => {
+  const fromProp = props.stageIndex
+  if (fromProp != null && String(fromProp).trim() !== '') return fromProp
+  return resource.value?.stage_index ?? null
+})
+
+const resolvedObjectiveIds = computed(() => {
+  const ids = resource.value?.objective_ids
+  return Array.isArray(ids) ? ids.filter((id) => id != null && id !== '') : []
+})
+
+const canTakeExitTicket = computed(() =>
+  Boolean(
+    resolvedPathId.value &&
+    resolvedStageIndex.value &&
+    resource.value?.id &&
+    isLectureResource.value &&
+    resolvedObjectiveIds.value.length
+  )
+)
+
+const exitTicketStateLabel = computed(() => {
+  if (!isLectureResource.value) return ''
+  if (!resolvedPathId.value || !resolvedStageIndex.value) {
+    return '这份讲义还没有关联到学习路径阶段，暂时无法出门测。可到「学习」页对应阶段打开，或重新生成阶段讲义。'
+  }
+  if (!resolvedObjectiveIds.value.length) {
+    return '这份讲义尚未绑定知识目标，系统不知道该测哪些知识点。可到「学习」页对应阶段打开或重新生成。'
+  }
+  if (!canTakeExitTicket.value) {
+    return '暂时无法开始小测，请稍后重试。'
+  }
+  if (exitTicketPreparing.value) return '正在提前准备小测题目…'
+  if (exitTicketReady.value) return '小测题目已准备好，资源库与学习页均可开始。'
+  if (exitTicketError.value) return `${exitTicketError.value} 点击后可在测验页重试。`
+  return '小测将在后台提前准备，学完即可开始。'
+})
+
+const detailSuggestion = computed(() => {
+  if (!resource.value) return '继续学习'
+  if (isUnderstood.value) return '进入下一份讲义或阶段测验'
+  if (isRead.value && canTakeExitTicket.value) return '完成 3 题讲义小测验证理解'
+  if (canTakeExitTicket.value) return '学完后立刻做出门题验证理解'
+  if (resource.value.resource_type === 'animation_script') return '补看分镜后进入 AI 辅导追问'
+  if (resource.value.resource_type === 'mind_map') return '根据导图回顾知识结构'
+  if (resource.value.resource_type === 'practice_questions') return '立刻用题目进行巩固'
+  return '阅读后确认学完'
+})
+
+watch(
+  () => [props.modelValue, props.resourceSeed?.id],
+  async ([open]) => {
+    if (open && props.resourceSeed) {
+      await openDetail(props.resourceSeed)
+    }
+  }
+)
+
+async function openDetail(res) {
+  resource.value = res
+  detailTab.value = 'content'
+  fullContent.value = ''
+  mermaidSvg.value = ''
+  workflowLogs.value = []
+  mindMapZoom.value = 1.35
+  exitTicketPreparing.value = false
+  exitTicketReady.value = false
+  exitTicketError.value = ''
+  loadingDetail.value = true
+
+  try {
+    const detail = await api.getResourceDetail(res.id, props.userId)
+    const normalizedDetail = normalizeResourcePayload({ ...res, ...detail })
+    resource.value = normalizedDetail
+    fullContent.value = normalizedDetail.content || '(暂无内容)'
+    if (normalizedDetail.workflow_id) await loadWorkflow(normalizedDetail.workflow_id)
+    if (normalizedDetail.resource_type === 'mind_map') await renderMermaid(fullContent.value)
+  } catch {
+    const normalizedFallback = normalizeResourcePayload(res)
+    resource.value = normalizedFallback
+    fullContent.value = normalizedFallback.content || normalizedFallback.content_preview || '(暂无内容)'
+  } finally {
+    loadingDetail.value = false
+    void prepareExitTicket()
+  }
+}
+
+function exitTicketContext() {
+  return {
+    userId: props.userId,
+    pathId: resolvedPathId.value,
+    stageIndex: resolvedStageIndex.value,
+    assessmentType: 'exit_ticket',
+    resourceId: resource.value?.id || ''
+  }
+}
+
+async function prepareExitTicket() {
+  if (!canTakeExitTicket.value || exitTicketPreparing.value || exitTicketReady.value) return
+  exitTicketPreparing.value = true
+  exitTicketError.value = ''
+  try {
+    const idempotencyKey = getOrCreateMasteryAttemptKey(exitTicketContext())
+    await api.startStageAssessment(resolvedPathId.value, resolvedStageIndex.value, {
+      user_id: props.userId,
+      assessment_type: 'exit_ticket',
+      resource_id: resource.value.id,
+      idempotency_key: idempotencyKey
+    })
+    exitTicketReady.value = true
+  } catch (error) {
+    exitTicketError.value = formatAssessmentErrorDetail(error.response?.data?.detail)
+  } finally {
+    exitTicketPreparing.value = false
+  }
+}
+
+async function loadWorkflow(workflowId) {
+  try {
+    const data = await api.getWorkflowLogs(workflowId, props.userId)
+    workflowLogs.value = data.logs || []
+  } catch {
+    workflowLogs.value = []
+  }
+}
+
+async function renderMermaid(text) {
+  await nextTick()
+  try {
+    const mermaid = await getMermaid()
+    const code = String(text || '')
+      .replace(/^```mermaid/i, '')
+      .replace(/```$/i, '')
+      .trim()
+    const { svg } = await mermaid.render(`resource-map-${Date.now()}`, code)
+    mermaidSvg.value = svg
+  } catch {
+    mermaidSvg.value = ''
+  }
+}
+
+async function getMermaid() {
+  if (mermaidLib) return mermaidLib
+  const module = await import('mermaid')
+  mermaidLib = module.default
+  mermaidLib.initialize({ startOnLoad: false, theme: 'default', securityLevel: 'loose' })
+  return mermaidLib
+}
+
+function changeMindMapZoom(delta) {
+  mindMapZoom.value = Math.max(0.85, Math.min(2.2, Number((mindMapZoom.value + delta).toFixed(2))))
+}
+
+function resetMindMapZoom() {
+  mindMapZoom.value = 1.35
+}
+
+function renderMarkdown(text) {
+  if (!text) return ''
+  return marked(text)
+}
+
+async function copyContent() {
+  try {
+    await navigator.clipboard.writeText(fullContent.value || '')
+    ElMessage.success('内容已复制')
+  } catch {
+    ElMessage.warning('复制失败，请手动选择内容')
+  }
+}
+
+function downloadContent() {
+  const blob = new Blob([fullContent.value || ''], { type: 'text/markdown;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${resource.value?.title || 'learning-resource'}.md`
+  link.click()
+  URL.revokeObjectURL(url)
+}
+
+async function markAsRead() {
+  if (!resource.value?.id) return null
+  markingRead.value = true
+  try {
+    const result = await api.updateResourceProgress(resource.value.id, {
+      user_id: props.userId,
+      action: 'mark_read',
+      progress_percent: 100
+    })
+    resource.value = {
+      ...resource.value,
+      ...result,
+      reading_status: 'read',
+      learning_status: result.learning_status || 'completed',
+      progress_percent: 100
+    }
+    emit('updated', result)
+    return result
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || '标记失败')
+    return null
+  } finally {
+    markingRead.value = false
+  }
+}
+
+function openExitTicket() {
+  if (!canTakeExitTicket.value) return
+  emit('update:modelValue', false)
+  router.push(buildMasteryAssessmentRoute({
+    pathId: resolvedPathId.value,
+    stageIndex: resolvedStageIndex.value,
+    assessmentType: 'exit_ticket',
+    resourceId: resource.value.id,
+    subject: resource.value.subject || '',
+    stageName: ''
+  }))
+}
+
+async function finishAndOpenExitTicket() {
+  if (!canTakeExitTicket.value) return
+  if (!isRead.value) {
+    const ok = await markAsRead()
+    if (!ok) return
+  }
+  openExitTicket()
+}
+
+async function removeResource() {
+  if (!resource.value?.id) return
+  try {
+    await ElMessageBox.confirm(`确定删除资源「${resource.value.title}」吗？`, '删除确认', {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
+  } catch {
+    return
+  }
+
+  try {
+    await api.deleteResource(resource.value.id, props.userId)
+    ElMessage.success('资源已删除')
+    emit('deleted', resource.value.id)
+    emit('update:modelValue', false)
+  } catch (error) {
+    ElMessage.error(error.response?.data?.detail || '删除失败')
+  }
+}
+
+function onClosed() {
+  resource.value = null
+  fullContent.value = ''
+  mermaidSvg.value = ''
+  workflowLogs.value = []
+  exitTicketPreparing.value = false
+  exitTicketReady.value = false
+  exitTicketError.value = ''
+}
+</script>
+
+<style scoped>
+.detail-meta {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+}
+
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.detail-actions .btn-primary,
+.detail-actions .btn-secondary {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: 0.76rem;
+}
+
+.btn-text.danger {
+  color: var(--danger-500);
+}
+
+.production-panel {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.production-item {
+  padding: 12px;
+  background: var(--surface-chip);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--glass-highlight-soft);
+}
+
+.production-item span {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ink-faint);
+  font-size: 0.68rem;
+}
+
+.production-item strong {
+  display: block;
+  line-height: 1.5;
+  font-size: 0.82rem;
+  color: var(--ink-strong);
+}
+
+.source-review-notice {
+  margin: 0 0 14px;
+  padding: 13px 15px;
+  border: 1px solid rgba(154, 107, 26, 0.28);
+  border-left: 4px solid var(--warning-500, #9a6b1a);
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+}
+
+.source-review-notice strong {
+  display: block;
+  color: var(--ink-strong);
+  font-size: 0.84rem;
+}
+
+.source-review-notice p {
+  margin: 5px 0 0;
+  color: var(--ink-soft);
+  line-height: 1.65;
+  font-size: 0.76rem;
+}
+
+.detail-pane {
+  padding-top: 8px;
+}
+
+.lecture-completion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  margin-top: 22px;
+  padding: 18px;
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+}
+
+.lecture-completion > div {
+  display: grid;
+  gap: 4px;
+}
+
+.lecture-completion span,
+.lecture-completion p {
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: 0.75rem;
+}
+
+.lecture-completion strong {
+  color: var(--ink-strong);
+  font-size: 0.92rem;
+}
+
+.lecture-completion p.error {
+  color: var(--danger-500);
+}
+
+.lecture-completion .btn-primary {
+  min-width: 190px;
+  min-height: 44px;
+  flex-shrink: 0;
+}
+
+.panel-header {
+  margin-bottom: 12px;
+}
+
+.panel-header h4 {
+  margin: 0;
+}
+
+.panel-header p {
+  margin: 6px 0 0;
+  color: var(--ink-soft);
+  line-height: 1.6;
+  font-size: 0.8rem;
+}
+
+.mermaid-render,
+.code-render,
+.animation-render {
+  margin-top: 8px;
+}
+
+.mindmap-toolbar {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: center;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-sm);
+}
+
+.mindmap-toolbar strong {
+  display: block;
+  font-size: 0.86rem;
+}
+
+.mindmap-toolbar p {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+}
+
+.mindmap-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mindmap-actions span {
+  min-width: 48px;
+  text-align: right;
+  font-weight: 700;
+  font-size: 0.76rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.mermaid-shell {
+  max-height: 72vh;
+  overflow: auto;
+  padding: 16px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-sm);
+}
+
+.mermaid-code {
+  background: var(--surface-muted);
+  padding: 16px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  line-height: 1.6;
+}
+
+.mermaid-svg {
+  width: max-content;
+  min-width: 100%;
+  transform-origin: top left;
+}
+
+.mermaid-svg :deep(svg) {
+  display: block;
+  min-width: 1160px;
+  max-width: none;
+  height: auto;
+  margin: 0 auto;
+}
+
+.code-render pre {
+  background: #1e1e2e;
+  color: #cdd6f4;
+  padding: 16px;
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1.7;
+}
+
+.question-pack-list {
+  display: grid;
+  gap: 12px;
+}
+
+.question-pack-card {
+  padding: 14px;
+  background: var(--warning-soft);
+  border: 1px solid rgba(154, 107, 26, 0.2);
+  border-radius: var(--radius-md);
+}
+
+.question-pack-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.question-pack-title {
+  margin: 0;
+  color: var(--ink-strong);
+  line-height: 1.7;
+  font-weight: 600;
+  font-size: 0.86rem;
+}
+
+.question-choice-list {
+  margin: 10px 0;
+  padding-left: 18px;
+  color: var(--ink-default);
+  line-height: 1.75;
+  font-size: 0.82rem;
+}
+
+.question-pack-answer {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(154, 107, 26, 0.35);
+}
+
+.question-pack-answer span {
+  color: var(--ink-faint);
+  font-size: 0.76rem;
+}
+
+.question-pack-explanation {
+  margin: 8px 0 0;
+  color: var(--ink-soft);
+  line-height: 1.65;
+  font-size: 0.8rem;
+}
+
+.media-placeholder {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 14px;
+  padding: 14px;
+  background: var(--success-soft);
+  border: 1px solid rgba(61, 107, 79, 0.2);
+  border-radius: var(--radius-sm);
+  color: var(--success-500);
+}
+
+.media-placeholder p {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+}
+
+.citation-item {
+  padding: 12px;
+  margin-bottom: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-sm);
+}
+
+.citation-item strong {
+  display: block;
+  font-size: 0.84rem;
+}
+
+.citation-item span {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-faint);
+  font-size: 0.72rem;
+}
+
+.citation-item p {
+  margin: 8px 0 0;
+  color: var(--ink-default);
+  line-height: 1.65;
+  font-size: 0.8rem;
+}
+
+.workflow-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.workflow-card {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-strong);
+}
+
+.workflow-card.tone-blue { border-color: rgba(92, 87, 79, 0.2); }
+.workflow-card.tone-violet { border-color: rgba(139, 107, 74, 0.25); }
+.workflow-card.tone-amber { border-color: rgba(154, 107, 26, 0.25); }
+.workflow-card.tone-green { border-color: rgba(61, 107, 79, 0.25); }
+.workflow-card.tone-slate { border-color: var(--line-default); }
+
+.workflow-index {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 6px;
+}
+
+.workflow-index span {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--brand-600);
+  color: var(--brand-on, #fff);
+  font-weight: 700;
+  font-size: 0.76rem;
+}
+
+.workflow-index i {
+  width: 2px;
+  min-height: 100%;
+  background: var(--line-default);
+}
+
+.workflow-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.workflow-top strong {
+  display: block;
+  font-size: 0.9rem;
+}
+
+.workflow-top p {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+  line-height: 1.6;
+  font-size: 0.76rem;
+}
+
+.workflow-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.workflow-time {
+  color: var(--ink-faint);
+  font-size: 0.68rem;
+}
+
+.workflow-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.workflow-block {
+  padding: 10px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+}
+
+.workflow-block span {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--ink-faint);
+  font-size: 0.68rem;
+}
+
+.workflow-block p {
+  margin: 0;
+  color: var(--ink-default);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  font-size: 0.78rem;
+}
+
+.workflow-citations {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line-default);
+}
+
+.workflow-citations span {
+  color: var(--ink-faint);
+  font-size: 0.72rem;
+}
+
+.workflow-citation-tags {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.markdown-body {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 10px 8px 28px;
+  color: var(--ink-default);
+  font-size: 0.92rem;
+  line-height: 1.85;
+}
+
+.markdown-body :deep(h1) {
+  margin: 0.25em 0 0.9em;
+  color: var(--ink-strong);
+  line-height: 1.35;
+  font-size: 1.55rem;
+}
+
+.markdown-body :deep(h2) {
+  margin: 1.9em 0 0.75em;
+  padding-bottom: 0.42em;
+  border-bottom: 1px solid var(--line-default);
+  color: var(--ink-strong);
+  line-height: 1.4;
+  font-size: 1.14rem;
+}
+
+.markdown-body :deep(h3) {
+  margin: 1.35em 0 0.55em;
+  color: var(--ink-strong);
+  line-height: 1.45;
+  font-size: 0.98rem;
+}
+
+.markdown-body :deep(p) {
+  margin: 0.72em 0;
+}
+
+.markdown-body :deep(blockquote) {
+  margin: 1em 0 1.25em;
+  padding: 0.85em 1em;
+  border-left: 4px solid var(--brand-600);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+}
+
+.markdown-body :deep(blockquote p) {
+  margin: 0;
+}
+
+.markdown-body :deep(ul),
+.markdown-body :deep(ol) {
+  margin: 0.7em 0;
+  padding-left: 1.45em;
+}
+
+.markdown-body :deep(li) {
+  margin: 0.38em 0;
+}
+
+.markdown-body :deep(table) {
+  display: block;
+  width: 100%;
+  margin: 1em 0 1.4em;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+}
+
+.markdown-body :deep(th),
+.markdown-body :deep(td) {
+  min-width: 150px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-default);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdown-body :deep(th) {
+  background: var(--surface-muted);
+  color: var(--ink-strong);
+}
+
+.markdown-body :deep(pre) {
+  padding: 12px;
+  overflow-x: auto;
+  background: #1e1e2e;
+  color: #cdd6f4;
+  border-radius: var(--radius-sm);
+}
+
+.markdown-body :deep(code) {
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+}
+
+@media (max-width: 760px) {
+  .production-panel {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .workflow-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .workflow-top {
+    flex-direction: column;
+  }
+}
+</style>
