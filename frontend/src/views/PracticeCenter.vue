@@ -91,6 +91,7 @@ import { useRoute, useRouter } from 'vue-router'
 import api from '../api'
 import QuestionBank from './QuestionBank.vue'
 import History from './History.vue'
+import WrongQuestions from './WrongQuestions.vue'
 import Progress from './Progress.vue'
 import MasteryAssessmentPanel from '../components/mastery/MasteryAssessmentPanel.vue'
 import { CountUp } from '../components/bits'
@@ -103,7 +104,8 @@ const stats = ref({ total_questions: 0, correct_count: 0, accuracy: 0, subject_s
 const tabItems = [
   { key: 'bank', label: '推荐练习' },
   { key: 'all', label: '全部题目' },
-  { key: 'history', label: '复盘' }
+  { key: 'wrong', label: '错题库' },
+  { key: 'history', label: '答题记录' }
 ]
 
 const activeTab = computed(() => {
@@ -111,11 +113,13 @@ const activeTab = computed(() => {
   if (queryTab === 'progress') return 'history'
   if (queryTab === 'all') return 'all'
   if (queryTab === 'history') return 'history'
+  if (queryTab === 'wrong') return 'wrong'
   return 'bank'
 })
 
 const activeComponent = computed(() => {
   if (activeTab.value === 'history') return History
+  if (activeTab.value === 'wrong') return WrongQuestions
   return QuestionBank
 })
 
@@ -233,7 +237,7 @@ function goToBankSubject(subject) {
 }
 
 function clearContext() {
-  router.replace({ path: '/practice-center', query: { tab: activeTab.value === 'history' ? 'history' : 'bank' } })
+  router.replace({ path: '/practice-center', query: { tab: ['history', 'wrong'].includes(activeTab.value) ? activeTab.value : 'bank' } })
 }
 
 function formatPercent(value) {

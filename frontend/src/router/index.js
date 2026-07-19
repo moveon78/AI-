@@ -8,6 +8,7 @@ import ProfileChat from '../views/ProfileChat.vue'
 import AITutor from '../views/AITutor.vue'
 import ResourceHub from '../views/ResourceHub.vue'
 import PracticeCenter from '../views/PracticeCenter.vue'
+import ReviewSession from '../views/ReviewSession.vue'
 import LearningPlanView from '../views/LearningPlanView.vue'
 import KnowledgeGraph from '../views/KnowledgeGraph.vue'
 import ResourceManager from '../views/ResourceManager.vue'
@@ -40,6 +41,12 @@ const routes = [
     name: 'Practice',
     component: Practice,
     meta: { requiresAuth: true, title: '做题' }
+  },
+  {
+    path: '/review-session/:taskId',
+    name: 'ReviewSession',
+    component: ReviewSession,
+    meta: { requiresAuth: true, title: '复盘' }
   },
   {
     path: '/learn',

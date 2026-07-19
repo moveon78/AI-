@@ -21,26 +21,8 @@
         <MathText tag="p" :text="question.content" block />
       </section>
 
-      <div v-if="question.options && !submitted" class="options">
-        <el-radio-group v-model="userAnswer" v-if="question.question_type === 'single_choice'">
-          <el-radio
-            v-for="(option, index) in parseOptions(question.options)"
-            :key="index"
-            :label="option.charAt(0)"
-            class="option-card"
-          >
-            <MathText :text="option" />
-          </el-radio>
-        </el-radio-group>
-      </div>
-
-      <div v-if="!question.options && !submitted" class="answer-input">
-        <el-input
-          v-model="userAnswer"
-          placeholder="请输入你的答案"
-          size="large"
-          clearable
-        />
+      <div v-if="!submitted" class="answer-input">
+        <QuestionRenderer v-model="answerData" :question="question" />
       </div>
 
       <div v-if="!submitted" class="submit-row">
@@ -48,7 +30,7 @@
           type="primary"
           size="large"
           @click="submitAnswer"
-          :disabled="!userAnswer"
+          :disabled="!hasAnswer"
           :loading="submitting"
         >
           提交答案
@@ -70,7 +52,7 @@
         <div class="answer-review">
           <div>
             <span>你的答案</span>
-            <strong>{{ userAnswer }}</strong>
+            <strong>{{ displayAnswer() }}</strong>
           </div>
           <div>
             <span>正确答案</span>
@@ -136,6 +118,7 @@ import { ElMessage } from 'element-plus'
 import api from '../api'
 import QuestionFollowupDialog from '../components/QuestionFollowupDialog.vue'
 import MathText from '../components/ui/MathText.vue'
+import QuestionRenderer from '../components/questions/QuestionRenderer.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -144,13 +127,22 @@ const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const loading = ref(false)
 const submitting = ref(false)
 const question = ref(null)
-const userAnswer = ref('')
+const answerData = ref({})
 const submitted = ref(false)
 const result = ref(null)
 const correctAnswer = ref('')
 const explanation = ref('')
 const aiAnalysis = ref('')
 const followupVisible = ref(false)
+
+const normalizedQuestionType = computed(() => question.value?.question_type === 'essay' ? 'short_answer' : question.value?.question_type || 'single_choice')
+const hasAnswer = computed(() => {
+  if (normalizedQuestionType.value === 'multiple_choice') return Array.isArray(answerData.value.selected) && answerData.value.selected.length > 0
+  if (normalizedQuestionType.value === 'true_false') return typeof answerData.value.value === 'boolean'
+  if (normalizedQuestionType.value === 'fill_blank') return (answerData.value.blanks || []).some(item => String(item || '').trim())
+  if (normalizedQuestionType.value === 'short_answer') return Boolean(String(answerData.value.text || '').trim())
+  return Boolean(answerData.value.selected)
+})
 
 const followupSegments = computed(() => {
   const blocks = [aiAnalysis.value, explanation.value]
@@ -177,7 +169,7 @@ const followupContext = computed(() => {
   return [
     `题目：${question.value?.title || ''}`,
     `题干：${question.value?.content || ''}`,
-    `我的答案：${userAnswer.value || ''}`,
+    `我的答案：${displayAnswer()}`,
     `正确答案：${correctAnswer.value || ''}`,
     `标准解析：${explanation.value || ''}`,
     `AI分析：${aiAnalysis.value || ''}`,
@@ -202,7 +194,7 @@ const loadQuestion = async () => {
   try {
     const questionId = route.params.id
     question.value = await api.getQuestion(questionId)
-    userAnswer.value = ''
+    answerData.value = emptyAnswer(question.value)
     submitted.value = false
     result.value = null
     aiAnalysis.value = ''
@@ -238,14 +230,6 @@ const formatTime = (seconds) => {
   return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
 }
 
-const parseOptions = (options) => {
-  try {
-    return JSON.parse(options)
-  } catch {
-    return []
-  }
-}
-
 const getDifficultyType = (difficulty) => {
   const types = { easy: 'success', medium: 'warning', hard: 'danger' }
   return types[difficulty] || 'info'
@@ -260,8 +244,10 @@ const getQuestionTypeText = (type) => {
   const texts = {
     single_choice: '单选题',
     multiple_choice: '多选题',
+    true_false: '判断题',
     fill_blank: '填空题',
-    essay: '问答题'
+    short_answer: '简答题',
+    essay: '简答题'
   }
   return texts[type] || type
 }
@@ -273,7 +259,8 @@ const submitAnswer = async () => {
   try {
     const practiceData = {
       question_id: question.value.id,
-      user_answer: userAnswer.value,
+      user_answer: displayAnswer(),
+      answer_data: answerData.value,
       time_spent: timeSpent.value
     }
 
@@ -299,6 +286,23 @@ const submitAnswer = async () => {
   } finally {
     submitting.value = false
   }
+}
+
+function emptyAnswer(currentQuestion) {
+  const type = currentQuestion?.question_type === 'essay' ? 'short_answer' : currentQuestion?.question_type
+  if (type === 'multiple_choice') return { selected: [] }
+  if (type === 'true_false') return { value: null }
+  if (type === 'fill_blank') return { blanks: [] }
+  if (type === 'short_answer') return { text: '' }
+  return { selected: '' }
+}
+
+function displayAnswer() {
+  if (normalizedQuestionType.value === 'multiple_choice') return (answerData.value.selected || []).join(', ')
+  if (normalizedQuestionType.value === 'true_false') return answerData.value.value === true ? '正确' : answerData.value.value === false ? '错误' : ''
+  if (normalizedQuestionType.value === 'fill_blank') return (answerData.value.blanks || []).join('；')
+  if (normalizedQuestionType.value === 'short_answer') return answerData.value.text || ''
+  return answerData.value.selected || ''
 }
 
 const nextQuestion = async () => {

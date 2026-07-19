@@ -78,6 +78,12 @@
       </div>
 
       <div class="toolbar">
+        <div class="bank-scope-bar">
+          <el-button size="small" :type="bankScope === 'system' ? 'primary' : 'default'" @click="setBankScope('system')">官方题库</el-button>
+          <el-button size="small" :type="bankScope === 'custom' ? 'primary' : 'default'" @click="setBankScope('custom')">我的题库</el-button>
+          <el-button v-if="bankScope === 'custom'" size="small" plain @click="createBank('directory')">新建目录</el-button>
+          <el-button v-if="bankScope === 'custom'" size="small" plain @click="createBank('bank')">新建题库</el-button>
+        </div>
         <el-select v-model="filters.subject" placeholder="科目" clearable @change="onFilterChange">
           <el-option
             v-for="subject in subjects"
@@ -104,6 +110,16 @@
 
         <el-button type="primary" @click="loadQuestions">搜索</el-button>
         <el-button @click="generatorVisible = true">生成题</el-button>
+      </div>
+
+      <div v-if="bankScope === 'custom'" class="custom-bank-layout">
+        <aside class="bank-tree-panel">
+          <div class="tree-actions"><span>题库目录</span><el-button v-if="selectedBankNode" text type="danger" size="small" @click="deleteSelectedBank">删除</el-button></div>
+          <el-tree :data="bankTree" node-key="id" :props="{ label: 'name', children: 'children' }" highlight-current default-expand-all @node-click="selectCustomBank">
+            <template #default="{ data }"><span class="tree-node-label">{{ data.name }} <em>{{ data.question_count || 0 }}</em></span></template>
+          </el-tree>
+        </aside>
+        <div class="custom-bank-hint"><strong>{{ selectedBankNode?.name || '全部自建题库' }}</strong><span>选择目录或题库后，右侧会按当前节点筛选；删除操作会移入题库回收站。</span></div>
       </div>
 
       <el-table
@@ -238,7 +254,8 @@
               <el-option label="单选题" value="single_choice" />
               <el-option label="多选题" value="multiple_choice" />
               <el-option label="填空题" value="fill_blank" />
-              <el-option label="问答题" value="essay" />
+              <el-option label="判断题" value="true_false" />
+              <el-option label="简答题" value="short_answer" />
             </el-select>
           </el-form-item>
           <el-form-item label="生成数量">
@@ -269,7 +286,7 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
 import QuestionFollowupDialog from '../components/QuestionFollowupDialog.vue'
@@ -294,6 +311,9 @@ const filters = ref({
   difficulty: '',
   category: ''
 })
+const bankScope = ref('system')
+const bankTree = ref([])
+const selectedBankNode = ref(null)
 const totalQuestions = computed(() => categories.value.reduce((sum, item) => sum + (item.total || 0), 0))
 const selectedCategoryMeta = computed(() => {
   return categories.value.find(item => item.subject === filters.value.subject) || null
@@ -344,6 +364,7 @@ const followupContext = computed(() => {
 })
 
 onMounted(async () => {
+  if (route.query.bank_scope === 'custom') bankScope.value = 'custom'
   if (typeof route.query.subject === 'string' && route.query.subject) {
     filters.value.subject = route.query.subject
   }
@@ -353,7 +374,12 @@ onMounted(async () => {
     // Stage topic from learning path — use as soft category when matches specialization
     filters.value.category = route.query.topic
   }
-  await Promise.all([loadSubjects(), loadCategories()])
+  await Promise.all([loadSubjects(), loadCategories(), loadCustomBanks()])
+  const requestedBankId = Number(route.query.bank_id || 0)
+  if (bankScope.value === 'custom' && requestedBankId) {
+    const requested = findBankNode(bankTree.value, requestedBankId)
+    if (requested) selectedBankNode.value = requested
+  }
   // If topic didn't match a real category, clear category but keep subject
   if (
     filters.value.category &&
@@ -420,6 +446,10 @@ const loadQuestions = async () => {
     if (route.query.document_id) params.source_document_id = Number(route.query.document_id)
     if (filters.value.difficulty) params.difficulty = filters.value.difficulty
     if (filters.value.category) params.category = filters.value.category
+    params.bank_scope = bankScope.value
+    if (bankScope.value === 'custom' && selectedBankNode.value?.node_type === 'bank') {
+      params.question_bank_id = selectedBankNode.value.id
+    }
 
     const data = await api.getQuestions(params)
     questions.value = Array.isArray(data) ? data : (data.questions || data.items || [])
@@ -429,6 +459,79 @@ const loadQuestions = async () => {
   } finally {
     loading.value = false
   }
+}
+
+async function loadCustomBanks() {
+  if (!user.value.id) return
+  try {
+    const data = await api.getQuestionBankTree(user.value.id)
+    bankTree.value = data.nodes || []
+  } catch (error) {
+    console.error(error)
+  }
+}
+
+async function setBankScope(scope) {
+  bankScope.value = scope
+  selectedBankNode.value = null
+  if (scope === 'custom') await loadCustomBanks()
+  await loadQuestions()
+}
+
+async function selectCustomBank(node) {
+  selectedBankNode.value = node
+  if (node?.subject) filters.value.subject = node.subject
+  await loadQuestions()
+}
+
+async function createBank(nodeType) {
+  const label = nodeType === 'directory' ? '目录名称' : '题库名称'
+  try {
+    const result = await ElMessageBox.prompt(`将在“${selectedBankNode.value?.name || '根目录'}”下创建`, label, {
+      inputPlaceholder: nodeType === 'directory' ? '例如：第一章 基础语法' : '例如：函数专项练习',
+      inputValidator: value => String(value || '').trim() ? true : '请输入名称'
+    })
+    const subject = selectedBankNode.value?.subject || filters.value.subject || subjects.value[0]
+    if (!subject) return ElMessage.warning('请先选择科目')
+    const created = await api.createQuestionBank({
+      user_id: user.value.id,
+      name: result.value.trim(),
+      subject,
+      node_type: nodeType,
+      parent_id: selectedBankNode.value?.id || null,
+      topic: filters.value.category || ''
+    })
+    await loadCustomBanks()
+    selectedBankNode.value = findBankNode(bankTree.value, created.bank.id) || created.bank
+    bankScope.value = 'custom'
+    await loadQuestions()
+    ElMessage.success(created.message || '题库已创建')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') console.error(error)
+  }
+}
+
+async function deleteSelectedBank() {
+  if (!selectedBankNode.value) return
+  try {
+    await ElMessageBox.confirm(`删除“${selectedBankNode.value.name}”会将其与题目移入回收站。`, '确认删除', { type: 'warning' })
+    await api.deleteQuestionBank(selectedBankNode.value.id, user.value.id)
+    selectedBankNode.value = null
+    await loadCustomBanks()
+    await loadQuestions()
+    ElMessage.success('已移入题库回收站')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') console.error(error)
+  }
+}
+
+function findBankNode(nodes, id) {
+  for (const node of nodes || []) {
+    if (node.id === id) return node
+    const found = findBankNode(node.children, id)
+    if (found) return found
+  }
+  return null
 }
 
 const onFilterChange = () => {
@@ -523,7 +626,10 @@ async function generateAIQuestions() {
     const result = await api.generateAIQuestions({
       ...generatorForm.value,
       topic: generatorForm.value.topic.trim(),
-      user_id: user.value.id
+      user_id: user.value.id,
+      question_bank_id: bankScope.value === 'custom' && selectedBankNode.value?.node_type === 'bank'
+        ? selectedBankNode.value.id
+        : undefined
     })
     ElMessage.success(result.message || 'AI习题已生成')
     generatorVisible.value = false
@@ -532,6 +638,7 @@ async function generateAIQuestions() {
       filters.value.category = ''
     }
     await Promise.all([loadCategories(), loadQuestions()])
+    if (bankScope.value === 'custom') await loadCustomBanks()
   } catch (error) {
     ElMessage.error(error.response?.data?.detail || 'AI习题生成失败')
   } finally {
@@ -667,6 +774,12 @@ function splitExplanationSegments(text) {
   margin-bottom: 14px;
 }
 
+.bank-scope-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-right: 4px; border-right: 1px solid var(--line-soft); }
+.custom-bank-layout { display: grid; grid-template-columns: minmax(200px, 280px) minmax(0, 1fr); gap: 12px; margin: -2px 0 14px; }
+.bank-tree-panel, .custom-bank-hint { padding: 12px; border: 1px solid var(--line-soft); border-radius: 14px; background: var(--surface-muted); }
+.tree-actions { display: flex; align-items: center; justify-content: space-between; padding-bottom: 8px; margin-bottom: 8px; border-bottom: 1px solid var(--line-soft); color: var(--ink-soft); font-size: .8rem; font-weight: 700; }
+.tree-node-label { display: flex; justify-content: space-between; width: 100%; gap: 8px; }.tree-node-label em { color: var(--ink-faint); font-style: normal; font-size: .74rem; }.custom-bank-hint { display: grid; align-content: center; gap: 6px; color: var(--ink-soft); font-size: .84rem; line-height: 1.6; }.custom-bank-hint strong { color: var(--ink-strong); }
+
 .toolbar .el-select {
   width: 160px;
 }
@@ -795,5 +908,8 @@ function splitExplanationSegments(text) {
   .generator-grid {
     grid-template-columns: 1fr;
   }
+
+  .custom-bank-layout { grid-template-columns: 1fr; }
+  .bank-scope-bar { width: 100%; padding: 0 0 8px; border-right: 0; border-bottom: 1px solid var(--line-soft); }
 }
 </style>
