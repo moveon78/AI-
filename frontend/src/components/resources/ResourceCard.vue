@@ -1,10 +1,12 @@
 <template>
-  <article
+  <SpotlightCard
+    tag="article"
     class="resource-card"
     :class="{
       completed: resource.learning_status === 'completed',
       priority: isPriority
     }"
+    radius="lg"
   >
     <div class="resource-card-top">
       <div class="resource-badge-row">
@@ -42,7 +44,7 @@
         </button>
       </div>
     </div>
-  </article>
+  </SpotlightCard>
 </template>
 
 <script setup>
@@ -55,6 +57,7 @@ import {
   typeMeta
 } from '../../utils/resourceHelpers.mjs'
 import { resourceEvidenceLabel } from '../../utils/mastery.mjs'
+import { SpotlightCard } from '../bits'
 
 const props = defineProps({
   resource: { type: Object, required: true },
@@ -76,18 +79,15 @@ const evidenceLabel = computed(() => resourceEvidenceLabel(props.resource))
   gap: 12px;
   min-height: 240px;
   padding: 18px;
-  background: var(--surface-base);
-  border: 1px solid var(--line-default);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-xs);
-  transition: box-shadow var(--motion-fast) var(--ease-standard),
-    border-color var(--motion-fast) var(--ease-standard);
   cursor: default;
 }
 
-.resource-card:hover {
-  border-color: rgba(139, 107, 74, 0.28);
-  box-shadow: var(--shadow-sm);
+.resource-card :deep(.spotlight-body) {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-height: 100%;
+  height: 100%;
 }
 
 .resource-card.completed {

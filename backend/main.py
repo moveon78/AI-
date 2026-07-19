@@ -35,7 +35,11 @@ from agents.orchestrator import orchestrator
 from agents.safety_agent import SafetyAgent
 from agents.base import ai_client, get_ai_client
 from agents.contracts import question_set_schema
-from agents.model_policy import should_use_x2_for_tutor, x2_client_or_none
+from agents.model_policy import (
+    advanced_model_id_or_none,
+    should_use_x2_for_tutor,
+    x2_client_or_none,
+)
 from knowledge.router import integration_router, knowledge_router
 from knowledge.services import close_knowledge_services, get_knowledge_services
 from knowledge.errors import (
@@ -55,6 +59,7 @@ from mastery_service import (
     get_stage_mastery,
     invalidate_survey_assessments,
     is_valid_mastery_question,
+    record_answer_attempt as record_mastery_answer_attempt,
     start_assessment as start_mastery_assessment,
     submit_assessment as submit_mastery_assessment,
 )
@@ -1375,6 +1380,10 @@ def normalize_question_type(value: str | None, fallback: str = "single_choice") 
         "multiple": "multiple_choice",
         "多选题": "multiple_choice",
         "多选": "multiple_choice",
+        "判断": "true_false",
+        "判断题": "true_false",
+        "true/false": "true_false",
+        "boolean": "true_false",
         "fill": "fill_blank",
         "填空": "fill_blank",
         "填空题": "fill_blank",
@@ -1383,7 +1392,10 @@ def normalize_question_type(value: str | None, fallback: str = "single_choice") 
         "问答题": "essay",
         "简答题": "essay",
     }
-    return aliases.get(text, text if text in {"single_choice", "multiple_choice", "fill_blank", "essay"} else fallback)
+    return aliases.get(
+        text,
+        text if text in {"single_choice", "multiple_choice", "true_false", "fill_blank", "essay"} else fallback,
+    )
 
 
 def normalize_difficulty(value: str | None, fallback: str = "medium") -> str:
@@ -1420,6 +1432,12 @@ def normalize_correct_answer(answer, question_type: str) -> str:
             return ""
         picks = sorted(set(compact))
         return "".join(picks)
+    if question_type == "true_false":
+        aliases = {
+            "A": "A", "正确": "A", "对": "A", "TRUE": "A",
+            "B": "B", "错误": "B", "错": "B", "FALSE": "B",
+        }
+        return aliases.get(text, "")
     return text
 
 
@@ -2872,12 +2890,12 @@ async def tutor_stream(body: dict, db: Session = Depends(get_db)):
     resolved_model = requested_model
     if requested_model == "hybrid":
         resolved_model = (
-            "spark-x"
+            advanced_model_id_or_none()
             if should_use_x2_for_tutor(
                 question, subject=subject or "", has_grounding=bool(citations)
             )
             else "lite"
-        )
+        ) or "lite"
     try:
         tutor_client = get_ai_client(resolved_model or None)
     except KnowledgeConfigurationError as exc:
@@ -3080,6 +3098,117 @@ def get_user_resources(user_id: int, resource_type: Optional[str] = None,
                            "created_at": str(r.created_at)} for r in resources],
             "status_counts": status_counts}
 
+def resolve_resource_stage_context(db: Session, user_id: int, resource_id: int) -> dict:
+    """Locate path/stage/objective bindings so exit tickets work from the resource library."""
+    bindings = (
+        db.query(StageResourceBinding)
+        .filter(
+            StageResourceBinding.resource_id == int(resource_id),
+            StageResourceBinding.verification_status.in_(
+                ["explicit", "remedial", "legacy_unverified"]
+            ),
+        )
+        .all()
+    )
+    if not bindings:
+        return {
+            "path_id": None,
+            "stage_index": None,
+            "objective_ids": [],
+            "objective_keys": [],
+            "objective_titles": [],
+            "binding_status": "unbound",
+            "stage_bindings": [],
+        }
+
+    path_ids = {int(item.path_id) for item in bindings if item.path_id is not None}
+    paths = {
+        int(path.id): path
+        for path in db.query(LearningPath).filter(
+            LearningPath.id.in_(list(path_ids)),
+            LearningPath.user_id == user_id,
+        ).all()
+    }
+    # Prefer the user's active path, then current-stage bindings, then first owned binding.
+    user = db.query(User).filter(User.id == user_id).first()
+    active_path_id = int(user.active_path_id) if user and user.active_path_id else None
+
+    def binding_rank(item: StageResourceBinding) -> tuple:
+        path = paths.get(int(item.path_id))
+        owned = 0 if path else 1
+        active = 0 if active_path_id and int(item.path_id) == active_path_id else 1
+        current = 0
+        if path and int(item.stage_index or 0) == int(path.current_stage or 1):
+            current = 0
+        else:
+            current = 1
+        status_rank = {
+            "explicit": 0,
+            "remedial": 1,
+            "legacy_unverified": 2,
+        }.get(str(item.verification_status or ""), 3)
+        return (owned, active, current, status_rank, int(item.stage_index or 0), int(item.id or 0))
+
+    ranked = sorted(bindings, key=binding_rank)
+    primary = ranked[0]
+    primary_path_id = int(primary.path_id)
+    primary_stage = int(primary.stage_index)
+    primary_bindings = [
+        item
+        for item in bindings
+        if int(item.path_id) == primary_path_id and int(item.stage_index) == primary_stage
+    ]
+    objective_ids = list(dict.fromkeys(int(item.objective_id) for item in primary_bindings))
+    objectives = (
+        db.query(StageObjective)
+        .filter(StageObjective.id.in_(objective_ids))
+        .all()
+        if objective_ids
+        else []
+    )
+    objective_map = {int(item.id): item for item in objectives}
+    usable_ids = [
+        int(item.objective_id)
+        for item in primary_bindings
+        if str(item.verification_status) in {"explicit", "remedial"}
+        and int(item.objective_id) in objective_map
+    ]
+    # Keep legacy ids too — start_assessment can promote exact legacy links.
+    if not usable_ids:
+        usable_ids = objective_ids
+
+    stage_bindings = []
+    for item in ranked:
+        stage_bindings.append(
+            {
+                "path_id": int(item.path_id),
+                "stage_index": int(item.stage_index),
+                "objective_id": int(item.objective_id),
+                "verification_status": item.verification_status,
+            }
+        )
+
+    return {
+        "path_id": primary_path_id if primary_path_id in paths else None,
+        "stage_index": primary_stage if primary_path_id in paths else None,
+        "objective_ids": usable_ids,
+        "objective_keys": [
+            objective_map[oid].objective_key
+            for oid in usable_ids
+            if oid in objective_map
+        ],
+        "objective_titles": [
+            objective_map[oid].title
+            for oid in usable_ids
+            if oid in objective_map
+        ],
+        "binding_status": (
+            primary_bindings[0].verification_status if primary_bindings else "unbound"
+        ),
+        "stage_bindings": stage_bindings,
+    }
+
+
 @app.get("/api/resources/detail/{resource_id}")
 def get_resource_detail(resource_id: int, user_id: int, db: Session = Depends(get_db)):
     resource = db.query(GeneratedResource).filter(
@@ -3088,6 +3217,7 @@ def get_resource_detail(resource_id: int, user_id: int, db: Session = Depends(ge
     ).first()
     if not resource:
         raise HTTPException(status_code=404, detail="资源不存在")
+    stage_context = resolve_resource_stage_context(db, user_id, resource_id)
     return {
         "id": resource.id,
         "resource_type": resource.resource_type,
@@ -3106,7 +3236,14 @@ def get_resource_detail(resource_id: int, user_id: int, db: Session = Depends(ge
         "progress_percent": resource.progress_percent or 0,
         "last_studied_at": str(resource.last_studied_at) if resource.last_studied_at else None,
         "completed_at": str(resource.completed_at) if resource.completed_at else None,
-        "created_at": str(resource.created_at)
+        "created_at": str(resource.created_at),
+        "path_id": stage_context["path_id"],
+        "stage_index": stage_context["stage_index"],
+        "objective_ids": stage_context["objective_ids"],
+        "objective_keys": stage_context["objective_keys"],
+        "objective_titles": stage_context["objective_titles"],
+        "binding_status": stage_context["binding_status"],
+        "stage_bindings": stage_context["stage_bindings"],
     }
 
 
@@ -3387,6 +3524,17 @@ async def generate_mastery_question_items(
     if assessment_type == "delayed_review":
         per_objective = 2
 
+    type_sequence = {
+        "diagnostic": ["single_choice", "true_false"],
+        "exit_ticket": ["single_choice", "fill_blank", "true_false"],
+        "stage_gate": ["single_choice", "multiple_choice", "fill_blank", "true_false"],
+        "delayed_review": ["single_choice", "fill_blank"],
+    }.get(assessment_type, ["single_choice", "true_false"])
+    type_plans = {
+        item.objective_key: [type_sequence[index % len(type_sequence)] for index in range(per_objective)]
+        for item in objectives
+    }
+
     grouped: dict[str, list[dict]] = {item.objective_key: [] for item in objectives}
     fallback_context = json.dumps(
         {"subject": path.subject, "stages": path.stages or []}, ensure_ascii=False
@@ -3396,10 +3544,11 @@ async def generate_mastery_question_items(
 
     async def request_objective(
         objective: StageObjective,
-        needed: int,
+        requested_types: list[str],
         generation_round: int,
-    ) -> tuple[StageObjective, list[dict]]:
-        prompt = f"""请为一个真实课程知识目标生成 {needed} 道内容互不重复的单选题。
+    ) -> tuple[StageObjective, list[dict], list[str]]:
+        needed = len(requested_types)
+        prompt = f"""请为一个真实课程知识目标生成 {needed} 道内容互不重复、形式多样且可客观评分的题目。
 科目：{path.subject or '综合'}
 测验类型：{assessment_type}
 测验次数：{attempt_number}
@@ -3410,14 +3559,17 @@ async def generate_mastery_question_items(
 课程依据：
 {grounding}
 
+本轮题型顺序：{json.dumps(requested_types, ensure_ascii=False)}
+
 规则：
 1. 题目必须直接检验“{objective.title}”的事实、概念、推理或应用，不得询问学习感受、信心、复习方式或是否读过讲义。
 2. 优先依据课程资料；资料不足时只能使用“{path.subject or '当前科目'}”的公认基础知识，不得混入其他学科或虚构资料原文。
 3. 每题的 title 或 content 必须原样出现“{objective.title}”，但不得把“必须包含”等指令文字写进题目。
 4. 只在 questions 数组中返回题目，不要 Markdown 或补充说明。
 5. 每项字段固定为 objective_key、objective_title、title、content、question_type、difficulty、options、correct_answer、explanation。
-6. question_type 固定为 single_choice；options 必须恰好 4 个非空字符串；correct_answer 可先写字母或完整选项文本，系统会统一规范化；explanation 必须说明知识依据。
-7. 当前是第 {generation_round + 1} 轮补题，只生成 {needed} 道新题。"""
+6. 必须严格按照“本轮题型顺序”逐题生成：single_choice 为 4 选 1，correct_answer 写一个字母；multiple_choice 为 4 个选项且有 2-3 个正确项，correct_answer 写排序后的字母组合（如 AC）；true_false 的 options 固定写 ["正确", "错误"]，correct_answer 写 A 或 B；fill_blank 的 options 写空数组，答案必须是唯一、简短、可精确核对的术语/数值/公式。
+7. 题型要检验不同认知层次：概念辨析、条件判断、主动回忆或情境应用，不能只是把同一句话换个问法。
+8. explanation 必须说明知识依据；当前是第 {generation_round + 1} 轮补题，只生成 {needed} 道新题。"""
         try:
             result = await asyncio.wait_for(
                 generation_client.structured(
@@ -3439,9 +3591,9 @@ async def generate_mastery_question_items(
                 timeout=MASTERY_AI_TIMEOUT_SECONDS,
             )
             parsed = result.data.get("questions") or []
-            return objective, parsed if isinstance(parsed, list) else []
+            return objective, parsed if isinstance(parsed, list) else [], requested_types
         except Exception:
-            return objective, []
+            return objective, [], requested_types
 
     for generation_round in range(2):
         shortages = {
@@ -3451,11 +3603,18 @@ async def generate_mastery_question_items(
         }
         if not shortages:
             break
-        pending_batches = [
-            request_objective(objective, shortages[objective.objective_key], generation_round)
-            for objective in objectives
-            if objective.objective_key in shortages
-        ]
+        pending_batches = []
+        for objective in objectives:
+            if objective.objective_key not in shortages:
+                continue
+            remaining_types = list(type_plans[objective.objective_key])
+            for existing in grouped[objective.objective_key]:
+                existing_type = str(existing.get("question_type") or "")
+                if existing_type in remaining_types:
+                    remaining_types.remove(existing_type)
+            pending_batches.append(
+                request_objective(objective, remaining_types, generation_round)
+            )
         if getattr(generation_client, "model_id", None) == "lite":
             batches = []
             for pending_batch in pending_batches:
@@ -3463,8 +3622,9 @@ async def generate_mastery_question_items(
         else:
             batches = await asyncio.gather(*pending_batches)
 
-        for objective, items in batches:
+        for objective, items, requested_types in batches:
             candidates = grouped[objective.objective_key]
+            remaining_types = list(requested_types)
             for item in items:
                 if not isinstance(item, dict) or len(candidates) >= per_objective:
                     continue
@@ -3480,27 +3640,35 @@ async def generate_mastery_question_items(
                     str(candidate.get("content") or ""),
                 ]):
                     candidate["title"] = f"{objective.title}｜{title}"
-                if str(candidate.get("question_type") or "").strip() in {"选择题", "单选题"}:
-                    candidate["question_type"] = "single_choice"
-                answer = str(candidate.get("correct_answer") or "").strip().upper()
-                answer_match = re.match(r"^\s*([A-D])(?:\s|[.、:：)]|$)", answer)
-                if answer_match:
-                    candidate["correct_answer"] = answer_match.group(1)
+                question_type = normalize_question_type(candidate.get("question_type"), remaining_types[0])
+                if question_type not in remaining_types:
+                    continue
+                candidate["question_type"] = question_type
+                if question_type in {"single_choice", "multiple_choice"}:
+                    candidate["options"] = normalize_choice_options(candidate.get("options"))
+                elif question_type == "true_false":
+                    candidate["options"] = ["A. 正确", "B. 错误"]
                 else:
-                    options = candidate.get("options") or []
-                    normalized_answer = re.sub(r"\s+", "", answer)
+                    candidate["options"] = []
+
+                normalized_answer = normalize_correct_answer(
+                    candidate.get("correct_answer"), question_type
+                )
+                if not normalized_answer and question_type == "single_choice":
+                    answer = str(candidate.get("correct_answer") or "").strip().upper()
                     matching_indexes = [
                         index
-                        for index, option in enumerate(options)
-                        if normalized_answer
-                        and normalized_answer == re.sub(
-                            r"\s+",
-                            "",
+                        for index, option in enumerate(candidate.get("options") or [])
+                        if answer
+                        and re.sub(r"\s+", "", answer)
+                        == re.sub(
+                            r"\s+", "",
                             re.sub(r"^\s*[A-D][.、:：)\s]+", "", str(option).strip(), flags=re.I).upper(),
                         )
                     ]
-                    if len(matching_indexes) == 1 and matching_indexes[0] < 4:
-                        candidate["correct_answer"] = "ABCD"[matching_indexes[0]]
+                    if len(matching_indexes) == 1:
+                        normalized_answer = "ABCD"[matching_indexes[0]]
+                candidate["correct_answer"] = normalized_answer
                 content = str(candidate.get("content") or "").strip()
                 if not content or any(
                     content == str(existing.get("content") or "").strip()
@@ -3509,6 +3677,7 @@ async def generate_mastery_question_items(
                     continue
                 if is_valid_mastery_question(candidate, objective):
                     candidates.append(candidate)
+                    remaining_types.remove(question_type)
 
     return {
         key: items[:per_objective]
@@ -3534,8 +3703,24 @@ async def start_stage_assessment(path_id: int, stage_index: int, body: dict,
     if not path:
         raise HTTPException(status_code=404, detail="学习路径不存在")
     validate_stage_access(path, stage_index, operation="read")
-    if assessment_type != "delayed_review" and stage_index != int(path.current_stage or 1):
+    # Exit tickets are resource-scoped: allow from the resource library even if the
+    # bound stage is not the "current" stage. Diagnostic / stage_gate stay sequential.
+    if (
+        assessment_type not in {"delayed_review", "exit_ticket"}
+        and stage_index != int(path.current_stage or 1)
+    ):
         raise HTTPException(status_code=403, detail="只能在当前阶段开始该测验")
+    if assessment_type == "exit_ticket" and resource_id:
+        bound_exists = db.query(StageResourceBinding).filter(
+            StageResourceBinding.path_id == path.id,
+            StageResourceBinding.stage_index == stage_index,
+            StageResourceBinding.resource_id == int(resource_id),
+        ).first()
+        if not bound_exists and stage_index != int(path.current_stage or 1):
+            raise HTTPException(
+                status_code=403,
+                detail="该讲义未绑定到此阶段，请从对应学习阶段或已绑定的讲义入口开始小测",
+            )
 
     existing = db.query(StageAssessmentAttempt).filter(
         StageAssessmentAttempt.user_id == user_id,
@@ -3709,6 +3894,28 @@ async def submit_stage_assessment(attempt_id: int, body: dict, db: Session = Dep
             db, int(user_id), path, attempt.stage_index, result
         )
     return result
+
+
+@app.post("/api/assessment/{attempt_id}/questions/{question_id}/attempt")
+async def record_stage_assessment_answer(
+    attempt_id: int,
+    question_id: int,
+    body: dict,
+    db: Session = Depends(get_db),
+):
+    user_id = body.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="缺少 user_id")
+    try:
+        return record_mastery_answer_attempt(
+            db,
+            attempt_id,
+            int(user_id),
+            question_id,
+            str(body.get("answer") or ""),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/reviews/due")

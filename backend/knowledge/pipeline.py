@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import io
 import json
+import re
 import uuid
+import zipfile
+from xml.etree import ElementTree
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -18,6 +22,7 @@ from .errors import (
 )
 from .classifier import SubjectClassifier
 from .repository import PENDING_SUBJECT
+from .schemas import DocumentChunk
 
 
 STAGES = (
@@ -106,6 +111,7 @@ KNOWLEDGE_GRAPH_SCHEMA = {
     "properties": {
         "nodes": {
             "type": "array",
+            "minItems": 2,
             "maxItems": 18,
             "items": {
                 "type": "object",
@@ -121,6 +127,7 @@ KNOWLEDGE_GRAPH_SCHEMA = {
         },
         "edges": {
             "type": "array",
+            "minItems": 1,
             "maxItems": 28,
             "items": {
                 "type": "object",
@@ -154,8 +161,9 @@ class KnowledgePipeline:
         concurrency: int = 2,
         poll_interval: float = 1.5,
         max_poll_attempts: int = 80,
-        max_stage_attempts: int = 3,
+        max_stage_attempts: int = 1,
         retry_delays: tuple[float, ...] = (0.5, 1.0),
+        model_task_timeout: float = 75.0,
     ):
         self.repository = repository
         self.chatdoc = chatdoc
@@ -165,6 +173,7 @@ class KnowledgePipeline:
         self.max_poll_attempts = max_poll_attempts
         self.max_stage_attempts = max(1, max_stage_attempts)
         self.retry_delays = retry_delays
+        self.model_task_timeout = max(0.01, float(model_task_timeout))
         self.classifier = SubjectClassifier(spark)
         self.queue: asyncio.Queue[int | None] = asyncio.Queue()
         self._queued: set[int] = set()
@@ -213,6 +222,8 @@ class KnowledgePipeline:
                     start = 0
                 try:
                     for stage in STAGES[start + 1 :]:
+                        if hasattr(self.repository, "mark_job_stage"):
+                            self.repository.mark_job_stage(job.id, stage)
                         await self._execute_stage(stage, job.document_id, job.id)
                         self.repository.update_job_stage(
                             job.id, stage, checkpoint={"completed_stage": stage}
@@ -226,13 +237,15 @@ class KnowledgePipeline:
                         error_code=code,
                         message=message,
                         retryable=retryable,
+                        diagnostic=self._failure_diagnostic(stage, exc),
                     )
-                except Exception:
+                except Exception as exc:
                     self.repository.record_failure(
                         job.id,
                         error_code="internal_error",
                         message="知识资料处理出现内部错误，请重试。",
                         retryable=True,
+                        diagnostic=self._failure_diagnostic(stage, exc),
                     )
         finally:
             async with self._state_lock:
@@ -263,6 +276,29 @@ class KnowledgePipeline:
                     await asyncio.sleep(delay)
 
     async def retry(self, job_id: int, *, run_immediately: bool = False) -> bool:
+        job = self.repository.get_job(job_id)
+        if job and job.status == "failed" and hasattr(self.repository, "rewind_job"):
+            document = self._document(job.document_id)
+            stored_chunks = self.repository.list_chunks(
+                document.id, document.user_id
+            )
+            remote_chunks = [
+                DocumentChunk(
+                    index=chunk.chunk_index,
+                    content=chunk.content,
+                    chunk_id=chunk.remote_chunk_id,
+                    metadata=chunk.chunk_metadata or {},
+                )
+                for chunk in stored_chunks
+            ]
+            preferred_chunks = self._prefer_local_docx_chunks(
+                document, remote_chunks
+            )
+            if preferred_chunks is not remote_chunks and any(
+                chunk.metadata.get("source") == "local_docx_fallback"
+                for chunk in preferred_chunks
+            ):
+                self.repository.rewind_job(job_id, "vectorizing")
         if not self.repository.requeue_retryable_job(job_id):
             return False
         if run_immediately:
@@ -325,15 +361,64 @@ class KnowledgePipeline:
             raise KnowledgeError("document not found")
         return document
 
+    @staticmethod
+    def _model_id_for_document(document, *, task: str = "general") -> str:
+        requested = getattr(document, "processing_model", None) or "lite"
+        if requested == "hybrid":
+            # Lite remains the low-cost path for compact classification.
+            # Document learning artifacts all require strict JSON contracts;
+            # Flash is substantially more reliable for those outputs.
+            return (
+                "spark-x-flash"
+                if task in {"analysis", "resources", "questions", "graph"}
+                else "lite"
+            )
+        return requested
+
     def _spark_for_document(self, document, *, task: str = "general"):
         if hasattr(self.spark, "for_model"):
-            requested = getattr(document, "processing_model", None) or "lite"
-            if requested == "hybrid":
-                # Classification and grounded analysis are compact Lite jobs.
-                # Questions and large graph contracts are measured hotspots.
-                requested = "spark-x" if task in {"questions", "graph"} else "lite"
-            return self.spark.for_model(requested)
+            return self.spark.for_model(
+                self._model_id_for_document(document, task=task)
+            )
         return self.spark
+
+    async def _structured_for_document(
+        self, document, *, task: str, result_validator=None, **kwargs
+    ):
+        primary = self._spark_for_document(document, task=task)
+
+        async def invoke(client):
+            try:
+                result = await asyncio.wait_for(
+                    client.structured(**kwargs), timeout=self.model_task_timeout
+                )
+                if result_validator is not None:
+                    result_validator(result)
+                return result
+            except TimeoutError as exc:
+                raise XfyunTransientError(
+                    f"Xfyun Spark model {getattr(client, 'model_id', 'unknown')} timed out."
+                ) from exc
+
+        try:
+            return await invoke(primary)
+        except XfyunTransientError:
+            if getattr(document, "processing_model", None) != "hybrid" or not hasattr(
+                self.spark, "for_model"
+            ):
+                raise
+            primary_id = getattr(primary, "model_id", None)
+            fallback_id = "spark-x-flash" if primary_id == "lite" else "lite"
+            fallback = self.spark.for_model(fallback_id)
+            return await invoke(fallback)
+
+    @staticmethod
+    def _failure_diagnostic(stage: str, exc: Exception) -> dict[str, Any]:
+        return {
+            "stage": stage,
+            "type": type(exc).__name__,
+            "provider_code": getattr(exc, "code", None),
+        }
 
     async def _upload(self, document_id: int) -> None:
         document = self._document(document_id)
@@ -477,7 +562,14 @@ class KnowledgePipeline:
 
     async def _analyze(self, document_id: int) -> None:
         document = self._document(document_id)
-        chunks = await self.chatdoc.list_chunks(document.remote_file_id)
+        try:
+            remote_chunks = await self.chatdoc.list_chunks(document.remote_file_id)
+        except XfyunAPIError:
+            chunks = self._prefer_local_docx_chunks(document, [])
+            if not chunks:
+                raise
+        else:
+            chunks = self._prefer_local_docx_chunks(document, remote_chunks)
         self.repository.replace_chunks(
             document.id,
             document.user_id,
@@ -497,7 +589,9 @@ class KnowledgePipeline:
         excerpt = "\n\n".join(
             f"[分段 {chunk.index}] {chunk.content}" for chunk in chunks
         )[:excerpt_limit]
-        result = await spark.structured(
+        result = await self._structured_for_document(
+            document,
+            task="analysis",
             messages=[
                 {
                     "role": "system",
@@ -507,59 +601,151 @@ class KnowledgePipeline:
             ],
             tool_name="submit_document_analysis",
             schema=DOCUMENT_ANALYSIS_SCHEMA,
-            thinking="auto",
+            thinking="disabled",
             max_tokens=3000,
         )
         self.repository.update_document_analysis(document.id, analysis=result.data)
         self._record_usage(document.id, result.usage)
 
+    @staticmethod
+    def _prefer_local_docx_chunks(document, remote_chunks):
+        if not str(document.file_name or "").lower().endswith(".docx"):
+            return remote_chunks
+        try:
+            with zipfile.ZipFile(io.BytesIO(bytes(document.file_content or b""))) as archive:
+                xml = archive.read("word/document.xml")
+            root = ElementTree.fromstring(xml)
+        except (KeyError, OSError, ValueError, zipfile.BadZipFile, ElementTree.ParseError):
+            return remote_chunks
+
+        namespace = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+        body = root.find(f"{namespace}body")
+        if body is None:
+            return remote_chunks
+        lines = []
+        for block in list(body):
+            text = "".join(
+                node.text or "" for node in block.iter(f"{namespace}t")
+            ).strip()
+            if text:
+                lines.append(text)
+        local_text = "\n".join(lines)
+        remote_size = sum(len(str(chunk.content or "")) for chunk in remote_chunks)
+        if len(local_text) < max(2000, remote_size * 2):
+            return remote_chunks
+
+        chunks = []
+        current = []
+        current_size = 0
+        for line in lines:
+            if current and current_size + len(line) + 1 > 1400:
+                content = "\n".join(current)
+                chunks.append(
+                    DocumentChunk(
+                        index=len(chunks),
+                        content=content,
+                        chunk_id=f"local-docx-{len(chunks)}",
+                        metadata={"source": "local_docx_fallback"},
+                    )
+                )
+                current = []
+                current_size = 0
+            current.append(line)
+            current_size += len(line) + 1
+        if current:
+            chunks.append(
+                DocumentChunk(
+                    index=len(chunks),
+                    content="\n".join(current),
+                    chunk_id=f"local-docx-{len(chunks)}",
+                    metadata={"source": "local_docx_fallback"},
+                )
+            )
+        return chunks or remote_chunks
+
     async def _generate_resources(self, document_id: int) -> None:
         document = self._document(document_id)
         chunks = self.repository.list_chunks(document.id, document.user_id)
-        context = {
-            "summary": document.summary,
-            "analysis": document.analysis,
-            "source_chunks": [
-                {"index": chunk.chunk_index, "content": chunk.content}
-                for chunk in chunks[:20]
-            ],
-        }
-        spark = self._spark_for_document(document, task="resources")
-        resource_result = await spark.structured(
-            messages=[
-                {
-                    "role": "system",
-                    "content": "只生成不超过3份可直接学习的精简资料。每份正文不超过500字，结论需能回溯到分段编号。",
-                },
-                {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-            ],
-            tool_name="submit_learning_pack",
-            schema=LEARNING_RESOURCES_SCHEMA,
-            thinking="auto",
-            max_tokens=2200,
-        )
-        question_spark = self._spark_for_document(document, task="questions")
-        question_result = await question_spark.structured(
-            messages=[
-                {
-                    "role": "system",
-                    "content": "只生成不超过6道私有练习题。题目必须依据分段，答案与解析简短，每题都给出 citations 分段编号。",
-                },
-                {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-            ],
-            tool_name="submit_learning_pack",
-            schema=LEARNING_QUESTIONS_SCHEMA,
-            thinking="auto",
-            max_tokens=2200,
+        context = self._build_generation_context(
+            document,
+            chunks,
+            model_id=self._model_id_for_document(document, task="resources"),
         )
         analysis = dict(document.analysis or {})
-        analysis["learning_pack"] = {
-            "resources": list(resource_result.data.get("resources") or [])[:3],
-            "questions": list(question_result.data.get("questions") or [])[:6],
+        learning_pack = dict(analysis.get("learning_pack") or {})
+        resources = list(learning_pack.get("resources") or [])[:3]
+        questions = list(learning_pack.get("questions") or [])[:6]
+
+        if not resources:
+            resource_result = await self._structured_for_document(
+                document,
+                task="resources",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "只生成不超过3份可直接学习的精简资料。每份正文不超过500字，结论需能回溯到分段编号。禁止自拟数值例题、地址、公式结果或资料中未出现的事实；需要示例时只能改写明确提供的原题。",
+                    },
+                    {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+                ],
+                tool_name="submit_learning_pack",
+                schema=LEARNING_RESOURCES_SCHEMA,
+                thinking="disabled",
+                max_tokens=2200,
+            )
+            resources = list(resource_result.data.get("resources") or [])[:3]
+            analysis["learning_pack"] = {"resources": resources, "questions": questions}
+            self.repository.update_document_analysis(document.id, analysis=analysis)
+            self._record_usage(document.id, resource_result.usage)
+
+        if not questions:
+            question_result = await self._structured_for_document(
+                document,
+                task="questions",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "只生成不超过6道私有练习题。题目必须依据分段，答案与解析简短，每题都给出 citations 分段编号。",
+                    },
+                    {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+                ],
+                tool_name="submit_learning_pack",
+                schema=LEARNING_QUESTIONS_SCHEMA,
+                thinking="disabled",
+                max_tokens=2200,
+            )
+            questions = list(question_result.data.get("questions") or [])[:6]
+            analysis["learning_pack"] = {"resources": resources, "questions": questions}
+            self.repository.update_document_analysis(document.id, analysis=analysis)
+            self._record_usage(document.id, question_result.usage)
+
+    @staticmethod
+    def _build_generation_context(document, chunks, *, model_id: str):
+        limit = 5600 if model_id == "lite" else 28000
+        analysis = dict(document.analysis or {})
+        analysis.pop("learning_pack", None)
+        context = {
+            "summary": str(document.summary or "")[:1200 if model_id == "lite" else 5000],
+            "analysis": analysis,
+            "source_chunks": [],
         }
-        self.repository.update_document_analysis(document.id, analysis=analysis)
-        self._record_usage(document.id, resource_result.usage)
-        self._record_usage(document.id, question_result.usage)
+        for chunk in chunks[:20]:
+            content = str(chunk.content or "")
+            candidate = {
+                "index": chunk.chunk_index,
+                "content": content[:1800 if model_id == "lite" else 5000],
+            }
+            context["source_chunks"].append(candidate)
+            encoded = json.dumps(context, ensure_ascii=False)
+            if len(encoded) <= limit:
+                continue
+            context["source_chunks"].pop()
+            remaining = limit - len(json.dumps(context, ensure_ascii=False)) - 80
+            if remaining > 160:
+                context["source_chunks"].append(
+                    {"index": chunk.chunk_index, "content": content[:remaining]}
+                )
+            break
+        return context
 
     async def _generate_graph(self, document_id: int) -> None:
         document = self._document(document_id)
@@ -571,34 +757,63 @@ class KnowledgePipeline:
                 for chunk in chunks[:30]
             ],
         }
-        result = await self._spark_for_document(document, task="graph").structured(
+        def normalize_graph(data):
+            blocked_labels = {"前置", "组成", "关系", "方法", "概念", "应用"}
+            nodes = [
+                item
+                for item in list(data.get("nodes") or [])
+                if isinstance(item, dict)
+                and str(item.get("key") or "").strip()
+                and str(item.get("label") or "").strip() not in blocked_labels
+            ]
+            valid_keys = {str(item.get("key")) for item in nodes}
+
+            def normalized(value):
+                return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(value).lower())
+
+            aliases = {}
+            for item in nodes:
+                key = str(item.get("key"))
+                aliases[normalized(key)] = key
+                aliases[normalized(item.get("label"))] = key
+
+            edges = []
+            for item in list(data.get("edges") or []):
+                if not isinstance(item, dict):
+                    continue
+                source = str(item.get("source_key") or "")
+                target = str(item.get("target_key") or "")
+                source = source if source in valid_keys else aliases.get(normalized(source), "")
+                target = target if target in valid_keys else aliases.get(normalized(target), "")
+                if not source or not target or source == target:
+                    continue
+                edges.append({**item, "source_key": source, "target_key": target})
+            return nodes, edges
+
+        def validate_graph(result):
+            nodes, edges = normalize_graph(result.data)
+            if len(nodes) < 2 or not edges:
+                raise XfyunTransientError(
+                    "Xfyun Spark returned a graph without valid relationships."
+                )
+
+        result = await self._structured_for_document(
+            document,
+            task="graph",
+            result_validator=validate_graph,
             messages=[
                 {
                     "role": "system",
-                    "content": "抽取不超过18个核心概念及不超过28条关系。节点 label 必须是正文中原样出现的学科术语；禁止把“前置、组成、关系、方法、概念”等关系词单独当节点。键名稳定，不得产生孤立伪概念。",
+                    "content": "抽取6至18个核心概念及至少5条有效关系。节点 label 必须是正文中原样出现的学科术语；每条边的 source_key 和 target_key 必须逐字复制自 nodes[].key，禁止另造键名；禁止把“前置、组成、关系、方法、概念”等关系词单独当节点。",
                 },
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ],
             tool_name="submit_knowledge_graph",
             schema=KNOWLEDGE_GRAPH_SCHEMA,
-            thinking="auto",
+            thinking="disabled",
             max_tokens=3000,
         )
-        blocked_labels = {"前置", "组成", "关系", "方法", "概念", "应用"}
-        nodes = [
-            item for item in list(result.data.get("nodes") or [])
-            if isinstance(item, dict)
-            and str(item.get("key") or "").strip()
-            and str(item.get("label") or "").strip() not in blocked_labels
-        ]
-        valid_keys = {str(item.get("key")) for item in nodes}
-        edges = [
-            item for item in list(result.data.get("edges") or [])
-            if isinstance(item, dict)
-            and str(item.get("source_key")) in valid_keys
-            and str(item.get("target_key")) in valid_keys
-            and str(item.get("source_key")) != str(item.get("target_key"))
-        ]
+        nodes, edges = normalize_graph(result.data)
         self.repository.replace_graph(
             document.id,
             document.user_id,

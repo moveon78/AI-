@@ -333,7 +333,7 @@ class MasteryServiceTests(unittest.TestCase):
             supplied_questions=valid_supplied_questions(objectives),
         )
         answers = [
-            {"question_id": item["id"], "answer": "B", "confidence": "high"}
+            {"question_id": item["id"], "answer": "B"}
             for item in started["questions"]
         ]
         first = submit_assessment(self.db, started["attempt_id"], self.user.id, answers)
@@ -345,6 +345,45 @@ class MasteryServiceTests(unittest.TestCase):
         self.assertIn("correct_answer", first["answer_feedback"][0])
         self.assertEqual(first, second)
         self.assertEqual({item["state"] for item in mastery}, {"provisional"})
+
+    def test_each_question_allows_two_server_recorded_attempts_with_partial_credit(self):
+        from mastery_service import (
+            ensure_stage_objectives,
+            record_answer_attempt,
+            start_assessment,
+            submit_assessment,
+        )
+
+        objectives = ensure_stage_objectives(self.db, self.path, 1)
+        started = start_assessment(
+            self.db, self.user.id, self.path, 1, "diagnostic", "two-attempt-flow",
+            supplied_questions=valid_supplied_questions(objectives),
+        )
+        first_question = started["questions"][0]
+        first_try = record_answer_attempt(
+            self.db, started["attempt_id"], self.user.id, first_question["id"], "A"
+        )
+        second_try = record_answer_attempt(
+            self.db, started["attempt_id"], self.user.id, first_question["id"], "B"
+        )
+
+        self.assertEqual(first_try["status"], "retry")
+        self.assertTrue(first_try["can_retry"])
+        self.assertNotIn("correct_answer", first_try)
+        self.assertEqual(second_try["status"], "correct")
+        self.assertEqual(second_try["attempt_count"], 2)
+        self.assertEqual(second_try["earned_points"], 0.6)
+
+        for question in started["questions"][1:]:
+            progress = record_answer_attempt(
+                self.db, started["attempt_id"], self.user.id, question["id"], "B"
+            )
+            self.assertEqual(progress["earned_points"], 1.0)
+
+        result = submit_assessment(self.db, started["attempt_id"], self.user.id, [])
+        self.assertTrue(result["passed"])
+        self.assertEqual(result["score_percent"], 90.0)
+        self.assertEqual(result["answer_feedback"][0]["attempt_count"], 2)
 
     def test_stage_gate_unlocks_with_noncritical_review_need_and_schedules_review(self):
         from mastery_service import ensure_stage_objectives, get_stage_mastery, start_assessment, submit_assessment

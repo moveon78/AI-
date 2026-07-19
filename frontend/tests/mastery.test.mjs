@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 import {
   buildMasteryAssessmentRoute,
@@ -111,4 +112,20 @@ test('retryable question shortage shows a human message instead of object text',
     '没有足够的知识点相关题目，本次不会生成掌握结论。请稍后重试出题。'
   )
   assert.equal(formatAssessmentErrorDetail('普通错误'), '普通错误')
+})
+
+test('mastery assessment only requires an answer and does not ask for confidence', () => {
+  const component = readFileSync(
+    new URL('../src/components/mastery/MasteryAssessmentPanel.vue', import.meta.url),
+    'utf8'
+  )
+  const api = readFileSync(new URL('../src/api.js', import.meta.url), 'utf8')
+
+  assert.doesNotMatch(component, /你对这个答案的信心|confidenceOptions|\.confidence/)
+  assert.match(component, /第 \{\{ answers\[question\.id\]\.attemptCount \+ 1 \}\}\/2 次机会/)
+  assert.match(component, /confirmAnswer\(question\)/)
+  assert.match(component, /el-checkbox-group/)
+  assert.match(component, /multiple_choice: '多选'/)
+  assert.match(component, /true_false: '判断'/)
+  assert.match(api, /recordStageAssessmentAnswer/)
 })

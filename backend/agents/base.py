@@ -29,7 +29,7 @@ def resolve_ai_model(
     settings: XfyunSettings, requested_model: str | None = None
 ) -> str:
     model = (requested_model or settings.default_spark_model).strip()
-    if model not in {"lite", "spark-x"}:
+    if model not in {"lite", "spark-x-flash", "spark-x"}:
         raise KnowledgeConfigurationError(f"Unknown Xfyun Spark model: {model}")
     if not settings.is_model_configured(model):
         raise KnowledgeConfigurationError(

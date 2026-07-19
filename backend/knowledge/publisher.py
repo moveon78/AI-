@@ -35,7 +35,11 @@ class IntegrationPublisher:
     def _document(self, document_id: int, user_id: int) -> KnowledgeDocument:
         document = (
             self.session.query(KnowledgeDocument)
-            .filter_by(id=document_id, user_id=user_id)
+            .filter(
+                KnowledgeDocument.id == document_id,
+                KnowledgeDocument.user_id == user_id,
+                KnowledgeDocument.deleted_at.is_(None),
+            )
             .first()
         )
         if not document:

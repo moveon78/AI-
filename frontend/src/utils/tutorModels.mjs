@@ -4,10 +4,11 @@ export function resolveTutorModel(status = {}, savedModel = '') {
   const configured = (status.spark_models || [])
     .filter(item => item?.configured)
     .map(item => item.id)
-  if (savedModel === 'hybrid' && configured.includes('lite') && configured.includes('spark-x')) {
+  const advancedConfigured = configured.includes('spark-x-flash') || configured.includes('spark-x')
+  if (savedModel === 'hybrid' && configured.includes('lite') && advancedConfigured) {
     return 'hybrid'
   }
-  if (!savedModel && configured.includes('lite') && configured.includes('spark-x')) {
+  if (!savedModel && configured.includes('lite') && advancedConfigured) {
     return 'hybrid'
   }
   return resolveKnowledgeModel(status, savedModel)

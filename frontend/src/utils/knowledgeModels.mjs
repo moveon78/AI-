@@ -16,6 +16,7 @@ export function resolveKnowledgeModel(status = {}, savedModel = '') {
 export function knowledgeModelLabel(model) {
   if (model === 'hybrid') return '智能混合'
   if (model === 'lite') return 'Lite'
+  if (model === 'spark-x-flash') return 'X2-Flash'
   if (model === 'spark-x') return 'X2'
   return model || '未选择'
 }

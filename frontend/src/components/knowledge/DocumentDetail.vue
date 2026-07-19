@@ -10,22 +10,20 @@
     <template v-else>
       <header class="detail-head">
         <div class="detail-title">
-          <span class="subject-label">{{ document.subject || 'AI 识别中' }}</span>
-          <h2>{{ document.file_name }}</h2>
+          <div class="title-meta">
+            <span class="subject-label">{{ document.subject || 'AI 识别中' }}</span>
+            <span v-if="document.status === 'ready'" class="ready-dot">就绪</span>
+          </div>
+          <h2 :title="document.file_name">{{ document.file_name }}</h2>
         </div>
         <div class="detail-actions">
           <button v-if="document.status === 'ready'" type="button" class="btn-text" @click="editingSubject = !editingSubject">
             修改科目
           </button>
-          <button type="button" class="btn-secondary" @click="$emit('open', 'resources')">
-            资源中心
-          </button>
-          <button type="button" class="btn-text" @click="$emit('open', 'graph')">
-            知识图谱
-          </button>
-          <button type="button" class="btn-text" @click="$emit('open', 'practice')">
-            开始练习
-          </button>
+          <button type="button" class="btn-secondary" @click="$emit('open', 'resources')">资源</button>
+          <button type="button" class="btn-text" @click="$emit('open', 'graph')">图谱</button>
+          <button type="button" class="btn-text" @click="$emit('open', 'practice')">练习</button>
+          <button type="button" class="btn-text" @click="$emit('open', 'tutor')">辅导</button>
         </div>
       </header>
 
@@ -47,29 +45,43 @@
 
       <el-tabs v-model="tab" class="detail-tabs">
         <el-tab-pane label="学习概览" name="overview">
-          <div class="overview-grid">
-            <article class="summary-block">
-              <h3>AI 概要</h3>
-              <p>{{ document.summary || pendingText }}</p>
-            </article>
-            <article class="metric-block">
-              <span><b>{{ document.chunks?.length || 0 }}</b>知识分段</span>
-              <span><b>{{ document.resource_ids?.length || 0 }}</b>学习资源</span>
-              <span><b>{{ document.question_ids?.length || 0 }}</b>练习题</span>
-              <span><b>{{ document.graph_counts?.nodes || 0 }}</b>图谱节点</span>
-            </article>
-          </div>
-          <div v-if="concepts.length" class="concepts">
-            <h3>核心概念</h3>
-            <div>
-              <span v-for="item in concepts" :key="item">{{ item }}</span>
+          <div class="metric-strip" aria-label="处理成果统计">
+            <div class="metric-chip">
+              <b>{{ document.chunks?.length || 0 }}</b>
+              <span>知识分段</span>
+            </div>
+            <div class="metric-chip">
+              <b>{{ document.resource_ids?.length || 0 }}</b>
+              <span>学习资源</span>
+            </div>
+            <div class="metric-chip">
+              <b>{{ document.question_ids?.length || 0 }}</b>
+              <span>练习题</span>
+            </div>
+            <div class="metric-chip">
+              <b>{{ document.graph_counts?.nodes || 0 }}</b>
+              <span>图谱节点</span>
             </div>
           </div>
-          <div v-if="objectives.length" class="objectives">
-            <h3>学习目标</h3>
-            <ol>
-              <li v-for="item in objectives" :key="item">{{ item }}</li>
-            </ol>
+
+          <article class="summary-block">
+            <h3>AI 概要</h3>
+            <p>{{ document.summary || pendingText }}</p>
+          </article>
+
+          <div v-if="concepts.length || objectives.length" class="overview-bottom">
+            <div v-if="concepts.length" class="concepts">
+              <h3>核心概念</h3>
+              <div>
+                <span v-for="item in concepts" :key="item">{{ item }}</span>
+              </div>
+            </div>
+            <div v-if="objectives.length" class="objectives">
+              <h3>学习目标</h3>
+              <ol>
+                <li v-for="item in objectives" :key="item">{{ item }}</li>
+              </ol>
+            </div>
           </div>
         </el-tab-pane>
 
@@ -170,7 +182,7 @@ function submitSubject(subject) {
 .empty-detail {
   display: grid;
   place-items: center;
-  min-height: 360px;
+  min-height: 280px;
   color: var(--ink-faint);
   text-align: center;
   padding: 24px 12px;
@@ -179,8 +191,16 @@ function submitSubject(subject) {
 .detail-head {
   display: flex;
   justify-content: space-between;
+  align-items: flex-start;
   gap: 16px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
+}
+
+.title-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .subject-label {
@@ -189,33 +209,83 @@ function submitSubject(subject) {
   font-weight: 700;
 }
 
+.ready-dot {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--success-soft, rgba(34, 160, 107, 0.12));
+  color: var(--success-500, #1f8a5b);
+  font-size: 0.66rem;
+  font-weight: 650;
+}
+
 .detail-title h2 {
-  margin: 5px 0 0;
-  font-size: 1.15rem;
+  margin: 6px 0 0;
+  font-size: 1.12rem;
   line-height: 1.35;
+  letter-spacing: -0.02em;
+  color: var(--ink-strong);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   word-break: break-word;
 }
 
 .detail-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   flex-shrink: 0;
 }
 
 .detail-tabs {
-  margin-top: 16px;
+  margin-top: 12px;
 }
 
-.overview-grid {
+.detail-tabs :deep(.el-tabs__header) {
+  margin-bottom: 14px;
+}
+
+.detail-tabs :deep(.el-tabs__nav-wrap::after) {
+  height: 1px;
+}
+
+/* Compact horizontal stats — avoids empty 2×2 metric slab */
+.metric-strip {
   display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(180px, 0.8fr);
-  gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.metric-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+  min-width: 0;
+}
+
+.metric-chip b {
+  color: var(--ink-strong);
+  font: 700 1.05rem / 1.2 var(--font-mono);
+  letter-spacing: -0.02em;
+}
+
+.metric-chip span {
+  color: var(--ink-faint);
+  font-size: 0.7rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .summary-block,
-.metric-block,
 .concepts,
 .objectives,
 .artifact-list article {
@@ -225,70 +295,60 @@ function submitSubject(subject) {
 }
 
 .summary-block {
-  padding: 16px 18px;
+  padding: 14px 16px;
 }
 
 .summary-block h3,
 .concepts h3,
 .objectives h3 {
-  margin: 0 0 10px;
-  font-size: 0.86rem;
+  margin: 0 0 8px;
+  font-size: 0.82rem;
+  color: var(--ink-soft);
+  font-weight: 650;
 }
 
 .summary-block p {
   margin: 0;
   color: var(--ink-default);
-  line-height: 1.75;
+  line-height: 1.7;
   white-space: pre-wrap;
   font-size: 0.84rem;
 }
 
-.metric-block {
+.overview-bottom {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 12px;
-  gap: 6px;
-}
-
-.metric-block span {
-  display: grid;
-  gap: 2px;
-  padding: 10px;
-  color: var(--ink-faint);
-  font-size: 0.66rem;
-}
-
-.metric-block b {
-  color: var(--ink-strong);
-  font: 700 1.1rem var(--font-mono);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 12px;
+  margin-top: 12px;
 }
 
 .concepts,
 .objectives {
-  margin-top: 12px;
-  padding: 16px;
+  padding: 14px 16px;
+  min-width: 0;
 }
 
 .concepts > div {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .concepts span {
-  padding: 5px 9px;
-  border-radius: 6px;
+  padding: 4px 9px;
+  border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent-600);
-  font-size: 0.74rem;
+  font-size: 0.72rem;
+  font-weight: 500;
 }
 
 .objectives ol {
   margin: 0;
-  padding-left: 20px;
+  padding-left: 18px;
   color: var(--ink-default);
-  line-height: 1.85;
-  font-size: 0.84rem;
+  line-height: 1.7;
+  font-size: 0.82rem;
 }
 
 .chunk-list {
@@ -318,6 +378,7 @@ function submitSubject(subject) {
 
 .artifact-list {
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -350,13 +411,27 @@ function submitSubject(subject) {
   font-size: 0.8rem;
 }
 
+@media (max-width: 900px) {
+  .overview-bottom {
+    grid-template-columns: 1fr;
+  }
+
+  .artifact-list {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 760px) {
   .detail-head {
     flex-direction: column;
   }
 
-  .overview-grid {
-    grid-template-columns: 1fr;
+  .detail-actions {
+    justify-content: flex-start;
+  }
+
+  .metric-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

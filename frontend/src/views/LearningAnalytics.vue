@@ -1,5 +1,5 @@
 <template>
-  <div class="page-stack analytics-page">
+  <div class="page-stack analytics-page bits-ready">
     <section class="section-card">
       <div class="head">
         <div>
@@ -10,7 +10,7 @@
           <button type="button" class="btn-secondary" @click="runEvaluate" :disabled="evaluating">
             {{ evaluating ? '评估中…' : '刷新评估' }}
           </button>
-          <button type="button" class="btn-primary" @click="goPractice">去练习</button>
+          <StarBorder tag="button" type="button" @click="goPractice">去练习</StarBorder>
         </div>
       </div>
       <MetricStrip :items="summaryMetrics" />
@@ -48,6 +48,7 @@ import { ElMessage } from 'element-plus'
 import api from '../api'
 import Progress from './Progress.vue'
 import MetricStrip from '../components/ui/MetricStrip.vue'
+import { StarBorder } from '../components/bits'
 import { buildPracticeRoute } from '../utils/learningContext'
 
 const router = useRouter()
@@ -223,7 +224,7 @@ function normalizeWeakPoints(value) {
 }
 
 .btn-secondary {
-  background: rgba(255, 255, 255, 0.75);
+  background: var(--surface-raised);
   border: 1px solid var(--line-default);
   color: var(--ink-default);
 }

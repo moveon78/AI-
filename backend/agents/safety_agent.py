@@ -1,7 +1,7 @@
 import re
 from .base import ai_client
 from .contracts import SAFETY_SCHEMA
-from .model_policy import x2_client_or_none
+from .model_policy import is_advanced_model, x2_client_or_none
 
 class SafetyAgent:
     """安全Agent — 防幻觉检测 + 内容安全过滤"""
@@ -55,7 +55,7 @@ class SafetyAgent:
                     "confidence": check_result.get("confidence", 0.5),
                     "action": "warning"
                 }
-            if getattr(reviewer, "model_id", None) == "spark-x":
+            if is_advanced_model(reviewer):
                 return {
                     "is_safe": True,
                     "issues": [],

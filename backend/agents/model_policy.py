@@ -1,4 +1,4 @@
-"""Cost-aware model routing for the Lite + Spark X2 hybrid setup."""
+"""Cost-aware model routing for the Lite + Spark X2-Flash hybrid setup."""
 
 from __future__ import annotations
 
@@ -32,10 +32,24 @@ FACT_HEAVY_QUESTION_MARKERS = (
 
 
 def x2_client_or_none():
+    """Compatibility name: prefer X2-Flash, retaining X2 as a fallback."""
+    try:
+        return get_ai_client("spark-x-flash")
+    except KnowledgeConfigurationError:
+        pass
     try:
         return get_ai_client("spark-x")
     except KnowledgeConfigurationError:
         return None
+
+
+def advanced_model_id_or_none() -> str | None:
+    client = x2_client_or_none()
+    return getattr(client, "model_id", None) if client is not None else None
+
+
+def is_advanced_model(client) -> bool:
+    return getattr(client, "model_id", None) in {"spark-x-flash", "spark-x"}
 
 
 def should_use_x2_for_resource(resource_type: str) -> bool:

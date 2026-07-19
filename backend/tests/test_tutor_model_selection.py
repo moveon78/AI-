@@ -20,6 +20,8 @@ def settings(*, lite_password="lite-password", x2_password="x2-password"):
         spark_model="lite",
         spark_lite_api_password=lite_password,
         spark_lite_base_url="https://spark.test/v1",
+        spark_flash_api_password=x2_password,
+        spark_flash_base_url="https://spark.test/agent/v1",
         spark_default_model="lite",
     )
 
@@ -30,6 +32,7 @@ def test_tutor_model_resolution_defaults_to_lite_and_preserves_explicit_x2():
     assert resolve_ai_model(configured) == "lite"
     assert resolve_ai_model(configured, "lite") == "lite"
     assert resolve_ai_model(configured, "spark-x") == "spark-x"
+    assert resolve_ai_model(configured, "spark-x-flash") == "spark-x-flash"
 
 
 def test_tutor_model_resolution_rejects_unknown_or_unconfigured_models():
@@ -134,6 +137,7 @@ def test_tutor_hybrid_reports_the_actual_routed_model(monkeypatch):
         "should_use_x2_for_tutor",
         lambda question, **kwargs: "证明" in question,
     )
+    monkeypatch.setattr(main, "advanced_model_id_or_none", lambda: "spark-x-flash")
 
     def client_for(model=None):
         calls.append(model)
@@ -147,6 +151,6 @@ def test_tutor_hybrid_reports_the_actual_routed_model(monkeypatch):
     )
 
     assert response.status_code == 200
-    assert calls == ["spark-x"]
-    assert '"processing_model": "spark-x"' in response.text
+    assert calls == ["spark-x-flash"]
+    assert '"processing_model": "spark-x-flash"' in response.text
     assert '"routing_mode": "hybrid"' in response.text

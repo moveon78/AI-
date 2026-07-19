@@ -119,3 +119,14 @@ def test_graph_edges_must_reference_existing_nodes():
             publisher.publish_graph(document.id, user.id)
     finally:
         session.close()
+
+
+def test_deleted_document_cannot_publish_new_outputs():
+    publisher, store, session, user, _, document = make_publisher()
+    try:
+        store.mark_document_deleted(document.id, user.id)
+
+        with pytest.raises(KnowledgeError, match="not found"):
+            publisher.publish(document.id, user.id)
+    finally:
+        session.close()

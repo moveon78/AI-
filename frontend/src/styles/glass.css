@@ -28,12 +28,8 @@
   border-radius: inherit;
   pointer-events: none;
   z-index: 0;
-  background: linear-gradient(
-    155deg,
-    rgba(255, 255, 255, 0.35) 0%,
-    transparent 48%,
-    rgba(255, 255, 255, 0.06) 100%
-  );
+  background: var(--glass-sheen);
+  opacity: var(--glass-sheen-opacity, 1);
 }
 
 .glass-panel > *,
@@ -182,7 +178,7 @@
   .glass-panel,
   .floating-panel,
   .frost-panel {
-    background: rgba(255, 252, 247, 0.94);
+    background: var(--surface-strong, rgba(255, 252, 247, 0.94));
   }
 }
 

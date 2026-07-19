@@ -79,11 +79,12 @@ def validate_upload(filename: str, content: bytes) -> None:
 
 def serialize_job(job: KnowledgeJob) -> dict[str, Any]:
     stage = "failed" if job.status == "failed" else job.stage
-    progress_stage = job.last_successful_stage if job.status == "failed" else job.stage
+    progress_stage = job.stage
     return {
         "id": job.id,
         "document_id": job.document_id,
         "stage": stage,
+        "failed_stage": job.stage if job.status == "failed" else None,
         "last_successful_stage": job.last_successful_stage,
         "status": job.status,
         "progress": STAGE_PROGRESS.get(progress_stage, 0),
@@ -183,7 +184,7 @@ async def upload_document(
     validate_upload(filename, content)
     settings = getattr(services, "settings", XfyunSettings.from_env())
     model = (processing_model or settings.default_spark_model).strip()
-    if model not in {"hybrid", "lite", "spark-x"}:
+    if model not in {"hybrid", "lite", "spark-x-flash", "spark-x"}:
         raise HTTPException(status_code=400, detail="不支持的讯飞模型")
     if not settings.is_model_configured(model):
         raise HTTPException(status_code=400, detail=f"讯飞模型 {model} 尚未配置")
@@ -309,9 +310,11 @@ async def retry_job(
     job = services.repository.get_job(job_id, user_id)
     if not job:
         raise HTTPException(status_code=404, detail="处理任务不存在")
+    if not services.repository.get_document(job.document_id, user_id):
+        raise HTTPException(status_code=409, detail="资料已删除，不能继续重试")
     if processing_model:
         settings = getattr(services, "settings", XfyunSettings.from_env())
-        if processing_model not in {"hybrid", "lite", "spark-x"}:
+        if processing_model not in {"hybrid", "lite", "spark-x-flash", "spark-x"}:
             raise HTTPException(status_code=400, detail="不支持的讯飞模型")
         if not settings.is_model_configured(processing_model):
             raise HTTPException(

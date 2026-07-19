@@ -17,8 +17,8 @@
       </div>
 
       <section class="question-block">
-        <h2>{{ question.title }}</h2>
-        <p>{{ question.content }}</p>
+        <MathText tag="h2" :text="question.title" block />
+        <MathText tag="p" :text="question.content" block />
       </section>
 
       <div v-if="question.options && !submitted" class="options">
@@ -29,7 +29,7 @@
             :label="option.charAt(0)"
             class="option-card"
           >
-            {{ option }}
+            <MathText :text="option" />
           </el-radio>
         </el-radio-group>
       </div>
@@ -78,7 +78,7 @@
           </div>
           <div v-if="explanation" class="review-explanation">
             <span>解析</span>
-            <p>{{ explanation }}</p>
+            <MathText tag="p" :text="explanation" block />
           </div>
         </div>
 
@@ -135,6 +135,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import QuestionFollowupDialog from '../components/QuestionFollowupDialog.vue'
+import MathText from '../components/ui/MathText.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -401,7 +402,7 @@ function goStageResource() {
   margin: 0;
   padding: 12px 14px;
   white-space: normal;
-  background: #ffffff;
+  background: var(--surface-strong);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
 }
@@ -485,7 +486,7 @@ function goStageResource() {
 .answer-review > div,
 .ai-analysis {
   padding: 16px;
-  background: #ffffff;
+  background: var(--surface-strong);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
 }
@@ -520,7 +521,7 @@ function goStageResource() {
   align-items: center;
   gap: 16px;
   padding: 16px;
-  background: #fffaf0;
+  background: var(--surface-raised);
   border: 1px solid #fde68a;
   border-radius: var(--radius);
 }

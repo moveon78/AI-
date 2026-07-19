@@ -1,5 +1,10 @@
 <template>
-  <div class="page-stack profile-page">
+  <div class="page-stack profile-page bits-ready">
+    <!-- Appearance -->
+    <section class="section-card appearance-section">
+      <ThemePicker />
+    </section>
+
     <!-- A. Identity Hero -->
     <section class="section-card profile-hero">
       <div class="hero-main">
@@ -10,7 +15,7 @@
           <div class="hero-title-row">
             <h2>{{ displayName }}</h2>
             <span class="status-pill" :class="completenessPillClass">
-              完整度 {{ completenessPercent }}%
+              完整度 <CountUp :value="completenessPercent" suffix="%" />
             </span>
           </div>
           <p class="hero-summary">{{ diagnosisSummary }}</p>
@@ -134,7 +139,7 @@
             <el-progress
               :percentage="completenessPercent"
               :stroke-width="6"
-              color="#1c1b19"
+              :color="brandProgressColor"
               :show-text="false"
             />
           </div>
@@ -200,6 +205,17 @@ import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
 import MetricStrip from '../components/ui/MetricStrip.vue'
+import ThemePicker from '../components/ui/ThemePicker.vue'
+import { CountUp } from '../components/bits'
+import { useTheme } from '../composables/useTheme'
+
+const { themeId } = useTheme()
+const brandProgressColor = computed(() => {
+  // re-read CSS var when theme changes
+  void themeId.value
+  if (typeof window === 'undefined') return '#1c1b19'
+  return getComputedStyle(document.documentElement).getPropertyValue('--brand-600').trim() || '#1c1b19'
+})
 
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const messages = ref([])
@@ -487,6 +503,10 @@ function normalizeList(value) {
 </script>
 
 <style scoped>
+.appearance-section {
+  padding: 18px 18px 16px;
+}
+
 .profile-hero {
   display: grid;
   gap: 16px;
@@ -506,7 +526,7 @@ function normalizeList(value) {
   background: linear-gradient(135deg, var(--brand-500), var(--brand-700));
   display: grid;
   place-items: center;
-  color: #fff;
+  color: var(--brand-on, #fff);
   font-size: 22px;
   font-weight: 800;
   flex-shrink: 0;

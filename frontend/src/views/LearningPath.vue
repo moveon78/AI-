@@ -760,7 +760,12 @@ function normalizeEvaluation(raw) {
   bottom: 18px;
   left: 18px;
   width: 2px;
-  background: linear-gradient(180deg, rgba(79, 70, 229, 0.2), rgba(111, 133, 168, 0.5), rgba(79, 70, 229, 0.2));
+  background: linear-gradient(
+    180deg,
+    rgba(var(--brand-rgb), 0.16),
+    rgba(var(--brand-rgb), 0.32),
+    rgba(var(--brand-rgb), 0.16)
+  );
 }
 
 .route-stop {
@@ -806,26 +811,26 @@ function normalizeEvaluation(raw) {
 .route-stop.current .stop-card,
 .route-stop:focus-visible .stop-card {
   transform: translateY(-2px);
-  border-color: rgba(79, 70, 229, 0.22);
+  border-color: rgba(var(--brand-rgb), 0.22);
   box-shadow: 0 18px 34px rgba(34, 37, 41, 0.08);
 }
 
 .route-stop.current .stop-card {
   background:
-    radial-gradient(circle at top right, rgba(202, 212, 228, 0.68), transparent 30%),
+    radial-gradient(circle at top right, rgba(var(--brand-rgb), 0.1), transparent 30%),
     var(--surface-base);
 }
 
 .route-stop.current .stop-marker,
 .detail-state.current {
   background: var(--brand-600);
-  color: #f7fbff;
+  color: var(--brand-on, #f7faf9);
 }
 
 .route-stop.done .stop-marker,
 .detail-state.done {
-  background: #607d67;
-  color: #f7fbff;
+  background: var(--success-500, #3d6b4f);
+  color: var(--brand-on, #f7faf9);
 }
 
 .stop-head {

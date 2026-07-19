@@ -185,6 +185,29 @@ def test_timeout_is_retried_then_normalized():
     assert attempts == 3
 
 
+def test_chatdoc_60020_is_retried_then_recovers():
+    attempts = 0
+
+    def handler(request: httpx.Request):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(200, json={"code": 60020, "desc": "service error"})
+        return httpx.Response(
+            200,
+            json={"code": 0, "data": [{"index": 0, "content": "恢复分段"}]},
+        )
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            client = XfyunChatDocClient(settings(), http, retry_delays=(0,))
+            return await client.list_chunks("f1")
+
+    chunks = run(scenario())
+    assert attempts == 2
+    assert chunks[0].content == "恢复分段"
+
+
 @pytest.mark.parametrize(
     ("response", "error_type"),
     [

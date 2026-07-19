@@ -163,6 +163,11 @@ def _run_lightweight_migrations():
 
     additive_columns = {
         "knowledge_repositories": {"subject_category_id": "INTEGER"},
+        "stage_assessment_answers": {
+            "attempted_answers": "JSON",
+            "attempt_count": "INTEGER DEFAULT 0",
+            "earned_points": "FLOAT DEFAULT 0",
+        },
         "knowledge_documents": {
             "subject_category_id": "INTEGER",
             "detected_subject_category_id": "INTEGER",
@@ -358,6 +363,9 @@ class StageAssessmentAnswer(Base):
     user_answer = Column(Text, nullable=True)
     is_correct = Column(Boolean, nullable=False)
     confidence = Column(String, nullable=True)
+    attempted_answers = Column(JSON, default=list)
+    attempt_count = Column(Integer, default=0, nullable=False)
+    earned_points = Column(Float, default=0.0, nullable=False)
     time_spent = Column(Integer, default=0)
     created_at = Column(DateTime, default=datetime.utcnow)
 

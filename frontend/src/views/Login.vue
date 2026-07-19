@@ -1,5 +1,7 @@
 <template>
   <main class="auth-page">
+    <AmbientField variant="auth" />
+
     <header class="top">
       <button type="button" class="brand" @click="router.push('/')">
         <span class="mark">学</span>
@@ -11,74 +13,94 @@
     <div class="auth-shell">
       <section class="auth-story">
         <p class="eyebrow">{{ authMode === 'login' ? '欢迎回来' : '创建账号' }}</p>
-        <h1>{{ authMode === 'login' ? '继续你的学习主线' : '三分钟生成你的学习路径' }}</h1>
-        <ul>
+        <SplitHeadline
+          class="auth-title"
+          :text="authMode === 'login' ? '继续你的学习主线' : '三分钟生成你的学习路径'"
+          tag="h1"
+        />
+        <ul class="stagger-in" :class="{ 'is-on': listReady }">
           <li>按科目生成阶段路径，而不是散落的功能入口</li>
           <li>今日只推一个明确任务：学、练或问</li>
           <li>AI 辅导带着阶段上下文答疑</li>
         </ul>
       </section>
 
-      <section class="auth-panel">
-        <div class="auth-switch" role="tablist">
-          <button type="button" :class="{ active: authMode === 'login' }" @click="authMode = 'login'">登录</button>
-          <button type="button" :class="{ active: authMode === 'register' }" @click="authMode = 'register'">注册</button>
-        </div>
+      <Reveal effect="scale" :delay="120" instant>
+        <SpotlightCard class="auth-panel" radius="20" elevated>
+          <div class="auth-switch" role="tablist">
+            <button type="button" :class="{ active: authMode === 'login' }" @click="authMode = 'login'">登录</button>
+            <button type="button" :class="{ active: authMode === 'register' }" @click="authMode = 'register'">注册</button>
+          </div>
 
-        <el-form
-          v-if="authMode === 'login'"
-          ref="loginFormRef"
-          :model="loginForm"
-          :rules="loginRules"
-          label-position="top"
-          @submit.prevent
-        >
-          <el-form-item label="用户名" prop="username">
-            <el-input v-model.trim="loginForm.username" placeholder="用户名" size="large" />
-          </el-form-item>
-          <el-form-item label="密码" prop="password">
-            <el-input
-              v-model="loginForm.password"
-              type="password"
-              placeholder="密码"
-              size="large"
-              show-password
-              @keyup.enter="handleLogin"
-            />
-          </el-form-item>
-          <el-button class="auth-submit" type="primary" size="large" :loading="loading" @click="handleLogin">
-            登录
-          </el-button>
-        </el-form>
+          <el-form
+            v-if="authMode === 'login'"
+            ref="loginFormRef"
+            :model="loginForm"
+            :rules="loginRules"
+            label-position="top"
+            @submit.prevent
+          >
+            <el-form-item label="用户名" prop="username">
+              <el-input v-model.trim="loginForm.username" placeholder="用户名" size="large" />
+            </el-form-item>
+            <el-form-item label="密码" prop="password">
+              <el-input
+                v-model="loginForm.password"
+                type="password"
+                placeholder="密码"
+                size="large"
+                show-password
+                @keyup.enter="handleLogin"
+              />
+            </el-form-item>
+            <StarBorder
+              tag="button"
+              type="button"
+              class="auth-submit-wrap"
+              block
+              :disabled="loading"
+              @click="handleLogin"
+            >
+              {{ loading ? '登录中…' : '登录' }}
+            </StarBorder>
+          </el-form>
 
-        <el-form
-          v-else
-          ref="registerFormRef"
-          :model="registerForm"
-          :rules="registerRules"
-          label-position="top"
-          @submit.prevent
-        >
-          <el-form-item label="用户名" prop="username">
-            <el-input v-model.trim="registerForm.username" placeholder="用户名" size="large" />
-          </el-form-item>
-          <el-form-item label="邮箱" prop="email">
-            <el-input v-model.trim="registerForm.email" placeholder="邮箱" size="large" />
-          </el-form-item>
-          <el-form-item label="密码" prop="password">
-            <el-input
-              v-model="registerForm.password"
-              type="password"
-              placeholder="至少 6 位"
-              size="large"
-              show-password
-            />
-          </el-form-item>
-          <el-button class="auth-submit" type="primary" size="large" :loading="loading" @click="handleRegister">
-            注册并开始
-          </el-button>
-        </el-form>
-      </section>
+          <el-form
+            v-else
+            ref="registerFormRef"
+            :model="registerForm"
+            :rules="registerRules"
+            label-position="top"
+            @submit.prevent
+          >
+            <el-form-item label="用户名" prop="username">
+              <el-input v-model.trim="registerForm.username" placeholder="用户名" size="large" />
+            </el-form-item>
+            <el-form-item label="邮箱" prop="email">
+              <el-input v-model.trim="registerForm.email" placeholder="邮箱" size="large" />
+            </el-form-item>
+            <el-form-item label="密码" prop="password">
+              <el-input
+                v-model="registerForm.password"
+                type="password"
+                placeholder="至少 6 位"
+                size="large"
+                show-password
+              />
+            </el-form-item>
+            <StarBorder
+              tag="button"
+              type="button"
+              class="auth-submit-wrap"
+              block
+              :disabled="loading"
+              @click="handleRegister"
+            >
+              {{ loading ? '创建中…' : '注册并开始' }}
+            </StarBorder>
+          </el-form>
+        </SpotlightCard>
+      </Reveal>
     </div>
   </main>
 </template>
@@ -89,10 +111,18 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import { isSetupComplete, markSetupComplete } from '../config/onboarding'
+import {
+  AmbientField,
+  SplitHeadline,
+  Reveal,
+  SpotlightCard,
+  StarBorder
+} from '../components/bits'
 
 const route = useRoute()
 const router = useRouter()
 const loading = ref(false)
+const listReady = ref(false)
 const loginFormRef = ref()
 const registerFormRef = ref()
 const authMode = ref('login')
@@ -121,10 +151,13 @@ onMounted(() => {
   if (route.query.mode === 'register') authMode.value = 'register'
   if (route.query.mode === 'login') authMode.value = 'login'
 
-  // Already logged in
   if (localStorage.getItem('user')) {
     router.replace(isSetupComplete() ? '/home' : '/setup')
   }
+
+  requestAnimationFrame(() => {
+    listReady.value = true
+  })
 })
 
 async function resolvePostAuthDestination(userId) {
@@ -198,10 +231,16 @@ const handleRegister = async () => {
 
 <style scoped>
 .auth-page {
+  position: relative;
+  isolation: isolate;
   min-height: 100vh;
-  background:
-    radial-gradient(800px 400px at 0% 0%, rgba(var(--brand-rgb), 0.12), transparent 55%),
-    var(--page-shell);
+  overflow: clip;
+  background: transparent;
+}
+
+.auth-page > :not(.ambient-field) {
+  position: relative;
+  z-index: 1;
 }
 
 .top {
@@ -232,6 +271,7 @@ const handleRegister = async () => {
   background: linear-gradient(145deg, var(--brand-500), var(--brand-700));
   color: #fff;
   font-weight: 700;
+  box-shadow: 0 8px 18px rgba(var(--brand-rgb), 0.28);
 }
 
 .brand strong {
@@ -260,6 +300,8 @@ const handleRegister = async () => {
 }
 
 .auth-story {
+  min-width: 0;
+  max-width: 100%;
   padding: 36px 8px 24px;
 }
 
@@ -272,12 +314,15 @@ const handleRegister = async () => {
   text-transform: uppercase;
 }
 
-.auth-story h1 {
-  margin: 0;
+.auth-title {
   font-size: clamp(1.5rem, 1.2rem + 1vw, 2.1rem);
-  line-height: 1.25;
+  line-height: 1.3;
   letter-spacing: -0.03em;
   color: var(--ink-strong);
+  font-weight: 650;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .auth-story ul {
@@ -310,14 +355,6 @@ const handleRegister = async () => {
 
 .auth-panel {
   padding: 28px 28px 32px;
-  border-radius: 20px;
-  border: 0.5px solid var(--glass-stroke, rgba(255, 255, 255, 0.55));
-  background: var(--glass-veil, linear-gradient(155deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.28))),
-    var(--glass-fill-chrome, rgba(255, 255, 255, 0.6));
-  box-shadow: var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.85)),
-    var(--glass-shadow-float, 0 8px 32px rgba(24, 48, 34, 0.12));
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
 }
 
 .auth-switch {
@@ -340,6 +377,7 @@ const handleRegister = async () => {
   font-weight: 600;
   font-size: 0.9rem;
   cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, box-shadow 160ms ease;
 }
 
 .auth-switch button.active {
@@ -348,10 +386,9 @@ const handleRegister = async () => {
   box-shadow: 0 2px 8px rgba(15, 17, 21, 0.06);
 }
 
-.auth-submit {
-  width: 100%;
+.auth-submit-wrap {
   margin-top: 8px;
-  min-height: 44px;
+  width: 100%;
 }
 
 @media (max-width: 800px) {

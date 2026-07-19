@@ -238,7 +238,7 @@ function splitAnalysisSegments(text) {
 
 .analysis-box {
   padding: 16px;
-  background: #ffffff;
+  background: var(--surface-strong);
   border: 1px solid var(--color-border);
   border-radius: var(--radius);
 }

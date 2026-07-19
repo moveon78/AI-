@@ -57,16 +57,24 @@ def _group_results(
         objective_id = str(objective["id"])
         items = grouped.get(objective_id, [])
         correct = sum(1 for item in items if bool(item.get("is_correct")))
-        ratio = correct / len(items) if items else 0.0
+        points = sum(_answer_points(item) for item in items)
+        ratio = points / len(items) if items else 0.0
         results[objective_id] = {
             "title": objective["title"],
             "is_prerequisite": bool(objective.get("is_prerequisite")),
             "correct": correct,
             "total": len(items),
+            "points": round(points, 2),
             "accuracy": round(ratio * 100, 1),
             "state": state_for_pass if ratio >= pass_ratio else "needs_review",
         }
     return results
+
+
+def _answer_points(answer: dict) -> float:
+    if answer.get("earned_points") is None:
+        return 1.0 if bool(answer.get("is_correct")) else 0.0
+    return max(0.0, min(1.0, float(answer.get("earned_points") or 0)))
 
 
 def evaluate_assessment(kind: str, objectives: list[dict], answers: list[dict]) -> dict:
@@ -74,40 +82,40 @@ def evaluate_assessment(kind: str, objectives: list[dict], answers: list[dict]) 
     if kind not in ASSESSMENT_TYPES:
         raise ValueError(f"Unsupported assessment type: {kind}")
     correct = sum(1 for item in answers if bool(item.get("is_correct")))
-    score = round((correct / len(answers) * 100) if answers else 0.0, 1)
+    earned_points = sum(_answer_points(item) for item in answers)
+    score = round((earned_points / len(answers) * 100) if answers else 0.0, 1)
 
     if kind == "diagnostic":
-        objective_results = _group_results(objectives, answers, "provisional", pass_ratio=1.0)
-        confident = all(str(item.get("confidence") or "").lower() in {"medium", "high"} for item in answers)
+        objective_results = _group_results(objectives, answers, "provisional", pass_ratio=0.8)
         valid = bool(objectives) and len(answers) >= len(objectives) * 2
-        passed = valid and confident and all(
-            item["total"] >= 2 and item["correct"] == item["total"]
+        passed = valid and all(
+            item["total"] >= 2 and item["correct"] == item["total"] and item["accuracy"] >= 80
             for item in objective_results.values()
         )
         if not passed:
             for item in objective_results.values():
-                if item["correct"] != item["total"] or item["total"] < 2:
+                if item["correct"] != item["total"] or item["total"] < 2 or item["accuracy"] < 80:
                     item["state"] = "learning"
     elif kind == "exit_ticket":
         objective_results = _group_results(objectives, answers, "understood")
         valid = len(answers) >= 3
-        passed = valid and correct >= 2 and score >= 66.6
+        passed = valid and correct >= 2 and score >= 60
     elif kind == "stage_gate":
         objective_results = _group_results(objectives, answers, "provisional", pass_ratio=0.8)
         valid = 8 <= len(answers) <= 12
         prerequisite_ok = all(
-            (not item["is_prerequisite"]) or (item["total"] >= 3 and item["correct"] / item["total"] >= 2 / 3)
+            (not item["is_prerequisite"]) or (item["total"] >= 3 and item["accuracy"] >= 66.6)
             for item in objective_results.values()
         )
         for item in objective_results.values():
-            if item["is_prerequisite"] and item["total"] >= 3 and item["correct"] / item["total"] >= 2 / 3:
+            if item["is_prerequisite"] and item["total"] >= 3 and item["accuracy"] >= 66.6:
                 item["state"] = "provisional"
         passed = valid and score >= 80 and prerequisite_ok
     else:
         objective_results = _group_results(objectives, answers, "stable", pass_ratio=0.8)
         valid = 3 <= len(answers) <= 5
         prerequisite_ok = all(
-            (not item["is_prerequisite"]) or (item["total"] >= 1 and item["correct"] == item["total"])
+            (not item["is_prerequisite"]) or (item["total"] >= 1 and item["accuracy"] >= 80)
             for item in objective_results.values()
         )
         passed = valid and score >= 80 and prerequisite_ok
@@ -117,6 +125,7 @@ def evaluate_assessment(kind: str, objectives: list[dict], answers: list[dict]) 
         "valid": valid,
         "passed": passed,
         "score_percent": score,
+        "earned_points": round(earned_points, 2),
         "correct": correct,
         "total": len(answers),
         "objective_results": objective_results,

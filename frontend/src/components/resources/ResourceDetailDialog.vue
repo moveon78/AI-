@@ -309,29 +309,56 @@ const needsSourceReview = computed(() => {
   )
 })
 
+/** Prefer explicit props (learning-stage entry), else bindings returned by resource detail. */
+const resolvedPathId = computed(() => {
+  const fromProp = props.pathId
+  if (fromProp != null && String(fromProp).trim() !== '') return fromProp
+  return resource.value?.path_id ?? null
+})
+
+const resolvedStageIndex = computed(() => {
+  const fromProp = props.stageIndex
+  if (fromProp != null && String(fromProp).trim() !== '') return fromProp
+  return resource.value?.stage_index ?? null
+})
+
+const resolvedObjectiveIds = computed(() => {
+  const ids = resource.value?.objective_ids
+  return Array.isArray(ids) ? ids.filter((id) => id != null && id !== '') : []
+})
+
 const canTakeExitTicket = computed(() =>
   Boolean(
-    props.pathId &&
-    props.stageIndex &&
+    resolvedPathId.value &&
+    resolvedStageIndex.value &&
     resource.value?.id &&
     isLectureResource.value &&
-    (resource.value?.objective_ids || []).length
+    resolvedObjectiveIds.value.length
   )
 )
 
 const exitTicketStateLabel = computed(() => {
-  if (!canTakeExitTicket.value) return '尚未绑定知识目标，请从对应学习阶段进入本讲义。'
+  if (!isLectureResource.value) return ''
+  if (!resolvedPathId.value || !resolvedStageIndex.value) {
+    return '这份讲义还没有关联到学习路径阶段，暂时无法出门测。可到「学习」页对应阶段打开，或重新生成阶段讲义。'
+  }
+  if (!resolvedObjectiveIds.value.length) {
+    return '这份讲义尚未绑定知识目标，系统不知道该测哪些知识点。可到「学习」页对应阶段打开或重新生成。'
+  }
+  if (!canTakeExitTicket.value) {
+    return '暂时无法开始小测，请稍后重试。'
+  }
   if (exitTicketPreparing.value) return '正在提前准备小测题目…'
-  if (exitTicketReady.value) return '小测题目已准备好，点击即可开始。'
+  if (exitTicketReady.value) return '小测题目已准备好，资源库与学习页均可开始。'
   if (exitTicketError.value) return `${exitTicketError.value} 点击后可在测验页重试。`
-  return '小测将在后台提前准备。'
+  return '小测将在后台提前准备，学完即可开始。'
 })
 
 const detailSuggestion = computed(() => {
   if (!resource.value) return '继续学习'
   if (isUnderstood.value) return '进入下一份讲义或阶段测验'
   if (isRead.value && canTakeExitTicket.value) return '完成 3 题讲义小测验证理解'
-  if (canTakeExitTicket.value) return '学完后立刻做出门题，不要在资源库里乱逛'
+  if (canTakeExitTicket.value) return '学完后立刻做出门题验证理解'
   if (resource.value.resource_type === 'animation_script') return '补看分镜后进入 AI 辅导追问'
   if (resource.value.resource_type === 'mind_map') return '根据导图回顾知识结构'
   if (resource.value.resource_type === 'practice_questions') return '立刻用题目进行巩固'
@@ -379,8 +406,8 @@ async function openDetail(res) {
 function exitTicketContext() {
   return {
     userId: props.userId,
-    pathId: props.pathId,
-    stageIndex: props.stageIndex,
+    pathId: resolvedPathId.value,
+    stageIndex: resolvedStageIndex.value,
     assessmentType: 'exit_ticket',
     resourceId: resource.value?.id || ''
   }
@@ -392,7 +419,7 @@ async function prepareExitTicket() {
   exitTicketError.value = ''
   try {
     const idempotencyKey = getOrCreateMasteryAttemptKey(exitTicketContext())
-    await api.startStageAssessment(props.pathId, props.stageIndex, {
+    await api.startStageAssessment(resolvedPathId.value, resolvedStageIndex.value, {
       user_id: props.userId,
       assessment_type: 'exit_ticket',
       resource_id: resource.value.id,
@@ -500,8 +527,8 @@ function openExitTicket() {
   if (!canTakeExitTicket.value) return
   emit('update:modelValue', false)
   router.push(buildMasteryAssessmentRoute({
-    pathId: props.pathId,
-    stageIndex: props.stageIndex,
+    pathId: resolvedPathId.value,
+    stageIndex: resolvedStageIndex.value,
     assessmentType: 'exit_ticket',
     resourceId: resource.value.id,
     subject: resource.value.subject || '',
@@ -589,9 +616,10 @@ function onClosed() {
 
 .production-item {
   padding: 12px;
-  background: var(--surface-muted);
-  border: 1px solid var(--line-default);
+  background: var(--surface-chip);
+  border: 1px solid var(--line-soft);
   border-radius: var(--radius-sm);
+  box-shadow: var(--glass-highlight-soft);
 }
 
 .production-item span {
@@ -914,7 +942,7 @@ function onClosed() {
   place-items: center;
   border-radius: 50%;
   background: var(--brand-600);
-  color: #fff;
+  color: var(--brand-on, #fff);
   font-weight: 700;
   font-size: 0.76rem;
 }

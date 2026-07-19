@@ -79,12 +79,15 @@ QUESTION_ITEM_SCHEMA = {
     "properties": {
         "title": {"type": "string"},
         "content": {"type": "string"},
+        "question_type": {"type": "string"},
+        "difficulty": {"type": "string"},
         "options": {"type": "array", "items": {"type": "string"}},
         "correct_answer": {"type": "string"},
         "explanation": {"type": "string"},
     },
     "required": [
-        "title", "content", "options", "correct_answer", "explanation"
+        "title", "content", "question_type", "difficulty",
+        "options", "correct_answer", "explanation"
     ],
 }
 

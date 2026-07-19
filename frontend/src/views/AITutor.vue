@@ -1,5 +1,5 @@
 <template>
-  <div class="page-stack tutor-page">
+  <div class="page-stack tutor-page bits-ready">
     <!-- A. Hero -->
     <section class="section-card tutor-hero">
       <div v-if="linkedHint" class="linked-banner">
@@ -52,55 +52,47 @@
       <MetricStrip :items="summaryMetrics" />
     </section>
 
-    <!-- B. Context + Chat -->
+    <!-- B. Context + Chat：对话为主，左侧压缩上下文与提示 -->
     <section class="tutor-layout">
       <aside class="context-panel section-card">
         <div class="panel-block">
-          <h3>学习上下文</h3>
+          <div class="panel-head">
+            <h3>学习上下文</h3>
+            <button type="button" class="btn-text panel-link" @click="openLearningPlan">路径</button>
+          </div>
           <el-select v-model="selectedSubject" placeholder="科目" clearable class="field-full">
             <el-option v-for="subject in subjects" :key="subject" :label="subject" :value="subject" />
           </el-select>
+
+          <div class="context-meta" aria-label="当前关联">
+            <div class="meta-row">
+              <span>阶段</span>
+              <strong>{{ relatedStageLabel }}</strong>
+            </div>
+            <div class="meta-row">
+              <span>路径</span>
+              <strong>{{ relatedPathLabel }}</strong>
+            </div>
+            <div v-if="relatedTopics.length" class="meta-topics">
+              <span
+                v-for="topic in relatedTopics"
+                :key="topic"
+                class="topic-tag"
+              >{{ topic }}</span>
+            </div>
+          </div>
+
           <el-input
             v-model="contextNote"
             type="textarea"
-            :rows="3"
-            placeholder="题干、卡点或补充说明"
-            class="field-full"
+            :rows="2"
+            resize="none"
+            placeholder="可粘贴题干、写卡点（可选，不会自动填科目/阶段）"
+            class="field-full context-note"
           />
         </div>
 
-        <div class="panel-block">
-          <h3>关联学习</h3>
-          <div class="related-list">
-            <div class="related-row">
-              <span>当前路径</span>
-              <strong>{{ relatedPathLabel }}</strong>
-            </div>
-            <div class="related-row">
-              <span>当前阶段</span>
-              <strong>{{ relatedStageLabel }}</strong>
-            </div>
-            <div class="related-row">
-              <span>关联主题</span>
-              <div v-if="relatedTopics.length" class="tag-wrap">
-                <span v-for="topic in relatedTopics" :key="topic" class="topic-tag">{{ topic }}</span>
-              </div>
-              <strong v-else class="faint">从学习页进入可自动带入</strong>
-            </div>
-          </div>
-          <div class="soft-links">
-            <button type="button" class="soft-link" @click="openLearningPlan">
-              <strong>查看学习路径</strong>
-              <span>回到阶段路线继续学</span>
-            </button>
-            <button type="button" class="soft-link" @click="openKnowledgeGraph">
-              <strong>查看知识图谱</strong>
-              <span>看主题之间的关联</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="panel-block">
+        <div class="panel-block prompts-block">
           <h3>快捷提问</h3>
           <div class="suggestion-list">
             <button
@@ -109,26 +101,26 @@
               type="button"
               class="prompt-chip"
               :disabled="streaming"
+              :title="prompt"
               @click="applyPrompt(prompt)"
             >
               {{ prompt }}
             </button>
           </div>
-        </div>
-
-        <div class="panel-block">
-          <h3>推荐追问</h3>
-          <div class="tag-wrap">
-            <button
-              v-for="tag in followUpTags"
-              :key="tag"
-              type="button"
-              class="follow-tag"
-              :disabled="streaming"
-              @click="applyPrompt(tag)"
-            >
-              {{ tag }}
-            </button>
+          <div class="follow-row">
+            <span class="follow-label">追问</span>
+            <div class="tag-wrap">
+              <button
+                v-for="tag in followUpTags"
+                :key="tag"
+                type="button"
+                class="follow-tag"
+                :disabled="streaming"
+                @click="applyPrompt(tag)"
+              >
+                {{ tag }}
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -137,7 +129,7 @@
         <div class="chat-topbar">
           <div>
             <strong>辅导对话</strong>
-            <p>围绕当前科目与阶段提问，回答会带上你的练习与画像上下文。</p>
+            <p>{{ chatSubtitle }}</p>
           </div>
           <div class="chat-topbar-actions">
             <button
@@ -197,6 +189,20 @@
               <span class="dot"></span><span class="dot"></span><span class="dot"></span>
             </div>
           </div>
+        </div>
+
+        <!-- 对话内快捷追问：有回复后更贴手 -->
+        <div v-if="messages.length > 1" class="inline-followups">
+          <button
+            v-for="tag in followUpTags"
+            :key="'in-' + tag"
+            type="button"
+            class="follow-tag"
+            :disabled="streaming"
+            @click="applyPrompt(tag)"
+          >
+            {{ tag }}
+          </button>
         </div>
 
         <div class="chat-input-row">
@@ -271,16 +277,18 @@ const tutorModeLabel = computed(() => ((stats.value.total_questions || 0) > 0 ? 
 const modelOptions = computed(() => {
   const models = modelStatus.value?.spark_models || []
   const configured = new Set(models.filter(item => item?.configured).map(item => item.id))
-  if (configured.has('lite') && configured.has('spark-x')) {
+  if (configured.has('lite') && (configured.has('spark-x-flash') || configured.has('spark-x'))) {
     return [
       {
         id: 'hybrid',
         label: '智能混合',
         configured: true,
         recommended: true,
-        description: '普通整理使用 Lite，事实密集问题自动升级 X2'
+        description: '普通整理使用 Lite，事实密集问题自动升级 X2-Flash'
       },
-      ...models.map(item => ({ ...item, recommended: false }))
+      ...models
+        .filter(item => item.id !== 'hybrid')
+        .map(item => ({ ...item, recommended: false }))
     ]
   }
   return models
@@ -312,11 +320,20 @@ const heroSummary = computed(() => {
   return '直接提问或粘贴题目。可先选择科目并填写上下文，回答会更贴合你的进度。'
 })
 
+const chatSubtitle = computed(() => {
+  const bits = []
+  if (selectedSubject.value) bits.push(selectedSubject.value)
+  if (pathContext.value.stage) bits.push(pathContext.value.stage)
+  if (pathContext.value.topic) bits.push(pathContext.value.topic)
+  if (bits.length) return `上下文：${bits.join(' · ')} · 回答会结合练习与画像`
+  return '围绕当前科目与阶段提问，回答会带上练习与画像上下文'
+})
+
 const summaryMetrics = computed(() => [
   { label: '练习', value: stats.value.total_questions || 0, unit: '题' },
   { label: '正确率', value: Number(stats.value.accuracy || 0).toFixed(0), unit: '%' },
   { label: '画像', value: Math.round((profile.value?.profile_completeness || 0) * 100), unit: '%' },
-  { label: '模式', value: tutorModeLabel.value, unit: '' },
+  { label: '消息', value: Math.max(0, messages.value.length - 1), unit: '条' },
 ])
 
 const suggestedPrompts = computed(() => {
@@ -330,7 +347,7 @@ const suggestedPrompts = computed(() => {
     prompts.unshift(`请讲解「${topic}」的核心要点和常见误区`)
   } else if (selectedSubject.value === 'Python') {
     prompts.unshift('Python 里的列表推导式和 for 循环有什么区别？')
-  } else if (selectedSubject.value === '数学') {
+  } else if (selectedSubject.value === '数学' || selectedSubject.value === '高等数学') {
     prompts.unshift('这道题应该先看条件还是先套公式？')
   } else if (selectedSubject.value === '数据结构') {
     prompts.unshift('二叉树遍历怎么快速区分前中后序？')
@@ -338,7 +355,7 @@ const suggestedPrompts = computed(() => {
   if ((stats.value.total_questions || 0) === 0) {
     prompts.push('我还没开始做题，先帮我规划一个入门顺序')
   }
-  return prompts.slice(0, 5)
+  return prompts.slice(0, 4)
 })
 
 onMounted(async () => {
@@ -369,14 +386,25 @@ onMounted(async () => {
     loadPathContext(),
     loadTutorModels()
   ])
-  if (!contextNote.value && (pathContext.value.stage || pathContext.value.topic)) {
-    contextNote.value = [
-      selectedSubject.value ? `科目：${selectedSubject.value}` : '',
-      pathContext.value.stage ? `阶段：${pathContext.value.stage}` : '',
-      pathContext.value.topic ? `主题：${pathContext.value.topic}` : ''
-    ].filter(Boolean).join('；')
+  // 科目/阶段/主题已在侧栏结构化展示，勿再自动塞进「补充说明」
+  // 清理历史会话里遗留的系统模板文案
+  if (isSystemContextBoilerplate(contextNote.value)) {
+    contextNote.value = ''
   }
 })
+
+/** 识别旧版自动写入的路径模板，避免继续出现在输入框里 */
+function isSystemContextBoilerplate(text = '') {
+  const t = String(text || '').trim()
+  if (!t) return false
+  // 旧自动填充：科目：…；阶段：…；主题：…
+  if (/^科目[：:]/.test(t) && /阶段[：:]/.test(t)) return true
+  // 误把 API context 整段存进了 summary
+  if (/^当前科目[：:]/.test(t) && /补充上下文[：:]/.test(t)) return true
+  // 仅复述科目且无用户实质内容
+  if (/^(当前)?科目[：:]\s*\S+$/.test(t) && t.length < 40) return true
+  return false
+}
 
 async function loadTutorModels() {
   modelStatusLoading.value = true
@@ -457,7 +485,9 @@ async function loadConversation() {
     if (res.exists && res.conversation?.messages?.length) {
       messages.value = res.conversation.messages
       if (res.conversation.subject && !selectedSubject.value) selectedSubject.value = res.conversation.subject
-      if (res.conversation.context_summary) contextNote.value = res.conversation.context_summary
+      const summary = res.conversation.context_summary || ''
+      // 只恢复用户手写补充；系统模板不进输入框
+      contextNote.value = isSystemContextBoilerplate(summary) ? '' : summary
       const workflowId = res.conversation.extra?.workflow_id
       if (workflowId) {
         currentWorkflowId.value = workflowId
@@ -510,9 +540,17 @@ async function sendMessage() {
       if (p.exists) profileData = p.profile
     } catch {}
 
+    // 结构化上下文单独组装给模型；补充说明仅当用户手写时才带上
     const contextParts = []
-    if (selectedSubject.value) contextParts.push(`当前科目：${selectedSubject.value}`)
-    if (contextNote.value.trim()) contextParts.push(`补充上下文：${contextNote.value.trim()}`)
+    if (selectedSubject.value) contextParts.push(`科目：${selectedSubject.value}`)
+    if (pathContext.value.stage) contextParts.push(`阶段：${pathContext.value.stage}`)
+    if (pathContext.value.topic) contextParts.push(`主题：${pathContext.value.topic}`)
+    else if (relatedTopics.value.length) contextParts.push(`主题：${relatedTopics.value.slice(0, 3).join('、')}`)
+    if (pathContext.value.title) contextParts.push(`路径：${pathContext.value.title}`)
+    const userNote = contextNote.value.trim()
+    if (userNote && !isSystemContextBoilerplate(userNote)) {
+      contextParts.push(`学生补充：${userNote}`)
+    }
     if ((stats.value.total_questions || 0) > 0) {
       contextParts.push(`历史练习：共 ${stats.value.total_questions} 题，正确率 ${formatPercent(stats.value.accuracy || 0)}`)
     }
@@ -724,132 +762,157 @@ function formatPercent(value) {
 
 .tutor-layout {
   display: grid;
-  grid-template-columns: minmax(260px, 300px) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
+  grid-template-columns: minmax(240px, 280px) minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+  min-height: min(70vh, 640px);
 }
 
 .context-panel {
-  display: grid;
-  gap: 18px;
-  align-content: start;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0 !important;
+  overflow: hidden;
+  max-height: min(74vh, calc(100vh - 200px));
+  position: sticky;
+  top: var(--rail-gap, 12px);
+  align-self: start;
+}
+
+.panel-block {
+  padding: 14px 14px 16px;
+}
+
+.panel-block + .panel-block {
+  border-top: 1px solid var(--line-default);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
 }
 
 .panel-block h3 {
   margin: 0 0 10px;
-  font-size: 1rem;
+  font-size: 0.88rem;
+  font-weight: 650;
   color: var(--ink-strong);
+}
+
+.panel-head h3 {
+  margin: 0;
+}
+
+.panel-link {
+  font-size: 0.75rem !important;
+  padding: 0 4px !important;
+  min-height: auto !important;
 }
 
 .field-full {
   width: 100%;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .field-full:last-child {
   margin-bottom: 0;
 }
 
-.related-list {
+.context-meta {
   display: grid;
-  gap: 12px;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 10px 11px;
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
 }
 
-.related-row span {
-  display: block;
-  color: var(--color-muted);
-  font-size: 12px;
-  margin-bottom: 4px;
+.meta-row {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
 }
 
-.related-row strong {
-  display: block;
+.meta-row span {
+  color: var(--ink-faint);
+  font-size: 0.7rem;
+}
+
+.meta-row strong {
   color: var(--ink-default);
-  font-size: 13px;
-  line-height: 1.55;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.4;
   word-break: break-word;
 }
 
-.related-row strong.faint {
-  color: var(--ink-faint);
-  font-weight: 500;
+.meta-topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
 }
 
 .tag-wrap {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
 }
 
 .topic-tag {
   display: inline-flex;
   align-items: center;
-  min-height: 26px;
-  padding: 0 10px;
+  min-height: 24px;
+  padding: 0 9px;
   border-radius: var(--radius-pill);
   background: var(--brand-soft);
   color: var(--brand-700);
-  font-size: 12px;
+  font-size: 0.7rem;
+  font-weight: 500;
 }
 
-.soft-links {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.soft-link {
-  display: grid;
-  gap: 2px;
-  width: 100%;
-  padding: 10px 12px;
-  text-align: left;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
-  background: var(--surface-muted);
-  cursor: pointer;
-  font: inherit;
-  transition: border-color 0.16s ease, background 0.16s ease;
-}
-
-.soft-link:hover {
-  border-color: var(--line-strong);
-  background: var(--brand-tint);
-}
-
-.soft-link strong {
-  color: var(--ink-strong);
-  font-size: 13px;
-}
-
-.soft-link span {
-  color: var(--color-muted);
-  font-size: 12px;
+.prompts-block {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }
 
 .suggestion-list {
   display: grid;
-  gap: 8px;
+  gap: 6px;
 }
 
 .prompt-chip {
   width: 100%;
-  padding: 11px 12px;
+  padding: 8px 10px;
   text-align: left;
   background: var(--surface-muted);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius);
+  border: 1px solid var(--line-default);
+  border-radius: var(--radius-sm);
   cursor: pointer;
   color: var(--ink-default);
   font: inherit;
-  font-size: 13px;
-  line-height: 1.5;
+  font-size: 0.76rem;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   transition: border-color 0.16s ease, background 0.16s ease;
 }
 
 .prompt-chip:hover:not(:disabled) {
   border-color: var(--line-strong);
-  background: var(--brand-tint);
+  background: var(--brand-soft);
+  color: var(--brand-700);
 }
 
 .prompt-chip:disabled,
@@ -858,17 +921,32 @@ function formatPercent(value) {
   cursor: not-allowed;
 }
 
+.follow-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.follow-label {
+  flex-shrink: 0;
+  margin-top: 5px;
+  color: var(--ink-faint);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
 .follow-tag {
   display: inline-flex;
   align-items: center;
-  min-height: 28px;
-  padding: 0 12px;
-  border: 1px solid var(--color-border);
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--line-default);
   border-radius: var(--radius-pill);
-  background: var(--surface-muted);
+  background: var(--surface-strong, #fff);
   color: var(--ink-soft);
   font: inherit;
-  font-size: 12px;
+  font-size: 0.72rem;
   cursor: pointer;
   transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
@@ -876,14 +954,14 @@ function formatPercent(value) {
 .follow-tag:hover:not(:disabled) {
   color: var(--ink-strong);
   border-color: var(--line-strong);
-  background: var(--brand-tint);
+  background: var(--brand-soft);
 }
 
 .chat-card {
   display: flex;
   flex-direction: column;
-  height: min(70vh, calc(100vh - 280px));
-  min-height: 520px;
+  height: min(74vh, calc(100vh - 200px));
+  min-height: 480px;
   padding: 0 !important;
   overflow: hidden;
 }
@@ -892,21 +970,24 @@ function formatPercent(value) {
   display: flex;
   justify-content: space-between;
   gap: 16px;
-  align-items: center;
-  padding: 16px 18px 12px;
-  border-bottom: 1px solid var(--color-border);
+  align-items: flex-start;
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid var(--line-default);
+  flex-shrink: 0;
 }
 
 .chat-topbar strong {
   display: block;
   color: var(--ink-strong);
+  font-size: 0.95rem;
 }
 
 .chat-topbar p {
   margin: 4px 0 0;
-  color: var(--color-muted);
-  font-size: 13px;
-  line-height: 1.55;
+  color: var(--ink-faint);
+  font-size: 0.76rem;
+  line-height: 1.45;
+  max-width: 48ch;
 }
 
 .chat-topbar-actions {
@@ -928,19 +1009,27 @@ function formatPercent(value) {
 
 .chat-empty {
   align-self: center;
-  margin: 24px 0;
+  margin: auto 0;
   padding: 10px 16px;
-  color: var(--color-muted);
-  font-size: 13px;
-  border: 1px solid var(--color-border);
+  color: var(--ink-faint);
+  font-size: 0.8rem;
+  border: 1px solid var(--line-default);
   border-radius: var(--radius-pill);
   background: var(--surface-muted);
+}
+
+.inline-followups {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 16px 10px;
+  flex-shrink: 0;
 }
 
 .chat-msg {
   display: flex;
   gap: 10px;
-  max-width: 86%;
+  max-width: min(88%, 52rem);
 }
 
 .chat-msg.user {
@@ -1063,9 +1152,10 @@ function formatPercent(value) {
 .chat-input-row {
   display: flex;
   gap: 10px;
-  padding: 14px 16px 0;
-  border-top: 1px solid var(--color-border);
+  padding: 12px 16px 0;
+  border-top: 1px solid var(--line-default);
   align-items: flex-end;
+  flex-shrink: 0;
 }
 
 .chat-input-row .el-input {
@@ -1073,9 +1163,10 @@ function formatPercent(value) {
 }
 
 .helper-copy {
-  margin: 8px 16px 12px;
-  color: var(--color-muted);
-  font-size: 12px;
+  margin: 6px 16px 12px;
+  color: var(--ink-faint);
+  font-size: 0.72rem;
+  flex-shrink: 0;
 }
 
 .retry-banner {
@@ -1114,12 +1205,18 @@ function formatPercent(value) {
 
   .tutor-layout {
     grid-template-columns: 1fr;
+    min-height: 0;
+  }
+
+  .context-panel {
+    position: static;
+    max-height: none;
   }
 
   .chat-card {
     order: -1;
-    height: min(62vh, calc(100vh - 260px));
-    min-height: 440px;
+    height: min(62vh, calc(100vh - 240px));
+    min-height: 420px;
   }
 }
 
@@ -1138,6 +1235,10 @@ function formatPercent(value) {
   .hero-actions .btn-secondary,
   .hero-actions .btn-text {
     flex: 1 1 auto;
+  }
+
+  .prompts-block .suggestion-list {
+    grid-template-columns: 1fr;
   }
 }
 

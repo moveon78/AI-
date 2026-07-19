@@ -306,7 +306,7 @@ function skipSetup() {
   padding: 12px;
   border-radius: 12px;
   border: 1px solid var(--line-default);
-  background: rgba(255, 255, 255, 0.6);
+  background: var(--surface-raised);
   cursor: pointer;
   text-align: center;
   transition: border-color 140ms ease, box-shadow 140ms ease, background 140ms ease;
@@ -340,7 +340,7 @@ function skipSetup() {
   padding: 14px 16px;
   border-radius: 12px;
   border: 1px solid var(--line-default);
-  background: rgba(255, 255, 255, 0.6);
+  background: var(--surface-raised);
   cursor: pointer;
   transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
 }
@@ -472,7 +472,7 @@ function skipSetup() {
 }
 
 .btn-secondary {
-  background: rgba(255, 255, 255, 0.8);
+  background: var(--surface-raised);
   border: 1px solid var(--line-default);
   color: var(--ink-default);
 }

@@ -1,5 +1,5 @@
 <template>
-  <div class="learn" v-loading="loading">
+  <div class="learn bits-ready" v-loading="loading">
     <!-- No path -->
     <section v-if="!loading && !currentPath" class="card empty">
       <h2>选择科目，开始学习</h2>
@@ -7,9 +7,14 @@
         <el-select v-model="selectedSubject" placeholder="科目" size="large" style="min-width: 180px">
           <el-option v-for="s in subjects" :key="s" :label="s" :value="s" />
         </el-select>
-        <button type="button" class="btn-primary" :disabled="!selectedSubject || generating" @click="generatePath">
+        <StarBorder
+          tag="button"
+          type="button"
+          :disabled="!selectedSubject || generating"
+          @click="generatePath"
+        >
           {{ generating ? '创建中…' : '开始' }}
-        </button>
+        </StarBorder>
       </div>
     </section>
 
@@ -18,7 +23,10 @@
       <header class="topbar card">
         <div class="topbar-left">
           <strong class="path-name">{{ currentPath.title || selectedSubject || '学习' }}</strong>
-          <span class="path-meta">{{ currentStageIndex }}/{{ normalizedStages.length }} · {{ progressPercent }}%</span>
+          <span class="path-meta">
+            {{ currentStageIndex }}/{{ normalizedStages.length }} ·
+            <CountUp :value="progressPercent" suffix="%" />
+          </span>
         </div>
         <div class="stage-stepper" role="tablist" aria-label="阶段">
           <button
@@ -52,7 +60,7 @@
             <p class="goal-line">{{ shortGoal }}</p>
           </div>
           <div class="focus-score" aria-label="阶段完成度">
-            <strong>{{ stageProgress?.percent ?? 0 }}%</strong>
+            <strong><CountUp :value="stageProgress?.percent ?? 0" suffix="%" /></strong>
             <span>完成</span>
           </div>
         </div>
@@ -193,6 +201,7 @@ import {
   shouldAutoPrepareStage,
   shouldPrepareStage
 } from '../utils/stageAccess.mjs'
+import { CountUp, StarBorder } from '../components/bits'
 import {
   buildMasteryAssessmentRoute,
   deriveMasteryPrimaryAction,
@@ -780,7 +789,7 @@ async function startStageLearning() {
   padding: 0 10px 0 6px;
   border-radius: 999px;
   border: 1px solid var(--line-default);
-  background: rgba(255, 252, 247, 0.55);
+  background: var(--surface-chip);
   color: var(--ink-soft);
   cursor: pointer;
   transition:
@@ -846,7 +855,7 @@ async function startStageLearning() {
 
 .step.selected i {
   background: var(--brand-600);
-  color: #faf7f2;
+  color: var(--brand-on, #faf7f2);
 }
 
 /* Focus board */
@@ -966,7 +975,7 @@ async function startStageLearning() {
   padding: 12px;
   border: 1px solid var(--line-default);
   border-radius: 13px;
-  background: rgba(255, 252, 247, 0.62);
+  background: var(--surface-raised);
 }
 
 .objective-grid article > div {
@@ -993,7 +1002,7 @@ async function startStageLearning() {
   padding: 10px 12px;
   border-radius: 12px;
   border: 1px solid var(--line-soft);
-  background: rgba(255, 252, 247, 0.5);
+  background: var(--surface-chip);
 }
 
 .checks li.done {
@@ -1027,7 +1036,7 @@ async function startStageLearning() {
 .bar {
   height: 5px;
   border-radius: 99px;
-  background: rgba(28, 27, 25, 0.08);
+  background: var(--track-bg);
   overflow: hidden;
 }
 
@@ -1068,7 +1077,7 @@ async function startStageLearning() {
   padding: 11px 12px;
   border-radius: 12px;
   border: 1px solid var(--line-soft);
-  background: rgba(255, 252, 247, 0.65);
+  background: var(--surface-raised);
   cursor: pointer;
   transition: border-color 140ms ease, background 140ms ease;
 }
@@ -1118,7 +1127,7 @@ async function startStageLearning() {
   border: 1px dashed var(--line-default);
   border-radius: 12px;
   color: var(--ink-soft);
-  background: rgba(255, 252, 247, 0.45);
+  background: var(--surface-chip);
 }
 
 .lecture-preparation strong {
@@ -1160,7 +1169,7 @@ async function startStageLearning() {
 
 .btn-primary {
   background: linear-gradient(180deg, var(--brand-500), var(--brand-600));
-  color: #faf7f2;
+  color: var(--brand-on, #faf7f2);
   box-shadow: 0 2px 10px rgba(var(--brand-rgb), 0.2);
 }
 
@@ -1175,7 +1184,7 @@ async function startStageLearning() {
 }
 
 .btn-secondary {
-  background: rgba(255, 252, 247, 0.8);
+  background: var(--surface-raised);
   border: 1px solid var(--line-default);
   color: var(--ink-default);
 }

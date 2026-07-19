@@ -1,5 +1,5 @@
 <template>
-  <div class="page-stack resource-hub-page">
+  <div class="page-stack resource-hub-page bits-ready">
     <!-- A. Single focus stage: the lecture IS the page headline (like Home “今日”) -->
     <section class="section-card focus-stage">
       <div v-if="sourceMeta.label" class="source-row">
@@ -20,9 +20,9 @@
         <p class="focus-status-line">{{ focusEvidenceLabel }}</p>
 
         <div class="focus-actions">
-          <button type="button" class="btn-primary focus-cta" @click="startPrimaryLearning">
+          <StarBorder tag="button" type="button" class="focus-cta" @click="startPrimaryLearning">
             {{ primaryCtaLabel }}
-          </button>
+          </StarBorder>
           <button type="button" class="btn-secondary" @click="goStagePractice">去做练习</button>
           <button
             v-if="showManualGenerator"
@@ -198,8 +198,8 @@
       v-model="detailVisible"
       :resource-seed="selectedResource"
       :user-id="user.id"
-      :path-id="route.query.path_id"
-      :stage-index="route.query.stage_index"
+      :path-id="detailPathId"
+      :stage-index="detailStageIndex"
       @updated="loadResources"
       @deleted="onResourceDeleted"
     />
@@ -212,6 +212,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '../api'
 import MetricStrip from '../components/ui/MetricStrip.vue'
+import { StarBorder } from '../components/bits'
 import ResourceCard from '../components/resources/ResourceCard.vue'
 import ResourceGroupSection from '../components/resources/ResourceGroupSection.vue'
 import ResourceGenerateDrawer from '../components/resources/ResourceGenerateDrawer.vue'
@@ -267,6 +268,19 @@ const stagePreparationError = ref('')
 const ongoingResources = computed(() =>
   resources.value.filter((item) => item.learning_status !== 'completed')
 )
+
+/** Prefer route deep-link, then selected resource binding, then focused path context. */
+const detailPathId = computed(() => {
+  if (route.query.path_id) return route.query.path_id
+  if (selectedResource.value?.path_id != null) return selectedResource.value.path_id
+  return pathContext.value?.path?.id ?? null
+})
+
+const detailStageIndex = computed(() => {
+  if (route.query.stage_index) return route.query.stage_index
+  if (selectedResource.value?.stage_index != null) return selectedResource.value.stage_index
+  return pathContext.value?.stageIndex ?? null
+})
 const completedResources = computed(() =>
   resources.value.filter((item) => item.learning_status === 'completed')
 )
@@ -574,8 +588,14 @@ function canExitTicketFor(res) {
     ...(res || {}),
     ...(stageEvidenceById.value.get(String(res?.id)) || {})
   }
-  const pathId = pathContext.value?.path?.id || route.query.path_id
-  const stageIndex = pathContext.value?.stageIndex || route.query.stage_index
+  const pathId =
+    item.path_id ??
+    pathContext.value?.path?.id ??
+    route.query.path_id
+  const stageIndex =
+    item.stage_index ??
+    pathContext.value?.stageIndex ??
+    route.query.stage_index
   return Boolean(
     pathId &&
       stageIndex &&
@@ -599,8 +619,8 @@ function startPrimaryLearning() {
   ) {
     router.push(
       buildMasteryAssessmentRoute({
-        pathId: pathContext.value?.path?.id || route.query.path_id,
-        stageIndex: pathContext.value?.stageIndex || route.query.stage_index,
+        pathId: item.path_id ?? pathContext.value?.path?.id ?? route.query.path_id,
+        stageIndex: item.stage_index ?? pathContext.value?.stageIndex ?? route.query.stage_index,
         assessmentType: 'exit_ticket',
         resourceId: item.id,
         subject: item.subject || focusSubject.value || '',

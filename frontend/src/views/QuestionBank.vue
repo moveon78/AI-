@@ -166,8 +166,8 @@
       <div v-if="currentQuestion" class="detail-dialog">
         <div class="detail-head">
           <div>
-            <h3>{{ currentQuestion.title }}</h3>
-            <p>{{ currentQuestion.content }}</p>
+            <MathText tag="h3" :text="currentQuestion.title" block />
+            <MathText tag="p" :text="currentQuestion.content" block />
           </div>
           <div class="detail-tags">
             <el-tag v-if="currentQuestion.ai_generated" type="success" effect="plain">AI生成</el-tag>
@@ -184,7 +184,7 @@
 
         <div v-if="currentQuestion.options" class="option-preview">
           <div v-for="(option, index) in parseOptions(currentQuestion.options)" :key="index">
-            {{ option }}
+            <MathText :text="option" />
           </div>
         </div>
 
@@ -195,7 +195,7 @@
           </div>
           <div>
             <span>解析</span>
-            <p>{{ currentQuestion.explanation || '暂无解析' }}</p>
+            <MathText tag="p" :text="currentQuestion.explanation || '暂无解析'" block />
           </div>
         </div>
 
@@ -273,6 +273,7 @@ import { ElMessage } from 'element-plus'
 import { marked } from 'marked'
 import api from '../api'
 import QuestionFollowupDialog from '../components/QuestionFollowupDialog.vue'
+import MathText from '../components/ui/MathText.vue'
 
 const props = defineProps({
   embedded: { type: Boolean, default: false }

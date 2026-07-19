@@ -23,7 +23,7 @@
 ### 技术特点
 - 前端：Vue 3 + Element Plus + Vue Router
 - 后端：Python FastAPI + SQLAlchemy + SQLite
-- AI 集成：讯飞星火知识库 ChatDoc API + Spark Lite / Spark X2 智能混合 HTTP API
+- AI 集成：讯飞星火知识库 ChatDoc API + Spark Lite / Spark X2-Flash 智能混合 HTTP API（保留 X2 手动档）
 - 响应式设计，支持多设备访问
 
 ## 快速开始
@@ -158,7 +158,7 @@ smart-learning-platform/
 - 星火知识库 ChatDoc：上传、AUTO/TEXT/OCR 解析、摘要、分段、向量化、混合检索、引用和文档问答。
 - Spark Lite：用户画像、常规规划、路径骨架和低风险结构化任务，优先控制调用成本。
 - Spark X2：讲义事实骨架、题目与掌握度测验、答案解析、数学/证明/代码纠错、复杂知识图谱和深度事实复核。
-- 智能混合（推荐）：后端按任务风险自动选择一次合适的模型；高风险任务直接使用 X2，不采用 Lite 生成后再由 X2 全量重写的双倍消耗流程。
+- 智能混合（推荐）：后端按任务风险自动选择一次合适的模型；轻量整理使用 Lite，事实与复杂结构任务使用 X2-Flash，并在瞬时失败时相互降级重试；X2 仍可手动选择。
 
 Lite 适配会自动折叠其不支持的 `system` 角色、按约 8K 输入预算压缩长上下文、按 4K 输出预算限制批量产物，并为结构契约校验、单并发排队、有限重试、空响应、SSE 心跳和断流错误提供统一处理。
 
@@ -173,6 +173,11 @@ XFYUN_CHATDOC_BASE_URL=https://chatdoc.xfyun.cn
 XFYUN_SPARK_LITE_API_PASSWORD=
 XFYUN_SPARK_LITE_BASE_URL=https://spark-api-open.xf-yun.com/v1
 XFYUN_SPARK_DEFAULT_MODEL=lite
+
+# X2-Flash 默认关闭；填写专用密码，或显式允许复用 X2 密码
+XFYUN_SPARK_X2_FLASH_API_PASSWORD=
+XFYUN_SPARK_X2_FLASH_ENABLED=false
+XFYUN_SPARK_X2_FLASH_BASE_URL=https://spark-api-open.xf-yun.com/agent/v1
 
 # 智能混合推荐配置；事实密集和高风险任务会自动使用 X2
 XFYUN_SPARK_API_PASSWORD=

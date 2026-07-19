@@ -64,22 +64,40 @@ class MasteryRulesTests(unittest.TestCase):
         ])
         self.assertEqual([item["is_prerequisite"] for item in objectives], [True, True, False, False])
 
-    def test_diagnostic_skip_requires_two_correct_confident_answers(self):
+    def test_diagnostic_skip_requires_two_correct_answers_without_self_rating(self):
         from mastery import evaluate_assessment
 
         objective = {"id": "s1-loop", "title": "循环", "is_prerequisite": True}
         passed = evaluate_assessment("diagnostic", [objective], [
-            {"objective_id": "s1-loop", "is_correct": True, "confidence": "medium"},
-            {"objective_id": "s1-loop", "is_correct": True, "confidence": "high"},
+            {"objective_id": "s1-loop", "is_correct": True},
+            {"objective_id": "s1-loop", "is_correct": True},
         ])
-        low_confidence = evaluate_assessment("diagnostic", [objective], [
+        legacy_low_confidence = evaluate_assessment("diagnostic", [objective], [
             {"objective_id": "s1-loop", "is_correct": True, "confidence": "low"},
             {"objective_id": "s1-loop", "is_correct": True, "confidence": "high"},
         ])
 
         self.assertTrue(passed["passed"])
         self.assertEqual(passed["objective_results"]["s1-loop"]["state"], "provisional")
-        self.assertFalse(low_confidence["passed"])
+        self.assertTrue(legacy_low_confidence["passed"])
+
+    def test_diagnostic_uses_partial_credit_for_second_attempts(self):
+        from mastery import evaluate_assessment
+
+        objective = {"id": "s1-loop", "title": "循环", "is_prerequisite": True}
+        recovered = evaluate_assessment("diagnostic", [objective], [
+            {"objective_id": "s1-loop", "is_correct": True, "earned_points": 1.0},
+            {"objective_id": "s1-loop", "is_correct": True, "earned_points": 0.6},
+        ])
+        both_retried = evaluate_assessment("diagnostic", [objective], [
+            {"objective_id": "s1-loop", "is_correct": True, "earned_points": 0.6},
+            {"objective_id": "s1-loop", "is_correct": True, "earned_points": 0.6},
+        ])
+
+        self.assertTrue(recovered["passed"])
+        self.assertEqual(recovered["score_percent"], 80.0)
+        self.assertFalse(both_retried["passed"])
+        self.assertEqual(both_retried["score_percent"], 60.0)
 
     def test_exit_ticket_needs_two_of_three(self):
         from mastery import evaluate_assessment
@@ -157,7 +175,10 @@ class MasteryPersistenceContractTests(unittest.TestCase):
         self.assertTrue({"resource_id", "objective_id", "verification_status"}.issubset(StageResourceBinding.__table__.columns.keys()))
         self.assertTrue({"question_id", "objective_id", "assessment_type"}.issubset(StageQuestionBinding.__table__.columns.keys()))
         self.assertTrue({"idempotency_key", "question_ids", "score_percent", "passed"}.issubset(StageAssessmentAttempt.__table__.columns.keys()))
-        self.assertTrue({"attempt_id", "question_id", "objective_id", "confidence"}.issubset(StageAssessmentAnswer.__table__.columns.keys()))
+        self.assertTrue({
+            "attempt_id", "question_id", "objective_id", "confidence",
+            "attempted_answers", "attempt_count", "earned_points",
+        }.issubset(StageAssessmentAnswer.__table__.columns.keys()))
         self.assertTrue({"user_id", "objective_id", "state", "next_review_at", "evidence"}.issubset(ObjectiveMastery.__table__.columns.keys()))
 
 

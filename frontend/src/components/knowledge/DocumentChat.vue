@@ -121,18 +121,27 @@ async function send() {
   min-height: 0;
   height: 100%;
   display: grid;
-  grid-template-rows: auto minmax(160px, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 0;
 }
 
+.chat-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 4px;
+}
+
 .chat-head h3 {
-  margin: 0 0 3px;
-  font-size: 0.88rem;
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 650;
 }
 
 .chat-head span {
   color: var(--ink-faint);
-  font-size: 0.68rem;
+  font-size: 0.7rem;
 }
 
 .chat-body {
@@ -140,39 +149,41 @@ async function send() {
   flex-direction: column;
   gap: 8px;
   overflow: auto;
-  padding: 12px 0;
+  padding: 8px 0 10px;
   min-height: 0;
 }
 
 .chat-empty {
   margin: auto;
   color: var(--ink-faint);
-  font-size: 0.76rem;
+  font-size: 0.78rem;
   text-align: center;
   line-height: 1.6;
-  padding: 12px;
+  padding: 8px 12px;
 }
 
 .chat-empty.soft {
-  margin: 0 auto auto;
+  margin: auto;
 }
 
 .message {
-  max-width: 94%;
-  padding: 9px 11px;
+  max-width: min(92%, 42rem);
+  padding: 9px 12px;
   border-radius: var(--radius-sm);
-  background: var(--surface-muted);
+  background: var(--surface-strong, #fff);
+  border: 1px solid var(--line-default);
 }
 
 .message.user {
   align-self: flex-end;
   background: var(--brand-600);
+  border-color: transparent;
   color: white;
 }
 
 .message p {
   margin: 0;
-  font-size: 0.76rem;
+  font-size: 0.8rem;
   line-height: 1.65;
   white-space: pre-wrap;
 }
@@ -194,13 +205,29 @@ async function send() {
 
 .chat-input {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
+  align-items: end;
+}
+
+.chat-input :deep(.el-textarea__inner) {
+  min-height: 40px !important;
 }
 
 .send-btn {
-  justify-self: end;
-  min-height: 34px;
-  padding: 0 14px;
-  font-size: 0.76rem;
+  min-height: 40px;
+  padding: 0 16px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+@media (max-width: 560px) {
+  .chat-input {
+    grid-template-columns: 1fr;
+  }
+
+  .send-btn {
+    justify-self: end;
+  }
 }
 </style>

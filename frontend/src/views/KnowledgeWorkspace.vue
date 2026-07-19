@@ -51,10 +51,6 @@
           >
             跨资料检索
           </button>
-          <button type="button" class="btn-text" @click="openPlatformFeature('resources')">资源</button>
-          <button type="button" class="btn-text" @click="openPlatformFeature('graph')">图谱</button>
-          <button type="button" class="btn-text" @click="openPlatformFeature('practice')">练习</button>
-          <button type="button" class="btn-text" @click="openPlatformFeature('tutor')">辅导</button>
         </div>
       </div>
       <MetricStrip :items="summaryMetrics" />
@@ -123,7 +119,7 @@
       </p>
     </section>
 
-    <!-- E. Workbench: library + detail + actions/chat -->
+    <!-- E. Workbench: library | detail + chat (2-col, less cramped) -->
     <section v-else class="section-card workbench">
       <DocumentLibrary
         :documents="documents"
@@ -134,42 +130,21 @@
         @delete="deleteDocument"
         @import="openUpload"
       />
-      <DocumentDetail
-        :document="detail"
-        :loading="loadingDetail"
-        :subject-loading="subjectLoading"
-        :retry-loading="retrying"
-        @retry="retrySelected"
-        @open="openPlatformFeature"
-        @confirm-subject="confirmSubject"
-        @update-subject="updateSubject"
-      />
-      <aside class="action-rail">
-        <div class="rail-block">
-          <h3>快捷出口</h3>
-          <div class="soft-links">
-            <button type="button" class="soft-link" :disabled="!selectedId" @click="openPlatformFeature('resources')">
-              <strong>资源中心</strong>
-              <span>查看本资料生成的讲解</span>
-            </button>
-            <button type="button" class="soft-link" :disabled="!selectedId" @click="openPlatformFeature('graph')">
-              <strong>知识图谱</strong>
-              <span>浏览概念关系</span>
-            </button>
-            <button type="button" class="soft-link" :disabled="!selectedId" @click="openPlatformFeature('practice')">
-              <strong>开始练习</strong>
-              <span>私有题库同步题</span>
-            </button>
-            <button type="button" class="soft-link" :disabled="!selectedId" @click="openPlatformFeature('tutor')">
-              <strong>AI 辅导</strong>
-              <span>带着资料上下文追问</span>
-            </button>
-          </div>
-        </div>
-        <div class="rail-block chat-block">
+      <div class="workbench-main">
+        <DocumentDetail
+          :document="detail"
+          :loading="loadingDetail"
+          :subject-loading="subjectLoading"
+          :retry-loading="retrying"
+          @retry="retrySelected"
+          @open="openPlatformFeature"
+          @confirm-subject="confirmSubject"
+          @update-subject="updateSubject"
+        />
+        <div class="workbench-chat">
           <DocumentChat :document="readyDetail" :user-id="user.id" />
         </div>
-      </aside>
+      </div>
     </section>
 
     <!-- F. Upload drawer (has documents) -->
@@ -383,6 +358,7 @@ async function retrySelected() {
   if (!jobId || retrying.value) return
   retrying.value = true
   try {
+    await loadStatus()
     await api.retryKnowledgeJob(jobId, user.value.id, selectedSparkModel.value)
     ElMessage.success(
       `已切换到 ${knowledgeModelLabel(selectedSparkModel.value)} 并从上次成功阶段继续处理`
@@ -570,95 +546,47 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
   font-size: 0.8rem;
 }
 
-/* Workbench */
+/* Workbench: library | main (detail + chat) */
 .workbench {
   display: grid;
-  grid-template-columns: 250px minmax(0, 1fr) 280px;
+  grid-template-columns: minmax(220px, 260px) minmax(0, 1fr);
   gap: 0;
-  min-height: 560px;
+  min-height: min(72vh, 720px);
+  max-height: min(82vh, 900px);
   padding: 0;
   overflow: hidden;
 }
 
 .workbench > :deep(.library) {
-  padding: 18px 14px 18px 18px;
+  padding: 16px 12px 16px 16px;
   border-right: 1px solid var(--line-default);
+  min-height: 0;
+  overflow: hidden;
 }
 
-.workbench > :deep(.detail) {
-  padding: 18px 20px;
+.workbench-main {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) minmax(200px, 280px);
   min-width: 0;
+  min-height: 0;
+}
+
+.workbench-main > :deep(.detail) {
+  padding: 18px 22px 12px;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
 }
 
-.action-rail {
-  display: grid;
-  grid-template-rows: auto minmax(240px, 1fr);
-  border-left: 1px solid var(--line-default);
-  min-width: 0;
-  min-height: 0;
-}
-
-.rail-block {
-  padding: 16px 14px;
-}
-
-.rail-block h3 {
-  margin: 0 0 10px;
-  font-size: 0.88rem;
-}
-
-.soft-links {
-  display: grid;
-  gap: 6px;
-}
-
-.soft-link {
-  display: grid;
-  gap: 2px;
-  width: 100%;
-  padding: 10px 11px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-sm);
-  background: var(--surface-muted);
-  text-align: left;
-  cursor: pointer;
-  transition: background var(--motion-fast), border-color var(--motion-fast);
-}
-
-.soft-link:hover:not(:disabled) {
-  background: var(--brand-soft);
-  border-color: var(--line-default);
-}
-
-.soft-link:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.soft-link strong {
-  font-size: 0.8rem;
-  color: var(--ink-strong);
-}
-
-.soft-link span {
-  font-size: 0.7rem;
-  color: var(--ink-faint);
-}
-
-.chat-block {
-  padding: 0;
+.workbench-chat {
   min-height: 0;
   border-top: 1px solid var(--line-default);
-  display: flex;
-  flex-direction: column;
+  background: var(--surface-muted, rgba(28, 27, 25, 0.02));
 }
 
-.chat-block :deep(.chat-panel) {
-  flex: 1;
-  min-height: 0;
-  border-left: 0;
-  padding: 14px;
+.workbench-chat :deep(.chat-panel) {
+  height: 100%;
+  padding: 12px 16px 14px;
 }
 
 /* Search */
@@ -725,22 +653,27 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
   font-size: 0.8rem;
 }
 
-@media (max-width: 1100px) {
+@media (max-width: 900px) {
   .workbench {
-    grid-template-columns: 230px minmax(0, 1fr);
+    grid-template-columns: 1fr;
+    max-height: none;
+    min-height: 0;
   }
 
-  .action-rail {
-    grid-column: 1 / -1;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
-    grid-template-rows: auto;
-    border-left: 0;
-    border-top: 1px solid var(--line-default);
+  .workbench > :deep(.library) {
+    border-right: 0;
+    border-bottom: 1px solid var(--line-default);
+    max-height: 240px;
+    overflow: auto;
   }
 
-  .chat-block {
-    border-top: 0;
-    border-left: 1px solid var(--line-default);
+  .workbench-main {
+    grid-template-rows: auto minmax(220px, 300px);
+  }
+
+  .workbench-main > :deep(.detail) {
+    max-height: none;
+    overflow: visible;
   }
 }
 
@@ -751,26 +684,6 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
 
   .hero-actions {
     justify-content: flex-start;
-  }
-
-  .workbench {
-    grid-template-columns: 1fr;
-  }
-
-  .workbench > :deep(.library) {
-    border-right: 0;
-    border-bottom: 1px solid var(--line-default);
-    max-height: 280px;
-    overflow: auto;
-  }
-
-  .action-rail {
-    grid-template-columns: 1fr;
-  }
-
-  .chat-block {
-    border-left: 0;
-    border-top: 1px solid var(--line-default);
   }
 
   .search-bar {

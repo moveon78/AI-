@@ -393,6 +393,15 @@ class KnowledgeRepositoryStore:
         self.session.commit()
         return True
 
+    def rewind_job(self, job_id: int, stage: str) -> bool:
+        job = self.get_job(job_id)
+        if not job or job.status != "failed":
+            return False
+        job.stage = stage
+        job.last_successful_stage = stage
+        self.session.commit()
+        return True
+
     def recoverable_job_ids(self) -> list[int]:
         return [
             row.id
@@ -477,6 +486,19 @@ class KnowledgeRepositoryStore:
         self.session.refresh(job)
         return job
 
+    def mark_job_stage(self, job_id: int, stage: str) -> KnowledgeJob | None:
+        job = self.get_job(job_id)
+        if not job:
+            return None
+        job.stage = stage
+        job.status = "running"
+        document = self.session.query(KnowledgeDocument).filter_by(id=job.document_id).first()
+        if document:
+            document.status = stage
+        self.session.commit()
+        self.session.refresh(job)
+        return job
+
     def record_failure(
         self,
         job_id: int,
@@ -484,6 +506,7 @@ class KnowledgeRepositoryStore:
         error_code: str,
         message: str,
         retryable: bool,
+        diagnostic: dict[str, Any] | None = None,
     ) -> None:
         job = self.get_job(job_id)
         if not job:
@@ -493,6 +516,11 @@ class KnowledgeRepositoryStore:
         job.retryable = retryable
         job.error_code = error_code
         job.error_message = message
+        if diagnostic:
+            checkpoint = dict(job.checkpoint or {})
+            checkpoint["last_failure"] = dict(diagnostic)
+            job.checkpoint = checkpoint
+            flag_modified(job, "checkpoint")
         document = self.session.query(KnowledgeDocument).filter_by(id=job.document_id).first()
         if document:
             document.status = "failed"

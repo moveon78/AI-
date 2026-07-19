@@ -190,9 +190,22 @@ def is_valid_mastery_question(item: dict, objective: StageObjective) -> bool:
         if not isinstance(options, list) or len(options) != 4 or not all(str(option).strip() for option in options):
             return False
         answer = re.sub(r"[^A-D]", "", str(item.get("correct_answer") or "").upper())
-        if not answer:
+        if not answer or (question_type == "single_choice" and len(answer) != 1):
             return False
-    elif not str(item.get("correct_answer") or "").strip():
+        if question_type == "multiple_choice" and len(set(answer)) < 2:
+            return False
+    elif question_type == "true_false":
+        options = item.get("options")
+        if not isinstance(options, list) or len(options) != 2 or not all(str(option).strip() for option in options):
+            return False
+        answer = re.sub(r"[^AB]", "", str(item.get("correct_answer") or "").upper())
+        if len(answer) != 1:
+            return False
+    elif question_type == "fill_blank":
+        answer = str(item.get("correct_answer") or "").strip()
+        if not answer or len(answer) > 80:
+            return False
+    else:
         return False
     return True
 
@@ -277,6 +290,44 @@ def _public_question(question: Question, binding: StageQuestionBinding, objectiv
     }
 
 
+def _stored_earned_points(row: StageAssessmentAnswer) -> float:
+    if int(row.attempt_count or 0) <= 0 and not row.attempted_answers:
+        return 1.0 if bool(row.is_correct) else 0.0
+    return max(0.0, min(1.0, float(row.earned_points or 0)))
+
+
+def _answer_attempt_payload(row: StageAssessmentAnswer, question: Question) -> dict:
+    attempted_answers = list(row.attempted_answers or [])
+    if not attempted_answers and row.user_answer:
+        attempted_answers = [row.user_answer]
+    attempt_count = int(row.attempt_count or len(attempted_answers))
+    resolved = bool(row.is_correct) or attempt_count >= 2
+    if row.is_correct:
+        status = "correct"
+        message = "第一次答对，本题获得 100% 分值。" if attempt_count <= 1 else "第二次修正正确，本题获得 60% 分值。"
+    elif resolved:
+        status = "exhausted"
+        message = "两次尝试均未答对，先查看解析，再继续后面的题目。"
+    else:
+        status = "retry"
+        message = "这次没有答对。重新检查题干中的限定条件，你还有一次修正机会。"
+    payload = {
+        "question_id": row.question_id,
+        "attempted_answers": attempted_answers,
+        "attempt_count": attempt_count,
+        "status": status,
+        "resolved": resolved,
+        "is_correct": bool(row.is_correct),
+        "can_retry": not resolved,
+        "earned_points": round(_stored_earned_points(row), 2),
+        "message": message,
+    }
+    if resolved:
+        payload["correct_answer"] = question.correct_answer
+        payload["explanation"] = question.explanation
+    return payload
+
+
 def _attempt_payload(db: Session, attempt: StageAssessmentAttempt) -> dict:
     questions = db.query(Question).filter(Question.id.in_(attempt.question_ids or [])).all()
     question_map = {question.id: question for question in questions}
@@ -290,11 +341,22 @@ def _attempt_payload(db: Session, attempt: StageAssessmentAttempt) -> dict:
     objective_ids = {binding.objective_id for binding in bindings}
     objectives = db.query(StageObjective).filter(StageObjective.id.in_(objective_ids)).all() if objective_ids else []
     objective_map = {objective.id: objective for objective in objectives}
+    answer_rows = db.query(StageAssessmentAnswer).filter(
+        StageAssessmentAnswer.attempt_id == attempt.id
+    ).all()
+    answer_map = {row.question_id: row for row in answer_rows}
     public_questions = []
     for question_id in attempt.question_ids or []:
         binding = binding_map.get(question_id)
         if question_id in question_map and binding and binding.objective_id in objective_map:
-            public_questions.append(_public_question(question_map[question_id], binding, objective_map[binding.objective_id]))
+            public_question = _public_question(
+                question_map[question_id], binding, objective_map[binding.objective_id]
+            )
+            if question_id in answer_map:
+                public_question["progress"] = _answer_attempt_payload(
+                    answer_map[question_id], question_map[question_id]
+                )
+            public_questions.append(public_question)
     return {
         "attempt_id": attempt.id,
         "assessment_type": attempt.assessment_type,
@@ -431,6 +493,73 @@ def _normalized_answer(value: str | None) -> str:
     return text
 
 
+def record_answer_attempt(
+    db: Session,
+    attempt_id: int,
+    user_id: int,
+    question_id: int,
+    answer: str,
+) -> dict:
+    attempt = db.query(StageAssessmentAttempt).filter(
+        StageAssessmentAttempt.id == attempt_id,
+        StageAssessmentAttempt.user_id == user_id,
+    ).first()
+    if not attempt:
+        raise ValueError("测验不存在")
+    if attempt.status != "in_progress":
+        raise ValueError("本次测验已结束")
+    if question_id not in list(attempt.question_ids or []):
+        raise ValueError("题目不属于本次测验")
+
+    submitted_answer = str(answer or "").strip()
+    if not submitted_answer:
+        raise ValueError("请先选择或填写答案")
+
+    question = db.query(Question).filter(Question.id == question_id).first()
+    binding = db.query(StageQuestionBinding).filter(
+        StageQuestionBinding.question_id == question_id,
+        StageQuestionBinding.path_id == attempt.path_id,
+        StageQuestionBinding.stage_index == attempt.stage_index,
+        StageQuestionBinding.assessment_type == attempt.assessment_type,
+    ).first()
+    if not question or not binding:
+        raise ValueError("题目绑定信息不存在")
+
+    row = db.query(StageAssessmentAnswer).filter(
+        StageAssessmentAnswer.attempt_id == attempt.id,
+        StageAssessmentAnswer.question_id == question_id,
+    ).first()
+    if row and (bool(row.is_correct) or int(row.attempt_count or 0) >= 2):
+        return _answer_attempt_payload(row, question)
+
+    if row is None:
+        row = StageAssessmentAnswer(
+            attempt_id=attempt.id,
+            question_id=question_id,
+            objective_id=binding.objective_id,
+            user_answer=None,
+            is_correct=False,
+            attempted_answers=[],
+            attempt_count=0,
+            earned_points=0.0,
+            time_spent=0,
+        )
+        db.add(row)
+
+    attempted_answers = list(row.attempted_answers or [])
+    attempted_answers.append(submitted_answer)
+    attempt_count = len(attempted_answers)
+    is_correct = _normalized_answer(submitted_answer) == _normalized_answer(question.correct_answer)
+    row.user_answer = submitted_answer
+    row.attempted_answers = attempted_answers
+    row.attempt_count = attempt_count
+    row.is_correct = is_correct
+    row.earned_points = 1.0 if is_correct and attempt_count == 1 else (0.6 if is_correct else 0.0)
+    db.commit()
+    db.refresh(row)
+    return _answer_attempt_payload(row, question)
+
+
 def _serialize_result(db: Session, attempt: StageAssessmentAttempt) -> dict:
     answer_rows = db.query(StageAssessmentAnswer).filter(
         StageAssessmentAnswer.attempt_id == attempt.id
@@ -452,7 +581,7 @@ def _serialize_result(db: Session, attempt: StageAssessmentAttempt) -> dict:
         [{
             "objective_id": str(row.objective_id),
             "is_correct": row.is_correct,
-            "confidence": row.confidence,
+            "earned_points": _stored_earned_points(row),
         } for row in answer_rows],
     )
     public_results = {}
@@ -468,6 +597,7 @@ def _serialize_result(db: Session, attempt: StageAssessmentAttempt) -> dict:
         "valid": evaluation["valid"],
         "passed": evaluation["passed"],
         "score_percent": evaluation["score_percent"],
+        "earned_points": evaluation["earned_points"],
         "correct": evaluation["correct"],
         "total": evaluation["total"],
         "objective_results": public_results,
@@ -475,6 +605,8 @@ def _serialize_result(db: Session, attempt: StageAssessmentAttempt) -> dict:
             "question_id": row.question_id,
             "user_answer": row.user_answer,
             "is_correct": row.is_correct,
+            "attempt_count": int(row.attempt_count or 1),
+            "earned_points": round(_stored_earned_points(row), 2),
             "correct_answer": question_map[row.question_id].correct_answer,
             "explanation": question_map[row.question_id].explanation,
         } for row in answer_rows if row.question_id in question_map],
@@ -503,10 +635,6 @@ def submit_assessment(
         return _serialize_result(db, attempt)
 
     expected = list(attempt.question_ids or [])
-    submitted = [int(item.get("question_id")) for item in answers if str(item.get("question_id", "")).isdigit()]
-    if len(submitted) != len(expected) or set(submitted) != set(expected):
-        raise ValueError("请完成本次测验的全部题目")
-
     questions = db.query(Question).filter(Question.id.in_(expected)).all()
     question_map = {row.id: row for row in questions}
     bindings = db.query(StageQuestionBinding).filter(
@@ -516,20 +644,43 @@ def submit_assessment(
         StageQuestionBinding.assessment_type == attempt.assessment_type,
     ).all()
     binding_map = {row.question_id: row for row in bindings}
-    for item in answers:
-        question_id = int(item["question_id"])
-        question = question_map[question_id]
-        binding = binding_map[question_id]
-        is_correct = _normalized_answer(item.get("answer")) == _normalized_answer(question.correct_answer)
-        db.add(StageAssessmentAnswer(
-            attempt_id=attempt.id,
-            question_id=question_id,
-            objective_id=binding.objective_id,
-            user_answer=str(item.get("answer") or ""),
-            is_correct=is_correct,
-            confidence=str(item.get("confidence") or "").lower() or None,
-            time_spent=max(0, int(item.get("time_spent") or 0)),
-        ))
+    recorded_rows = db.query(StageAssessmentAnswer).filter(
+        StageAssessmentAnswer.attempt_id == attempt.id
+    ).all()
+    if recorded_rows:
+        recorded_map = {row.question_id: row for row in recorded_rows}
+        complete = set(recorded_map) == set(expected) and all(
+            bool(row.is_correct) or int(row.attempt_count or 0) >= 2
+            for row in recorded_rows
+        )
+        if not complete:
+            raise ValueError("请先完成每道题的作答机会")
+    else:
+        submitted = [
+            int(item.get("question_id"))
+            for item in answers
+            if str(item.get("question_id", "")).isdigit()
+        ]
+        if len(submitted) != len(expected) or set(submitted) != set(expected):
+            raise ValueError("请完成本次测验的全部题目")
+        for item in answers:
+            question_id = int(item["question_id"])
+            question = question_map[question_id]
+            binding = binding_map[question_id]
+            user_answer = str(item.get("answer") or "")
+            is_correct = _normalized_answer(user_answer) == _normalized_answer(question.correct_answer)
+            db.add(StageAssessmentAnswer(
+                attempt_id=attempt.id,
+                question_id=question_id,
+                objective_id=binding.objective_id,
+                user_answer=user_answer,
+                is_correct=is_correct,
+                confidence=str(item.get("confidence") or "").lower() or None,
+                attempted_answers=[user_answer],
+                attempt_count=1,
+                earned_points=1.0 if is_correct else 0.0,
+                time_spent=max(0, int(item.get("time_spent") or 0)),
+            ))
     attempt.status = "completed"
     attempt.completed_at = datetime.utcnow()
     db.flush()

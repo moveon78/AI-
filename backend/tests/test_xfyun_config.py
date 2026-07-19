@@ -10,6 +10,7 @@ def test_settings_report_flags_without_exposing_secrets(monkeypatch):
     monkeypatch.setenv("XFYUN_CHATDOC_SECRET", "secret-value")
     monkeypatch.setenv("XFYUN_SPARK_API_PASSWORD", "password-value")
     monkeypatch.setenv("XFYUN_SPARK_LITE_API_PASSWORD", "lite-password-value")
+    monkeypatch.setenv("XFYUN_SPARK_X2_FLASH_API_PASSWORD", "flash-password-value")
     monkeypatch.delenv("XFYUN_SPARK_MODEL", raising=False)
     monkeypatch.delenv("XFYUN_SPARK_DEFAULT_MODEL", raising=False)
 
@@ -27,7 +28,18 @@ def test_settings_report_flags_without_exposing_secrets(monkeypatch):
             "label": "智能混合",
             "configured": True,
             "recommended": True,
-            "description": "Lite 处理低风险任务，X2 接管事实与复杂结构任务",
+            "description": "Lite 处理轻量任务，X2-Flash 接管事实与复杂结构任务",
+        },
+        {
+            "id": "spark-x-flash",
+            "label": "Spark X2-Flash",
+            "configured": True,
+            "recommended": False,
+            "max_input_tokens": 262144,
+            "max_output_tokens": 262144,
+            "supports_system_role": True,
+            "supports_json_mode": True,
+            "supports_function_tools": True,
         },
         {
             "id": "lite",
@@ -53,9 +65,27 @@ def test_settings_report_flags_without_exposing_secrets(monkeypatch):
         },
     ]
     assert settings.is_model_configured("hybrid") is True
+    assert settings.is_model_configured("spark-x-flash") is True
+    assert settings.spark_flash_api_password == "flash-password-value"
+    assert settings.spark_flash_enabled is True
     assert "secret-value" not in repr(status)
     assert "password-value" not in repr(status)
     assert "lite-password-value" not in repr(status)
+
+
+def test_flash_does_not_implicitly_reuse_x2_password_without_opt_in(monkeypatch):
+    monkeypatch.setenv("XFYUN_SPARK_API_PASSWORD", "x2-password")
+    # Empty values deliberately shadow a developer's local .env so this test
+    # proves the fallback behavior without depending on their credentials.
+    monkeypatch.setenv("XFYUN_SPARK_X2_FLASH_API_PASSWORD", "")
+    monkeypatch.setenv("XFYUN_SPARK_X2_FLASH_ENABLED", "false")
+
+    settings = XfyunSettings.from_env()
+
+    assert settings.spark_flash_api_password == ""
+    assert settings.spark_flash_enabled is False
+    assert settings.is_model_configured("spark-x-flash") is False
+    assert settings.is_model_configured("hybrid") is False
 
 
 def test_status_endpoint_never_returns_credentials():

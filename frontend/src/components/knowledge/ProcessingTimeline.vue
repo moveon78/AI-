@@ -113,14 +113,28 @@ const visibleStages = [
 
 .stage-track {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 6px 8px;
+  flex-wrap: nowrap;
+  gap: 0;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
 }
 
 .stage-track span {
+  position: relative;
+  flex: 1 0 auto;
+  padding: 4px 8px 4px 0;
   color: var(--ink-faint);
-  font-size: 0.66rem;
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
+
+.stage-track span:not(:last-child)::after {
+  content: '›';
+  margin-left: 8px;
+  color: var(--ink-faint);
+  opacity: 0.55;
+  font-weight: 400;
 }
 
 .stage-track span.complete {

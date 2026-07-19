@@ -79,6 +79,7 @@ class XfyunSparkClient:
         self.retry_delays = tuple(retry_delays)
         self.queue_timeout = max(1.0, float(queue_timeout))
         self.model_id = model_id or settings.spark_model
+        self.request_model = self.model_id
         if self.model_id == "lite":
             self.api_password = settings.spark_lite_api_password
             self.base_url = settings.spark_lite_base_url
@@ -89,8 +90,18 @@ class XfyunSparkClient:
             self.supports_function_tools = False
             self.supports_system_role = False
             self._request_slots = asyncio.Semaphore(1)
+        elif self.model_id == "spark-x-flash":
+            self.request_model = "spark-x"
+            self.api_password = settings.spark_flash_api_password
+            self.base_url = settings.spark_flash_base_url
+            self.max_output_tokens = 262144
+            self.max_input_tokens = 262144
+            self.supports_function_tools = True
+            self.supports_system_role = True
+            self._request_slots = asyncio.Semaphore(8)
         else:
             self.model_id = "spark-x"
+            self.request_model = "spark-x"
             self.api_password = settings.spark_api_password
             self.base_url = settings.spark_base_url
             self.max_output_tokens = 128000
@@ -303,6 +314,30 @@ class XfyunSparkClient:
                 errors.append(f"{path} 不得大于 {schema['maximum']}")
         return errors
 
+    @classmethod
+    def _schema_instance_template(cls, schema: dict[str, Any]) -> Any:
+        schema_type = schema.get("type")
+        if schema_type == "object":
+            properties = schema.get("properties") or {}
+            keys = list(schema.get("required") or properties.keys())
+            return {
+                key: cls._schema_instance_template(properties.get(key) or {})
+                for key in keys
+            }
+        if schema_type == "array":
+            item_schema = schema.get("items")
+            if isinstance(item_schema, dict):
+                count = max(1, int(schema.get("minItems", 1) or 1))
+                return [cls._schema_instance_template(item_schema) for _ in range(count)]
+            return []
+        if schema_type == "integer":
+            return 0
+        if schema_type == "number":
+            return 0.0
+        if schema_type == "boolean":
+            return False
+        return ""
+
     async def _acquire_slot(self) -> None:
         try:
             await asyncio.wait_for(self._request_slots.acquire(), timeout=self.queue_timeout)
@@ -371,7 +406,7 @@ class XfyunSparkClient:
         response_format: dict[str, str] | None = None,
     ) -> CompletionResult:
         body = {
-            "model": self.model_id,
+            "model": self.request_model,
             "messages": self._prepare_messages(messages),
             "stream": False,
             "temperature": min(2.0, max(0.0, float(temperature))),
@@ -414,31 +449,38 @@ class XfyunSparkClient:
         temperature: float = 0.2,
     ) -> StructuredResult:
         if not self.supports_function_tools:
-            lite_messages = [dict(message) for message in messages]
+            instance_template = self._schema_instance_template(schema)
             output_constraint = (
-                "\n\n【输出约束】只输出符合下列 schema 的 JSON 数据实例；"
-                "不要复述 schema 本身，不要输出 type/properties/required 等 schema 定义，"
-                "不要使用 Markdown 代码块或补充说明。"
-                f"\nSchema：{json.dumps(schema, ensure_ascii=False)}"
+                "\n\n【输出约束】只输出最终 JSON 数据对象，不要解释，"
+                "不要输出 type/properties/required 等 schema 定义，也不要使用 Markdown。"
+                "严格沿用下面的 JSON 数据骨架，保持字段与类型不变，"
+                "并把空值替换为依据任务得到的真实内容：\nJSON 数据骨架："
+                + json.dumps(instance_template, ensure_ascii=False)
             )
-            last_user = next(
-                (
-                    index
-                    for index in range(len(lite_messages) - 1, -1, -1)
-                    if lite_messages[index].get("role") == "user"
-                ),
-                None,
-            )
-            if last_user is None:
-                lite_messages.append(
-                    {"role": "user", "content": output_constraint.strip()}
-                )
-            else:
-                lite_messages[last_user]["content"] = (
-                    str(lite_messages[last_user].get("content") or "")
-                    + output_constraint
-                )
 
+            def build_lite_messages(correction: str = "") -> list[dict[str, Any]]:
+                constrained = [dict(message) for message in messages]
+                last_user = next(
+                    (
+                        index
+                        for index in range(len(constrained) - 1, -1, -1)
+                        if constrained[index].get("role") == "user"
+                    ),
+                    None,
+                )
+                constraint = output_constraint + correction
+                if last_user is None:
+                    constrained.append(
+                        {"role": "user", "content": constraint.strip()}
+                    )
+                else:
+                    constrained[last_user]["content"] = (
+                        str(constrained[last_user].get("content") or "")
+                        + constraint
+                    )
+                return constrained
+
+            lite_messages = build_lite_messages()
             errors: list[str] = []
             for repair_attempt in range(2):
                 completion = await self.complete(
@@ -461,21 +503,10 @@ class XfyunSparkClient:
                         sid=completion.sid,
                     )
                 if repair_attempt == 0:
-                    lite_messages.extend(
-                        [
-                            {
-                                "role": "assistant",
-                                "content": completion.content[:12000],
-                            },
-                            {
-                                "role": "user",
-                                "content": (
-                                    "上一次输出未通过校验。只修正下面列出的错误，"
-                                    "保留已正确的内容，并重新输出完整 JSON 对象：\n- "
-                                    + "\n- ".join(errors[:12])
-                                ),
-                            },
-                        ]
+                    lite_messages = build_lite_messages(
+                        "\n\n【校验修复】上一次输出未通过校验，不要模仿或复述错误输出。"
+                        "请重新根据原任务填写上面的数据骨架，并修正以下问题：\n- "
+                        + "\n- ".join(errors[:12])
                     )
             raise XfyunTransientError(
                 "Xfyun Spark returned invalid structured output."
@@ -483,7 +514,7 @@ class XfyunSparkClient:
             )
 
         body: dict[str, Any] = {
-            "model": self.model_id,
+            "model": self.request_model,
             "messages": messages,
             "stream": False,
             "temperature": min(2.0, max(0.0, float(temperature))),
@@ -578,7 +609,7 @@ class XfyunSparkClient:
         del model
         self._require_configuration()
         body = {
-            "model": self.model_id,
+            "model": self.request_model,
             "messages": self._prepare_messages([
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message},

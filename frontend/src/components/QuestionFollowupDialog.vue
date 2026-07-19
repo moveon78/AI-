@@ -330,16 +330,16 @@ function scrollToBottom() {
 
 .citation-strip strong {
   width: 100%;
-  color: #0f766e;
+  color: var(--brand-600);
   font-size: 12px;
 }
 
 .citation-chip {
   padding: 4px 8px;
   border-radius: 6px;
-  border: 1px solid #99f6e4;
-  background: #f0fdfa;
-  color: #0f766e;
+  border: 1px solid rgba(var(--brand-rgb), 0.22);
+  background: var(--brand-soft);
+  color: var(--brand-700);
   font-size: 12px;
 }
 

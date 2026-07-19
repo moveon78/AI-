@@ -34,12 +34,31 @@ def valid_supplied_questions(objectives, count=8, offset=0):
     return supplied
 
 
-def valid_ai_question_items(objectives, count=2, offset=0):
-    return [
-        {**item, "objective_key": objective.objective_key, "objective_title": objective.title}
-        for objective in objectives
-        for item in valid_supplied_questions([objective], count=count, offset=offset)[objective.objective_key]
-    ]
+def valid_ai_question_items(objectives, count=2, offset=0, question_types=None):
+    question_types = question_types or ["single_choice", "true_false", "multiple_choice", "fill_blank"]
+    items = []
+    for objective in objectives:
+        for index in range(count):
+            question_type = question_types[index % len(question_types)]
+            item = {
+                "objective_key": objective.objective_key,
+                "objective_title": objective.title,
+                "title": f"{objective.title}知识题 {offset + index + 1}",
+                "content": f"关于{objective.title}的客观知识题（版本 {offset + index + 1}）",
+                "question_type": question_type,
+                "difficulty": "medium",
+                "options": ["错误一", "正确项", "错误二", "正确项二"],
+                "correct_answer": "B",
+                "explanation": f"本题直接检验{objective.title}的知识与应用。",
+            }
+            if question_type == "fill_blank":
+                item.update(options=[], correct_answer="核心术语")
+            elif question_type == "true_false":
+                item.update(options=["正确", "错误"], correct_answer="A")
+            elif question_type == "multiple_choice":
+                item.update(correct_answer="BD")
+            items.append(item)
+    return items
 
 
 class MasteryApiTests(unittest.IsolatedAsyncioTestCase):
@@ -137,7 +156,9 @@ class MasteryApiTests(unittest.IsolatedAsyncioTestCase):
             main.ai_client,
             "structured",
             new=AsyncMock(return_value=SimpleNamespace(data={
-                "questions": valid_ai_question_items(objectives, count=2)
+                "questions": valid_ai_question_items(
+                    objectives, count=2, question_types=["single_choice", "fill_blank"]
+                )
             })),
         ):
             generated = await main.generate_mastery_question_items(
@@ -146,6 +167,27 @@ class MasteryApiTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertGreaterEqual(len(generated["english-core"]), 2)
         self.assertGreaterEqual(len(generated["english-method"]), 1)
+
+    async def test_stage_gate_generator_keeps_four_objectively_scorable_question_types(self):
+        objective = ensure_stage_objectives(self.db, self.path, 1)[0]
+        question_types = ["single_choice", "multiple_choice", "fill_blank", "true_false"]
+        generated_items = valid_ai_question_items(
+            [objective], count=4, question_types=question_types
+        )
+
+        with patch.object(
+            main.ai_client,
+            "structured",
+            new=AsyncMock(return_value=SimpleNamespace(data={"questions": generated_items})),
+        ):
+            generated = await main.generate_mastery_question_items(
+                self.path, [objective], "stage_gate"
+            )
+
+        self.assertEqual(
+            {item["question_type"] for item in generated[objective.objective_key]},
+            set(question_types),
+        )
 
     async def test_start_endpoint_repairs_only_missing_objectives_with_dynamic_generation(self):
         path = LearningPath(
@@ -241,20 +283,22 @@ class MasteryApiTests(unittest.IsolatedAsyncioTestCase):
         ))
         self.db.commit()
         objective = ensure_stage_objectives(self.db, path, 1)[0]
-        ai_items = [
-            {
+        ai_items = []
+        for index, question_type in enumerate(["single_choice", "true_false"]):
+            item = {
                 "objective_key": objective.objective_key,
                 "objective_title": objective.title,
                 "title": f"样本判读 {index + 1}",
                 "content": f"根据样本证据，案例 {index + 1} 应如何判断？",
-                "question_type": "选择题",
+                "question_type": question_type,
                 "difficulty": "medium",
                 "options": ["搬运作用", "温度计读数", "语言语法", "账户设置"],
                 "correct_answer": "搬运作用",
                 "explanation": "粒径分布和磨圆度是判断搬运过程的直接证据。",
             }
-            for index in range(2)
-        ]
+            if question_type == "true_false":
+                item.update(options=["正确", "错误"], correct_answer="A")
+            ai_items.append(item)
         chat = AsyncMock(return_value=SimpleNamespace(data={"questions": ai_items}))
 
         with patch.object(main.ai_client, "structured", new=chat):
@@ -268,10 +312,12 @@ class MasteryApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("用户上传的火星样本笔记", user_message)
         self.assertIn("schema", chat.await_args.kwargs)
         self.assertLessEqual(len(user_message), 8000)
+        self.assertEqual(
+            {item["question_type"] for item in generated[objective.objective_key]},
+            {"single_choice", "true_false"},
+        )
         self.assertTrue(all(
-            item["correct_answer"] == "A"
-            and item["question_type"] == "single_choice"
-            and objective.title in item["title"]
+            item["correct_answer"] == "A" and objective.title in item["title"]
             for item in generated[objective.objective_key]
         ))
 

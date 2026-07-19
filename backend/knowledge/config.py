@@ -24,6 +24,9 @@ class XfyunSettings:
     spark_model: str
     spark_lite_api_password: str = ""
     spark_lite_base_url: str = "https://spark-api-open.xf-yun.com/v1"
+    spark_flash_api_password: str = ""
+    spark_flash_base_url: str = "https://spark-api-open.xf-yun.com/agent/v1"
+    spark_flash_enabled: bool = False
     spark_default_model: str = ""
     spark_connect_timeout: float = 10.0
     spark_read_timeout: float = 90.0
@@ -40,16 +43,24 @@ class XfyunSettings:
             except (TypeError, ValueError):
                 return default
 
+        x2_password = (
+            os.getenv("XFYUN_SPARK_X2_API_PASSWORD", "").strip()
+            or os.getenv("XFYUN_SPARK_API_PASSWORD", "").strip()
+        )
+        explicit_flash_password = os.getenv(
+            "XFYUN_SPARK_X2_FLASH_API_PASSWORD", ""
+        ).strip()
+        flash_opt_in = os.getenv(
+            "XFYUN_SPARK_X2_FLASH_ENABLED", ""
+        ).strip().lower() in {"1", "true", "yes", "on"}
+
         return cls(
             chatdoc_app_id=os.getenv("XFYUN_CHATDOC_APP_ID", "").strip(),
             chatdoc_secret=os.getenv("XFYUN_CHATDOC_SECRET", "").strip(),
             chatdoc_base_url=os.getenv(
                 "XFYUN_CHATDOC_BASE_URL", "https://chatdoc.xfyun.cn"
             ).rstrip("/"),
-            spark_api_password=(
-                os.getenv("XFYUN_SPARK_X2_API_PASSWORD", "").strip()
-                or os.getenv("XFYUN_SPARK_API_PASSWORD", "").strip()
-            ),
+            spark_api_password=x2_password,
             spark_base_url=os.getenv(
                 "XFYUN_SPARK_X2_BASE_URL",
                 os.getenv(
@@ -63,6 +74,14 @@ class XfyunSettings:
             spark_lite_base_url=os.getenv(
                 "XFYUN_SPARK_LITE_BASE_URL", "https://spark-api-open.xf-yun.com/v1"
             ).rstrip("/"),
+            spark_flash_api_password=(
+                explicit_flash_password or (x2_password if flash_opt_in else "")
+            ),
+            spark_flash_base_url=os.getenv(
+                "XFYUN_SPARK_X2_FLASH_BASE_URL",
+                "https://spark-api-open.xf-yun.com/agent/v1",
+            ).rstrip("/"),
+            spark_flash_enabled=bool(explicit_flash_password or flash_opt_in),
             spark_default_model=os.getenv("XFYUN_SPARK_DEFAULT_MODEL", "").strip(),
             spark_connect_timeout=timeout_value("XFYUN_SPARK_CONNECT_TIMEOUT", 10.0),
             spark_read_timeout=timeout_value("XFYUN_SPARK_READ_TIMEOUT", 90.0),
@@ -73,7 +92,7 @@ class XfyunSettings:
     @property
     def default_spark_model(self) -> str:
         requested = self.spark_default_model
-        if requested in {"lite", "spark-x"} and self.is_model_configured(requested):
+        if requested in {"lite", "spark-x-flash", "spark-x"} and self.is_model_configured(requested):
             return requested
         if self.spark_lite_api_password:
             return "lite"
@@ -81,11 +100,13 @@ class XfyunSettings:
 
     def is_model_configured(self, model: str) -> bool:
         if model == "hybrid":
-            return bool(self.spark_lite_api_password and self.spark_api_password)
+            return bool(self.spark_lite_api_password and self.spark_flash_api_password)
         if model == "lite":
             return bool(self.spark_lite_api_password)
         if model == "spark-x":
             return bool(self.spark_api_password)
+        if model == "spark-x-flash":
+            return bool(self.spark_flash_api_password)
         return False
 
     def public_status(self) -> dict[str, Any]:
@@ -93,7 +114,9 @@ class XfyunSettings:
         return {
             "chatdoc_configured": bool(self.chatdoc_app_id and self.chatdoc_secret),
             "spark_configured": bool(
-                self.spark_api_password or self.spark_lite_api_password
+                self.spark_api_password
+                or self.spark_flash_api_password
+                or self.spark_lite_api_password
             ),
             "spark_model": default_model,
             "default_spark_model": default_model,
@@ -102,10 +125,21 @@ class XfyunSettings:
                     "id": "hybrid",
                     "label": "智能混合",
                     "configured": bool(
-                        self.spark_lite_api_password and self.spark_api_password
+                        self.spark_lite_api_password and self.spark_flash_api_password
                     ),
                     "recommended": True,
-                    "description": "Lite 处理低风险任务，X2 接管事实与复杂结构任务",
+                    "description": "Lite 处理轻量任务，X2-Flash 接管事实与复杂结构任务",
+                },
+                {
+                    "id": "spark-x-flash",
+                    "label": "Spark X2-Flash",
+                    "configured": bool(self.spark_flash_api_password),
+                    "recommended": False,
+                    "max_input_tokens": 262144,
+                    "max_output_tokens": 262144,
+                    "supports_system_role": True,
+                    "supports_json_mode": True,
+                    "supports_function_tools": True,
                 },
                 {
                     "id": "lite",

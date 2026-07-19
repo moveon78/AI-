@@ -29,6 +29,8 @@ def settings() -> XfyunSettings:
         spark_model="spark-x",
         spark_lite_api_password="lite-password-value",
         spark_lite_base_url="https://spark.test/v1",
+        spark_flash_api_password="flash-password-value",
+        spark_flash_base_url="https://spark.test/agent/v1",
     )
 
 
@@ -100,6 +102,40 @@ def test_structured_call_forces_function_schema_and_tracks_usage():
         "name": "submit_document_analysis",
     }
     assert payload["tools"][0]["function"]["parameters"] == DOCUMENT_ANALYSIS_SCHEMA
+
+
+def test_flash_uses_agent_endpoint_but_sends_provider_model_name():
+    requests = []
+
+    def handler(request: httpx.Request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json=spark_tool_response(json.dumps({"title": "网络", "concepts": []})),
+        )
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            client = XfyunSparkClient(
+                settings(), http, model_id="spark-x-flash", retry_delays=()
+            )
+            result = await client.structured(
+                messages=[{"role": "user", "content": "分析"}],
+                tool_name="submit_document_analysis",
+                schema=DOCUMENT_ANALYSIS_SCHEMA,
+                thinking="disabled",
+                max_tokens=1800,
+            )
+            return client, result
+
+    client, result = run(scenario())
+    payload = json.loads(requests[0].content)
+
+    assert result.data["title"] == "网络"
+    assert client.model_id == "spark-x-flash"
+    assert client.endpoint == "https://spark.test/agent/v1/chat/completions"
+    assert requests[0].headers["authorization"] == "Bearer flash-password-value"
+    assert payload["model"] == "spark-x"
 
 
 def test_complete_supports_auto_thinking_but_returns_content_only():
@@ -257,6 +293,10 @@ def test_lite_structured_call_uses_json_mode_without_function_tools():
     assert "tools" not in payload
     assert "tool_choice" not in payload
     assert "thinking" not in payload
+    prompt = payload["messages"][-1]["content"]
+    assert "JSON 数据骨架" in prompt
+    assert '"title": ""' in prompt
+    assert '"properties"' not in prompt
     assert result.data == {"title": "树", "concepts": ["节点"]}
 
 
@@ -513,12 +553,9 @@ def test_structured_output_missing_required_fields_is_retried():
 
     assert run(scenario()).data == {"title": "树", "concepts": []}
     assert calls == 2
-    assert "数据实例" in requests[0]["messages"][-1]["content"]
+    assert "JSON 数据骨架" in requests[0]["messages"][-1]["content"]
     assert "上一次输出" in requests[1]["messages"][-1]["content"]
-    assert any(
-        item["role"] == "assistant" and item["content"] == '{"title":"树"}'
-        for item in requests[1]["messages"]
-    )
+    assert not any(item["role"] == "assistant" for item in requests[1]["messages"])
     assert "缺少必填字段 concepts" in requests[1]["messages"][-1]["content"]
 
 
@@ -550,6 +587,46 @@ def test_lite_structured_schema_repair_is_bounded_independently_from_network_ret
     with pytest.raises(XfyunTransientError, match="invalid structured output"):
         run(scenario())
     assert calls == 2
+
+
+def test_lite_structured_repairs_one_schema_echo_without_repeating_the_raw_schema():
+    calls = 0
+    requests = []
+
+    def handler(request: httpx.Request):
+        nonlocal calls
+        calls += 1
+        requests.append(json.loads(request.content))
+        if calls < 2:
+            content = json.dumps(DOCUMENT_ANALYSIS_SCHEMA, ensure_ascii=False)
+        else:
+            content = json.dumps(
+                {"title": "计算机网络", "concepts": ["TCP"], "prerequisites": [], "learning_objectives": ["理解 TCP"]},
+                ensure_ascii=False,
+            )
+        return httpx.Response(
+            200,
+            json={"code": 0, "choices": [{"message": {"content": content}}]},
+        )
+
+    async def scenario():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            client = XfyunSparkClient(
+                settings(), http, model_id="lite", retry_delays=()
+            )
+            return await client.structured(
+                messages=[{"role": "user", "content": "分析这份计算机网络试卷"}],
+                tool_name="submit_document_analysis",
+                schema=DOCUMENT_ANALYSIS_SCHEMA,
+            )
+
+    result = run(scenario())
+    assert result.data["title"] == "计算机网络"
+    assert calls == 2
+    assert "JSON 数据骨架" in requests[0]["messages"][-1]["content"]
+    assert '"properties"' not in requests[0]["messages"][-1]["content"]
+    assert not any(item["role"] == "assistant" for item in requests[1]["messages"])
+    assert "上一次输出" in requests[1]["messages"][-1]["content"]
 
 
 def test_lite_serializes_concurrent_requests_to_avoid_provider_code_10007():

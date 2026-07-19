@@ -8,6 +8,7 @@ const status = {
   default_spark_model: 'lite',
   spark_models: [
     { id: 'lite', configured: true },
+    { id: 'spark-x-flash', configured: true },
     { id: 'spark-x', configured: true }
   ]
 }

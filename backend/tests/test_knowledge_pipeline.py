@@ -1,4 +1,7 @@
 import asyncio
+import io
+import json
+import zipfile
 from types import SimpleNamespace
 
 from sqlalchemy import create_engine
@@ -78,6 +81,132 @@ def test_lite_generation_schemas_bound_large_collections_to_fit_4k_output():
     assert KNOWLEDGE_GRAPH_SCHEMA["properties"]["edges"]["maxItems"] <= 30
 
 
+def test_sparse_remote_docx_chunks_fall_back_to_local_document_text():
+    paragraphs = [f"第{index}段 计算机网络协议与可靠传输知识。" * 8 for index in range(20)]
+    document_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body>'
+        + "".join(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" for text in paragraphs)
+        + "</w:body></w:document>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("word/document.xml", document_xml)
+    document = SimpleNamespace(file_name="network.docx", file_content=buffer.getvalue())
+    remote = [DocumentChunk(index=0, content="尾部答案片段", chunk_id="remote-0")]
+
+    chunks = KnowledgePipeline._prefer_local_docx_chunks(document, remote)
+
+    assert len(chunks) >= 2
+    assert chunks[0].metadata["source"] == "local_docx_fallback"
+    assert "第0段" in chunks[0].content
+
+
+def test_analysis_uses_local_docx_when_remote_chunk_api_is_unavailable():
+    pipeline, store, session, user, created, chatdoc, _ = make_pipeline()
+    paragraphs = [f"第{index}段 信号卷积与频域分析。" * 10 for index in range(30)]
+    document_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body>'
+        + "".join(f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>" for text in paragraphs)
+        + "</w:body></w:document>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("word/document.xml", document_xml)
+
+    async def unavailable_chunks(file_id, **kwargs):
+        raise XfyunAPIError("chunk service unavailable", code=60020)
+
+    try:
+        document = store.get_document_internal(created.document.id)
+        document.file_name = "signals.docx"
+        document.file_content = buffer.getvalue()
+        document.remote_file_id = "remote-signals"
+        session.commit()
+        chatdoc.list_chunks = unavailable_chunks
+
+        asyncio.run(pipeline._analyze(document.id))
+
+        chunks = store.list_chunks(document.id, user.id)
+        assert len(chunks) >= 2
+        assert chunks[0].chunk_metadata["source"] == "local_docx_fallback"
+        assert "第0段" in chunks[0].content
+    finally:
+        session.close()
+
+
+def test_retry_rewinds_sparse_docx_to_vectorizing_before_reanalysis():
+    pipeline, store, session, user, created, _, _ = make_pipeline()
+    document_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body>'
+        + "".join(
+            f"<w:p><w:r><w:t>第{index}段 信号卷积与傅里叶变换详细推导。</w:t></w:r></w:p>"
+            for index in range(160)
+        )
+        + "</w:body></w:document>"
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("word/document.xml", document_xml)
+    try:
+        document = store.get_document_internal(created.document.id)
+        document.file_name = "signals.docx"
+        document.file_content = buffer.getvalue()
+        session.commit()
+        store.replace_chunks(
+            document.id,
+            user.id,
+            [{"index": 0, "content": "尾部答案片段", "source_key": "remote:0"}],
+        )
+        store.update_job_stage(created.job.id, "analyzing")
+        store.record_failure(
+            created.job.id,
+            error_code="provider_transient",
+            message="temporary",
+            retryable=True,
+        )
+
+        assert asyncio.run(pipeline.retry(created.job.id)) is True
+
+        job = store.get_job(created.job.id, user.id)
+        assert job.stage == "vectorizing"
+        assert job.last_successful_stage == "vectorizing"
+    finally:
+        session.close()
+
+
+def test_lite_generation_context_stays_inside_a_compact_input_budget():
+    pipeline, store, session, user, created, _, _ = make_pipeline()
+    try:
+        document = store.get_document(created.document.id, user.id)
+        document.summary = "信号与系统课程概要" * 30
+        document.analysis = {
+            "title": "信号与系统",
+            "concepts": ["卷积", "傅里叶变换", "频谱"],
+            "learning_objectives": ["掌握卷积计算"],
+        }
+        chunks = [
+            SimpleNamespace(chunk_index=index, content=f"分段{index} " + "连续时间信号分析" * 180)
+            for index in range(8)
+        ]
+
+        context = pipeline._build_generation_context(
+            document, chunks, model_id="lite"
+        )
+        encoded = json.dumps(context, ensure_ascii=False)
+
+        assert len(encoded) <= 6200
+        assert context["source_chunks"]
+        assert context["analysis"]["concepts"] == ["卷积", "傅里叶变换", "频谱"]
+    finally:
+        session.close()
+
+
 class FakeSpark:
     def __init__(self, classification=None):
         self.calls = []
@@ -153,6 +282,14 @@ def make_pipeline():
         max_poll_attempts=2,
     )
     return pipeline, store, session, user, created, chatdoc, publisher
+
+
+def test_pipeline_relies_on_client_retries_without_multiplying_whole_ai_stages():
+    pipeline, _, session, _, _, _, _ = make_pipeline()
+    try:
+        assert pipeline.max_stage_attempts == 1
+    finally:
+        session.close()
 
 
 def make_provisional_pipeline(classification):
@@ -416,7 +553,7 @@ def test_graph_generation_caps_output_and_avoids_forced_thinking():
             if item["tool_name"] == "submit_knowledge_graph"
         )
         assert call["max_tokens"] == 3000
-        assert call["thinking"] == "auto"
+        assert call["thinking"] == "disabled"
     finally:
         session.close()
 
@@ -489,7 +626,7 @@ def test_learning_pack_uses_lite_for_legacy_document_without_model():
         session.close()
 
 
-def test_hybrid_document_uses_lite_for_grounded_resources_and_x2_for_questions_and_graph():
+def test_hybrid_document_uses_flash_for_all_strict_learning_artifacts():
     pipeline, store, session, user, created, _, _ = make_pipeline()
     selected_models = []
     client = pipeline.spark
@@ -506,7 +643,233 @@ def test_hybrid_document_uses_lite_for_grounded_resources_and_x2_for_questions_a
         asyncio.run(pipeline._generate_resources(created.document.id))
         asyncio.run(pipeline._generate_graph(created.document.id))
 
-        assert selected_models == ["lite", "spark-x", "spark-x"]
+        assert selected_models == ["spark-x-flash", "spark-x-flash", "spark-x-flash"]
+    finally:
+        session.close()
+
+
+def test_hybrid_graph_falls_back_to_lite_after_flash_transient_failure():
+    pipeline, store, session, user, created, _, _ = make_pipeline()
+    selected_models = []
+
+    class GraphClient:
+        def __init__(self, model_id):
+            self.model_id = model_id
+
+        async def structured(self, **kwargs):
+            selected_models.append(self.model_id)
+            if self.model_id == "spark-x-flash":
+                raise XfyunTransientError("empty X2 tool response")
+            return StructuredResult(
+                {
+                    "nodes": [
+                        {"key": "tree", "label": "树", "type": "concept"},
+                        {"key": "dfs", "label": "深度优先遍历", "type": "method"},
+                    ],
+                    "edges": [
+                        {"source_key": "tree", "target_key": "dfs", "relation": "includes"}
+                    ],
+                },
+                TokenUsage(10, 5, 15),
+                "sid-lite",
+            )
+
+    class ModelRouter:
+        def for_model(self, model):
+            return GraphClient(model)
+
+    try:
+        store.set_processing_model(created.document.id, user.id, "hybrid")
+        pipeline.spark = ModelRouter()
+
+        asyncio.run(pipeline._generate_graph(created.document.id))
+
+        graph = store.get_graph(created.document.id, user.id)
+        assert selected_models == ["spark-x-flash", "lite"]
+        assert len(graph.nodes) == 2
+        assert len(graph.edges) == 1
+    finally:
+        session.close()
+
+
+def test_hybrid_analysis_falls_back_to_lite_after_flash_transient_failure():
+    pipeline, store, session, user, created, _, _ = make_pipeline()
+    selected_models = []
+
+    class AnalysisClient:
+        def __init__(self, model_id):
+            self.model_id = model_id
+
+        async def structured(self, **kwargs):
+            selected_models.append(self.model_id)
+            if self.model_id == "spark-x-flash":
+                raise XfyunTransientError("invalid Lite structured output")
+            return StructuredResult(
+                {
+                    "title": "计算机网络",
+                    "concepts": ["TCP"],
+                    "prerequisites": [],
+                    "learning_objectives": ["理解可靠传输"],
+                },
+                TokenUsage(10, 5, 15),
+                "sid-flash",
+            )
+
+    class ModelRouter:
+        def for_model(self, model):
+            return AnalysisClient(model)
+
+    try:
+        store.set_processing_model(created.document.id, user.id, "hybrid")
+        pipeline.spark = ModelRouter()
+
+        asyncio.run(pipeline._analyze(created.document.id))
+
+        document = store.get_document(created.document.id, user.id)
+        assert selected_models == ["spark-x-flash", "lite"]
+        assert document.analysis["title"] == "计算机网络"
+    finally:
+        session.close()
+
+
+def test_hybrid_primary_model_timeout_is_bounded_before_fallback():
+    pipeline, store, session, user, created, _, _ = make_pipeline()
+    selected_models = []
+
+    class SlowClient:
+        def __init__(self, model_id):
+            self.model_id = model_id
+
+        async def structured(self, **kwargs):
+            selected_models.append(self.model_id)
+            if self.model_id == "spark-x-flash":
+                await asyncio.sleep(1)
+            return StructuredResult(
+                {
+                    "title": "网络",
+                    "concepts": [],
+                    "prerequisites": [],
+                    "learning_objectives": ["完成复习"],
+                },
+                TokenUsage(10, 5, 15),
+                "sid-flash",
+            )
+
+    class ModelRouter:
+        def for_model(self, model):
+            return SlowClient(model)
+
+    try:
+        store.set_processing_model(created.document.id, user.id, "hybrid")
+        pipeline.spark = ModelRouter()
+        pipeline.model_task_timeout = 0.01
+
+        asyncio.run(pipeline._analyze(created.document.id))
+
+        assert selected_models == ["spark-x-flash", "lite"]
+    finally:
+        session.close()
+
+
+def test_learning_pack_persists_resources_before_both_question_models_fail():
+    pipeline, store, session, user, created, _, _ = make_pipeline()
+
+    class PackClient:
+        def __init__(self, model_id):
+            self.model_id = model_id
+
+        async def structured(self, *, schema, **kwargs):
+            if schema["required"] == ["resources"]:
+                return StructuredResult(
+                    {"resources": [{"type": "lecture_doc", "title": "树结构讲义", "content": "内容"}]},
+                    TokenUsage(10, 5, 15),
+                    "sid-resource",
+                )
+            raise XfyunTransientError(f"{self.model_id} question failure")
+
+    class ModelRouter:
+        def for_model(self, model):
+            return PackClient(model)
+
+    try:
+        store.set_processing_model(created.document.id, user.id, "hybrid")
+        pipeline.spark = ModelRouter()
+
+        try:
+            asyncio.run(pipeline._generate_resources(created.document.id))
+        except XfyunTransientError:
+            pass
+        else:
+            raise AssertionError("question generation should fail after resources are saved")
+
+        document = store.get_document(created.document.id, user.id)
+        pack = (document.analysis or {}).get("learning_pack") or {}
+        assert len(pack.get("resources") or []) == 1
+        assert pack.get("questions") == []
+    finally:
+        session.close()
+
+
+def test_learning_pack_retry_reuses_persisted_resources():
+    pipeline, store, session, user, created, _, _ = make_pipeline()
+    document = store.get_document(created.document.id, user.id)
+    document.analysis = {
+        "learning_pack": {
+            "resources": [{"type": "lecture_doc", "title": "已生成讲义", "content": "保留内容"}],
+            "questions": [],
+        }
+    }
+    session.commit()
+    required_calls = []
+
+    class PackClient:
+        model_id = "lite"
+
+        async def structured(self, *, schema, **kwargs):
+            required_calls.append(schema["required"])
+            return StructuredResult(
+                {"questions": [{"title": "DFS 使用什么结构？", "answer": "栈"}]},
+                TokenUsage(10, 5, 15),
+                "sid-question",
+            )
+
+    class ModelRouter:
+        def for_model(self, model):
+            return PackClient()
+
+    try:
+        pipeline.spark = ModelRouter()
+
+        asyncio.run(pipeline._generate_resources(created.document.id))
+
+        refreshed = store.get_document(created.document.id, user.id)
+        pack = refreshed.analysis["learning_pack"]
+        assert required_calls == [["questions"]]
+        assert pack["resources"][0]["title"] == "已生成讲义"
+        assert len(pack["questions"]) == 1
+    finally:
+        session.close()
+
+
+def test_pipeline_failure_records_current_stage_and_safe_provider_diagnostic():
+    pipeline, store, session, user, created, _, _ = make_pipeline()
+
+    async def graph_timeout(document_id):
+        raise XfyunTransientError("upstream read timeout", code=504)
+
+    try:
+        store.update_job_stage(created.job.id, "generating_resources")
+        pipeline.handlers["generating_graph"] = graph_timeout
+
+        asyncio.run(pipeline.run(created.job.id))
+
+        job = store.get_job(created.job.id, user.id)
+        diagnostic = (job.checkpoint or {}).get("last_failure") or {}
+        assert job.stage == "generating_graph"
+        assert diagnostic["stage"] == "generating_graph"
+        assert diagnostic["type"] == "XfyunTransientError"
+        assert diagnostic["provider_code"] == 504
+        assert "upstream read timeout" not in (job.error_message or "")
     finally:
         session.close()
 

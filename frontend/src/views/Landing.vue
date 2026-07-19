@@ -1,5 +1,7 @@
 <template>
   <main class="landing">
+    <AmbientField variant="hero" intense />
+
     <header class="top">
       <div class="brand">
         <span class="mark">学</span>
@@ -7,70 +9,106 @@
       </div>
       <div class="top-actions">
         <button type="button" class="link" @click="goLogin">登录</button>
-        <button type="button" class="btn-primary" @click="goRegister">开始学习</button>
+        <StarBorder tag="button" type="button" @click="goRegister">开始学习</StarBorder>
       </div>
     </header>
 
     <section class="hero">
       <div class="hero-copy">
         <p class="eyebrow">AI 个性化学习平台</p>
-        <h1>告诉我你想学什么，剩下的交给路径与辅导</h1>
-        <p class="lede">
-          选科目、生成阶段路径、每天只做一个明确动作——学讲解、练薄弱点、或向 AI 追问。
-          不用在功能菜单里兜圈子。
-        </p>
-        <div class="hero-cta">
-          <button type="button" class="btn-primary lg" @click="goRegister">免费开始</button>
-          <button type="button" class="btn-secondary lg" @click="goLogin">已有账号</button>
-        </div>
+        <SplitHeadline
+          class="hero-title"
+          text="告诉我你想学什么，剩下的交给路径与辅导"
+        />
+        <Reveal effect="blur" :delay="420" instant>
+          <p class="lede">
+            选科目、生成阶段路径、每天只做一个明确动作——学讲解、练薄弱点、或向 AI 追问。
+            不用在功能菜单里兜圈子。
+          </p>
+        </Reveal>
+        <Reveal effect="up" :delay="520" instant>
+          <div class="hero-cta">
+            <StarBorder tag="button" type="button" lg @click="goRegister">免费开始</StarBorder>
+            <button type="button" class="btn-secondary lg" @click="goLogin">已有账号</button>
+          </div>
+        </Reveal>
       </div>
 
-      <aside class="hero-card" aria-hidden="true">
-        <div class="mini-path">
-          <span class="mini-label">示例路径 · Python</span>
-          <ol>
-            <li class="done"><i>✓</i><span>Python 基础</span></li>
-            <li class="current"><i>2</i><span>函数与模块 · 今日任务</span></li>
-            <li><i>3</i><span>面向对象</span></li>
-            <li><i>4</i><span>异常与文件</span></li>
-          </ol>
-          <div class="mini-task">
-            <em>今日</em>
-            <strong>巩固：列表操作与异常处理</strong>
-            <span class="fake-btn">开始练习</span>
+      <Reveal effect="scale" :delay="280" instant>
+        <SpotlightCard class="hero-card" tag="aside" radius="20" elevated>
+          <div class="mini-path">
+            <span class="mini-label">示例路径 · Python</span>
+            <ol class="stagger-in" :class="{ 'is-on': pathReady }">
+              <li class="done"><i>✓</i><span>Python 基础</span></li>
+              <li class="current"><i>2</i><span>函数与模块 · 今日任务</span></li>
+              <li><i>3</i><span>面向对象</span></li>
+              <li><i>4</i><span>异常与文件</span></li>
+            </ol>
+            <div class="mini-task">
+              <em>今日</em>
+              <strong>巩固：列表操作与异常处理</strong>
+              <span class="fake-btn">开始练习</span>
+            </div>
           </div>
-        </div>
-      </aside>
+        </SpotlightCard>
+      </Reveal>
     </section>
 
     <section class="features">
-      <article v-for="item in features" :key="item.title" class="feature">
-        <span class="feature-icon">{{ item.icon }}</span>
-        <h3>{{ item.title }}</h3>
-        <p>{{ item.desc }}</p>
-      </article>
+      <Reveal
+        v-for="(item, i) in features"
+        :key="item.title"
+        effect="up"
+        :delay="i * 90"
+      >
+        <SpotlightCard class="feature" radius="lg">
+          <span class="feature-icon">{{ item.icon }}</span>
+          <h3>{{ item.title }}</h3>
+          <p>{{ item.desc }}</p>
+        </SpotlightCard>
+      </Reveal>
     </section>
 
     <section class="flow">
-      <h2>一条清晰主线</h2>
+      <Reveal effect="blur">
+        <h2>一条清晰主线</h2>
+      </Reveal>
       <div class="flow-steps">
-        <div v-for="(step, i) in flowSteps" :key="step" class="flow-step">
-          <span>{{ i + 1 }}</span>
-          <p>{{ step }}</p>
-        </div>
+        <Reveal
+          v-for="(step, i) in flowSteps"
+          :key="step"
+          effect="up"
+          :delay="i * 80"
+        >
+          <div class="flow-step">
+            <span>{{ i + 1 }}</span>
+            <p>{{ step }}</p>
+          </div>
+        </Reveal>
       </div>
     </section>
 
     <footer class="foot">
-      <button type="button" class="btn-primary lg" @click="goRegister">创建我的学习计划</button>
+      <Reveal effect="scale">
+        <StarBorder tag="button" type="button" lg @click="goRegister">创建我的学习计划</StarBorder>
+      </Reveal>
     </footer>
   </main>
 </template>
 
 <script setup>
+import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import {
+  AmbientField,
+  SplitHeadline,
+  Reveal,
+  SpotlightCard,
+  StarBorder
+} from '../components/bits'
 
 const router = useRouter()
+const pathReady = ref(false)
 
 const features = [
   {
@@ -97,6 +135,12 @@ const flowSteps = [
   '评估推进到下一站'
 ]
 
+onMounted(() => {
+  requestAnimationFrame(() => {
+    pathReady.value = true
+  })
+})
+
 function goLogin() {
   router.push({ path: '/login', query: { mode: 'login' } })
 }
@@ -108,11 +152,16 @@ function goRegister() {
 
 <style scoped>
 .landing {
+  position: relative;
+  isolation: isolate;
   min-height: 100vh;
-  background:
-    radial-gradient(900px 480px at 10% -10%, rgba(var(--brand-rgb), 0.16), transparent 55%),
-    radial-gradient(700px 420px at 90% 0%, rgba(255, 180, 120, 0.12), transparent 50%),
-    var(--page-shell);
+  overflow: clip;
+  background: transparent;
+}
+
+.landing > :not(.ambient-field) {
+  position: relative;
+  z-index: 1;
 }
 
 .top {
@@ -140,6 +189,7 @@ function goRegister() {
   color: #fff;
   font-size: 0.85rem;
   font-weight: 700;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 8px 18px rgba(var(--brand-rgb), 0.28);
 }
 
 .brand strong {
@@ -151,7 +201,7 @@ function goRegister() {
 .top-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .link {
@@ -169,34 +219,24 @@ function goRegister() {
   background: var(--brand-tint);
 }
 
-.btn-primary,
 .btn-secondary {
   border: 0;
-  border-radius: 10px;
+  border-radius: 12px;
   font-weight: 600;
   font-size: 0.875rem;
   cursor: pointer;
   padding: 10px 16px;
+  background: var(--surface-raised);
+  color: var(--ink-default);
+  border: 1px solid var(--line-default);
   transition: transform 160ms ease, box-shadow 160ms ease;
 }
 
-.btn-primary {
-  background: linear-gradient(145deg, var(--brand-500), var(--brand-700));
-  color: #fff;
-  box-shadow: 0 8px 20px rgba(var(--brand-rgb), 0.28);
-}
-
-.btn-primary:hover {
+.btn-secondary:hover {
   transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
 }
 
-.btn-secondary {
-  background: rgba(255, 255, 255, 0.7);
-  color: var(--ink-default);
-  border: 1px solid var(--line-default);
-}
-
-.btn-primary.lg,
 .btn-secondary.lg {
   min-height: 48px;
   padding: 0 22px;
@@ -213,6 +253,11 @@ function goRegister() {
   align-items: center;
 }
 
+.hero-copy {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .eyebrow {
   margin: 0 0 12px;
   color: var(--brand-600);
@@ -222,13 +267,16 @@ function goRegister() {
   text-transform: uppercase;
 }
 
-.hero-copy h1 {
-  margin: 0;
+.hero-title {
   font-size: clamp(1.75rem, 1.4rem + 1.4vw, 2.6rem);
-  line-height: 1.2;
+  line-height: 1.25;
   letter-spacing: -0.03em;
   color: var(--ink-strong);
+  font-weight: 650;
   text-wrap: balance;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .lede {
@@ -247,14 +295,6 @@ function goRegister() {
 }
 
 .hero-card {
-  border-radius: 20px;
-  border: 0.5px solid var(--glass-stroke, rgba(255, 255, 255, 0.55));
-  background: var(--glass-veil, linear-gradient(155deg, rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.28))),
-    var(--glass-fill, rgba(255, 255, 255, 0.55));
-  box-shadow: var(--glass-highlight, inset 0 1px 0 rgba(255, 255, 255, 0.85)),
-    var(--glass-shadow-float, 0 8px 32px rgba(24, 48, 34, 0.12));
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
   padding: 22px;
 }
 
@@ -310,6 +350,7 @@ function goRegister() {
   background: linear-gradient(90deg, rgba(var(--brand-rgb), 0.14), rgba(var(--brand-rgb), 0.04));
   color: var(--ink-strong);
   font-weight: 600;
+  box-shadow: inset 0 0 0 1px rgba(var(--brand-rgb), 0.12);
 }
 
 .mini-path li.current i {
@@ -321,7 +362,7 @@ function goRegister() {
   margin-top: 16px;
   padding: 14px;
   border-radius: 14px;
-  background: linear-gradient(135deg, rgba(var(--brand-rgb), 0.12), rgba(255, 255, 255, 0.5));
+  background: linear-gradient(135deg, rgba(var(--brand-rgb), 0.12), var(--surface-chip));
   border: 1px solid rgba(var(--brand-rgb), 0.15);
 }
 
@@ -362,12 +403,7 @@ function goRegister() {
 
 .feature {
   padding: 22px;
-  border-radius: 16px;
-  border: 0.5px solid var(--glass-stroke-soft, rgba(16, 32, 24, 0.08));
-  background: var(--glass-inset, rgba(255, 255, 255, 0.42));
-  box-shadow: var(--glass-highlight-soft, inset 0 1px 0 rgba(255, 255, 255, 0.65));
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  height: 100%;
 }
 
 .feature-icon {
@@ -380,6 +416,7 @@ function goRegister() {
   color: var(--brand-700);
   font-weight: 700;
   font-size: 0.85rem;
+  box-shadow: 0 0 0 1px rgba(var(--brand-rgb), 0.08);
 }
 
 .feature h3 {
@@ -419,8 +456,15 @@ function goRegister() {
   gap: 10px;
   padding: 16px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.5);
+  background: var(--surface-raised);
   border: 1px solid var(--line-soft);
+  height: 100%;
+  transition: transform 180ms var(--ease-premium), box-shadow 180ms var(--ease-premium);
+}
+
+.flow-step:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-sm);
 }
 
 .flow-step span {
@@ -434,6 +478,7 @@ function goRegister() {
   color: #fff;
   font-size: 0.8rem;
   font-weight: 700;
+  box-shadow: 0 0 0 4px var(--brand-soft);
 }
 
 .flow-step p {

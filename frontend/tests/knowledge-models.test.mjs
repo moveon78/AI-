@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 
 import {
   knowledgeModelLabel,
@@ -12,6 +13,7 @@ const status = {
   spark_models: [
     { id: 'hybrid', configured: true },
     { id: 'lite', configured: true },
+    { id: 'spark-x-flash', configured: true },
     { id: 'spark-x', configured: true }
   ]
 }
@@ -38,5 +40,20 @@ test('model preference and labels are stable per user', () => {
   assert.equal(knowledgeModelPreferenceKey(3), 'knowledge-spark-model-v2:3')
   assert.equal(knowledgeModelLabel('lite'), 'Lite')
   assert.equal(knowledgeModelLabel('spark-x'), 'X2')
+  assert.equal(knowledgeModelLabel('spark-x-flash'), 'X2-Flash')
   assert.equal(knowledgeModelLabel('hybrid'), '智能混合')
+})
+
+test('retry refreshes provider status before choosing a model', async () => {
+  const source = await readFile(
+    new URL('../src/views/KnowledgeWorkspace.vue', import.meta.url),
+    'utf8'
+  )
+  const retryBody = source.match(/async function retrySelected\(\) \{([\s\S]*?)\n\}/)?.[1] || ''
+
+  assert.match(retryBody, /await loadStatus\(\)/)
+  assert.ok(
+    retryBody.indexOf('await loadStatus()') < retryBody.indexOf('api.retryKnowledgeJob'),
+    'status refresh must happen before the retry request'
+  )
 })

@@ -11,10 +11,28 @@ from database import Base, User
 from knowledge.config import XfyunSettings
 from knowledge.errors import XfyunTransientError
 from knowledge.retriever import KnowledgeRetriever
-from knowledge.router import get_knowledge_services, knowledge_router
+from knowledge.router import get_knowledge_services, knowledge_router, serialize_job
 from knowledge.repository import KnowledgeRepositoryStore
 from knowledge.schemas import ChatFrame, SearchHit
 from knowledge.subject_assignment import SubjectAssignmentService
+
+
+def test_failed_job_progress_points_to_the_stage_that_failed():
+    payload = serialize_job(SimpleNamespace(
+        id=7,
+        document_id=3,
+        stage="generating_graph",
+        last_successful_stage="generating_resources",
+        status="failed",
+        retryable=True,
+        attempts=2,
+        error_code="provider_transient",
+        error_message="讯飞服务暂时不可用，任务可重试。",
+        updated_at=None,
+    ))
+
+    assert payload["progress"] == 88
+    assert payload["failed_stage"] == "generating_graph"
 
 
 class FakePipeline:
@@ -80,6 +98,7 @@ def make_client():
             spark_base_url="https://spark.test/x2",
             spark_model="spark-x",
             spark_lite_api_password="lite-password",
+            spark_flash_api_password="x2-password",
         ),
     )
     app = FastAPI()
@@ -168,7 +187,7 @@ def test_upload_rejects_unknown_or_unconfigured_model():
         session.close()
 
 
-def test_upload_accepts_hybrid_when_lite_and_x2_are_both_configured():
+def test_upload_accepts_hybrid_when_lite_and_flash_are_both_configured():
     client, services, _, session, user, _ = make_client()
     try:
         response = client.post(
@@ -182,6 +201,24 @@ def test_upload_accepts_hybrid_when_lite_and_x2_are_both_configured():
             response.json()["document_id"], user.id
         )
         assert document.processing_model == "hybrid"
+    finally:
+        session.close()
+
+
+def test_upload_accepts_explicit_flash_model():
+    client, services, _, session, user, _ = make_client()
+    try:
+        response = client.post(
+            "/api/knowledge/documents",
+            data={"user_id": user.id, "processing_model": "spark-x-flash"},
+            files={"file": ("flash.pdf", b"flash-pdf", "application/pdf")},
+        )
+
+        assert response.status_code == 202
+        document = services.repository.get_document(
+            response.json()["document_id"], user.id
+        )
+        assert document.processing_model == "spark-x-flash"
     finally:
         session.close()
 
@@ -211,6 +248,29 @@ def test_retry_can_switch_failed_document_to_lite():
         assert response.status_code == 202
         assert store.get_document(created.document.id, user.id).processing_model == "lite"
         assert services.pipeline.retried == [created.job.id]
+    finally:
+        session.close()
+
+
+def test_retry_rejects_a_job_after_its_document_was_deleted():
+    client, services, store, session, user, _ = make_client()
+    try:
+        created = store.create_document(user.id, "算法", "deleted.pdf", b"pdf")
+        store.record_failure(
+            created.job.id,
+            error_code="provider_transient",
+            message="temporary",
+            retryable=True,
+        )
+        store.mark_document_deleted(created.document.id, user.id)
+
+        response = client.post(
+            f"/api/knowledge/jobs/{created.job.id}/retry",
+            params={"user_id": user.id, "processing_model": "lite"},
+        )
+
+        assert response.status_code == 409
+        assert services.pipeline.retried == []
     finally:
         session.close()
 

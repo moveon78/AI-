@@ -1,5 +1,5 @@
 <template>
-  <div class="pc">
+  <div class="pc bits-ready">
     <MasteryAssessmentPanel
       v-if="masteryMode"
       :path-id="masteryContext.pathId"
@@ -35,9 +35,9 @@
         </button>
       </div>
       <div class="nums">
-        <span>题数 <b>{{ stats.total_questions || 0 }}</b></span>
-        <span>正确率 <b>{{ formatPercent(stats.accuracy || 0) }}</b></span>
-        <span>错题 <b>{{ wrongCount }}</b></span>
+        <span>题数 <b><CountUp :value="stats.total_questions || 0" /></b></span>
+        <span>正确率 <b><CountUp :value="Number(stats.accuracy || 0).toFixed(0)" suffix="%" /></b></span>
+        <span>错题 <b><CountUp :value="wrongCount" /></b></span>
       </div>
     </header>
 
@@ -93,6 +93,7 @@ import QuestionBank from './QuestionBank.vue'
 import History from './History.vue'
 import Progress from './Progress.vue'
 import MasteryAssessmentPanel from '../components/mastery/MasteryAssessmentPanel.vue'
+import { CountUp } from '../components/bits'
 
 const route = useRoute()
 const router = useRouter()
@@ -268,7 +269,7 @@ function normalizeWeakPoints(value) {
   padding: 14px 16px;
   border-radius: 14px;
   border: 1px solid rgba(var(--brand-rgb), 0.2);
-  background: linear-gradient(90deg, rgba(var(--brand-rgb), 0.12), rgba(255, 255, 255, 0.5));
+  background: linear-gradient(90deg, rgba(var(--brand-rgb), 0.12), var(--surface-chip));
 }
 
 .ctx-label {
@@ -308,7 +309,7 @@ function normalizeWeakPoints(value) {
   gap: 4px;
   padding: 4px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.45);
+  background: var(--surface-raised);
   border: 1px solid var(--line-soft);
 }
 
@@ -325,7 +326,7 @@ function normalizeWeakPoints(value) {
 }
 
 .tab.active {
-  background: #fff;
+  background: var(--surface-strong);
   color: var(--ink-strong);
   box-shadow: 0 2px 8px rgba(15, 17, 21, 0.06);
 }
@@ -359,7 +360,7 @@ function normalizeWeakPoints(value) {
 
 .chip {
   border: 1px solid var(--line-default);
-  background: rgba(255, 255, 255, 0.55);
+  background: var(--surface-raised);
   border-radius: 999px;
   padding: 6px 12px;
   font-size: 0.8rem;

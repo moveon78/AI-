@@ -19,6 +19,12 @@ class XfyunSparkRouter:
                 model_id="lite",
                 queue_timeout=settings.spark_queue_timeout,
             ),
+            "spark-x-flash": XfyunSparkClient(
+                settings,
+                http,
+                model_id="spark-x-flash",
+                queue_timeout=settings.spark_queue_timeout,
+            ),
             "spark-x": XfyunSparkClient(
                 settings,
                 http,

@@ -21,24 +21,29 @@ const route = useRoute()
 </script>
 
 <style scoped>
-.page-shell-enter-active,
+.page-shell-enter-active {
+  transition:
+    opacity 360ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 420ms cubic-bezier(0.22, 1.2, 0.36, 1),
+    filter 320ms cubic-bezier(0.16, 1, 0.3, 1);
+}
 .page-shell-leave-active {
   transition:
-    opacity 280ms var(--ease-premium, cubic-bezier(0.22, 1, 0.36, 1)),
-    transform 320ms var(--ease-premium, cubic-bezier(0.22, 1, 0.36, 1)),
-    filter 280ms var(--ease-premium, cubic-bezier(0.22, 1, 0.36, 1));
+    opacity 220ms cubic-bezier(0.4, 0, 1, 1),
+    transform 240ms cubic-bezier(0.4, 0, 1, 1),
+    filter 200ms ease;
 }
 
 .page-shell-enter-from {
   opacity: 0;
-  transform: translateY(10px);
-  filter: blur(2px);
+  transform: translateY(14px) scale(0.99);
+  filter: blur(4px);
 }
 
 .page-shell-leave-to {
   opacity: 0;
-  transform: translateY(-6px);
-  filter: blur(1px);
+  transform: translateY(-8px) scale(0.995);
+  filter: blur(2px);
 }
 
 @media (prefers-reduced-motion: reduce) {

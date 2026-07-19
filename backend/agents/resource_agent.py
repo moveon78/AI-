@@ -1,6 +1,10 @@
 from .base import ai_client
 from .contracts import question_set_schema
-from .model_policy import X2_LECTURE_TIMEOUT_SECONDS, x2_client_or_none
+from .model_policy import (
+    X2_LECTURE_TIMEOUT_SECONDS,
+    is_advanced_model,
+    x2_client_or_none,
+)
 import asyncio
 import json
 import re
@@ -495,7 +499,7 @@ class ResourceAgent:
                         temperature=0.15,
                         max_tokens=1800,
                     ),
-                    timeout=35 if getattr(question_client, "model_id", None) == "spark-x" else 38,
+                    timeout=35 if is_advanced_model(question_client) else 38,
                 )
                 questions = [
                     normalize_question_answer(item)
@@ -526,16 +530,18 @@ class ResourceAgent:
                     )
                     else (
                         "x2_generated"
-                        if questions and getattr(question_client, "model_id", None) == "spark-x"
+                        if questions and is_advanced_model(question_client)
                         else "review_required" if questions else "generation_failed"
                     )
                 ),
                 "generation_source": (
-                    "spark-x" if getattr(question_client, "model_id", None) == "spark-x" else "lite"
+                    getattr(question_client, "model_id", "lite")
+                    if is_advanced_model(question_client)
+                    else "lite"
                 ),
                 "source_agent": (
                     "ResourceAgent-X2"
-                    if getattr(question_client, "model_id", None) == "spark-x"
+                    if is_advanced_model(question_client)
                     else "ResourceAgent-Lite"
                 ),
             }
@@ -580,7 +586,7 @@ class ResourceAgent:
                     temperature=0.25,
                     max_tokens=token_limit,
                 ),
-                timeout=35 if getattr(content_client, "model_id", None) == "spark-x" else 38,
+                timeout=35 if is_advanced_model(content_client) else 38,
             )
             content = strip_outer_fence(result)
         except Exception:
@@ -618,11 +624,13 @@ class ResourceAgent:
                 else "review_required" if content else "generation_failed"
             ),
             "generation_source": (
-                "spark-x" if getattr(content_client, "model_id", None) == "spark-x" else "lite"
+                getattr(content_client, "model_id", "lite")
+                if is_advanced_model(content_client)
+                else "lite"
             ),
             "source_agent": (
                 "ResourceAgent-X2"
-                if getattr(content_client, "model_id", None) == "spark-x"
+                if is_advanced_model(content_client)
                 else "ResourceAgent-Lite"
             ),
         }

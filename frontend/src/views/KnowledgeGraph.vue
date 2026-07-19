@@ -275,10 +275,10 @@ const activeNode = ref(null)
 const drawerVisible = ref(false)
 const nodeInsights = ref([])
 const progressLegend = [
-  { key: 'unstarted', label: '未开始', color: '#64748b' },
-  { key: 'weak', label: '需回补', color: '#f97316' },
-  { key: 'building', label: '练习中', color: '#38bdf8' },
-  { key: 'strong', label: '掌握较好', color: '#22c55e' }
+  { key: 'unstarted', label: '未开始', color: '#8a8680' },
+  { key: 'weak', label: '需回补', color: '#b39268' },
+  { key: 'building', label: '练习中', color: '#6b8fad' },
+  { key: 'strong', label: '掌握较好', color: '#6a9a78' }
 ]
 
 const courseCards = computed(() => {
@@ -487,7 +487,7 @@ function buildKnowledgeDocumentGraph(detail, graph) {
       progress_note: `讯飞知识图谱节点 · ${item.type || 'concept'}`
     }, detail.subject)
     nodes.push(node)
-    if (!incoming.has(item.key)) links.push({ source: rootId, target: node.id, color: '#8b6b4a' })
+    if (!incoming.has(item.key)) links.push({ source: rootId, target: node.id, color: '#9c7c58' })
   })
   const byKey = new Map(nodes.filter(node => node.sourceKey).map(node => [node.sourceKey, node.id]))
   ;(graph.edges || []).forEach(edge => {
@@ -535,7 +535,7 @@ function buildMaterialGraph(detail) {
 
   chapterNodes.forEach((node) => {
     nodes.push(node)
-    links.push({ source: rootId, target: node.id, color: '#4f87d6' })
+    links.push({ source: rootId, target: node.id, color: '#6b8fad' })
   })
 
   ;(detail.knowledge_points || []).slice(0, 16).forEach((point, index) => {
@@ -554,7 +554,7 @@ function buildMaterialGraph(detail) {
       progress_note: topicProgressNote(progressMeta, point)
     }, detail.subject)
     nodes.push(node)
-    if (ownerChapter) links.push({ source: ownerChapter.id, target: node.id, color: '#36a176' })
+    if (ownerChapter) links.push({ source: ownerChapter.id, target: node.id, color: '#6a9a78' })
   })
 
   ;(categoryMeta?.specializations || []).slice(0, 5).forEach((spec, index) => {
@@ -572,7 +572,7 @@ function buildMaterialGraph(detail) {
       progress_note: specMeta.note
     }, detail.subject)
     nodes.push(node)
-    links.push({ source: rootId, target: node.id, color: '#d18b18' })
+    links.push({ source: rootId, target: node.id, color: '#b39268' })
   })
 
   ;(matchedPath?.stages || []).slice(0, 4).forEach((stage, index) => {
@@ -589,7 +589,7 @@ function buildMaterialGraph(detail) {
       progress_note: progressMeta.hasPractice ? '结合当前做题进度安排阶段推进' : '暂无做题记录，按推荐阶段起步'
     }, detail.subject)
     nodes.push(node)
-    links.push({ source: rootId, target: node.id, color: '#8b74eb' })
+    links.push({ source: rootId, target: node.id, color: '#8a8fb0' })
   })
 
   graphNodes.value = nodes
@@ -632,7 +632,7 @@ function buildSubjectGraph(subject) {
       progress_note: specMeta.note
     }, subject)
     nodes.push(chapterNode)
-    links.push({ source: rootId, target: chapterNode.id, color: '#4f87d6' })
+    links.push({ source: rootId, target: chapterNode.id, color: '#6b8fad' })
 
     const topicNode = attachNodeFeedback({
       id: `topic-${subject}-${index}`,
@@ -647,7 +647,7 @@ function buildSubjectGraph(subject) {
       progress_note: specMeta.note
     }, subject)
     nodes.push(topicNode)
-    links.push({ source: chapterNode.id, target: topicNode.id, color: '#36a176' })
+    links.push({ source: chapterNode.id, target: topicNode.id, color: '#6a9a78' })
   })
 
   ;(categoryMeta?.specializations || []).slice(0, 4).forEach((spec, index) => {
@@ -665,7 +665,7 @@ function buildSubjectGraph(subject) {
       progress_note: specMeta.note
     }, subject)
     nodes.push(node)
-    links.push({ source: rootId, target: node.id, color: '#d18b18' })
+    links.push({ source: rootId, target: node.id, color: '#b39268' })
   })
 
   ;(matchedPath?.stages || []).slice(0, 4).forEach((stage, index) => {
@@ -682,7 +682,7 @@ function buildSubjectGraph(subject) {
       progress_note: progressMeta.hasPractice ? '路径根据当前练习数据继续推进' : '暂无练习记录，先按推荐路径起步'
     }, subject)
     nodes.push(node)
-    links.push({ source: rootId, target: node.id, color: '#8b74eb' })
+    links.push({ source: rootId, target: node.id, color: '#8a8fb0' })
   })
 
   graphNodes.value = nodes

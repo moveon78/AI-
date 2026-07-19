@@ -49,6 +49,10 @@ def map_chatdoc_error(status_code: int, payload: dict[str, Any] | None) -> Xfyun
     payload = payload or {}
     code = payload.get("code", status_code)
     description = str(payload.get("desc") or payload.get("message") or "").lower()
+    try:
+        numeric_code = int(code)
+    except (TypeError, ValueError):
+        numeric_code = None
 
     if status_code in {401, 403, 405}:
         return XfyunAuthorizationError(
@@ -58,7 +62,7 @@ def map_chatdoc_error(status_code: int, payload: dict[str, Any] | None) -> Xfyun
         return XfyunQuotaError(
             "Xfyun ChatDoc quota is unavailable for this operation.", code=code
         )
-    if status_code == 429 or status_code >= 500:
+    if numeric_code == 60020 or status_code == 429 or status_code >= 500:
         return XfyunTransientError(
             "Xfyun ChatDoc is temporarily unavailable; retry later.", code=code
         )
@@ -137,7 +141,13 @@ class XfyunChatDocClient:
                 or payload.get("code") not in (None, 0)
                 or payload.get("flag") is False
             ):
-                raise map_chatdoc_error(response.status_code, payload)
+                failure = map_chatdoc_error(response.status_code, payload)
+                if isinstance(failure, XfyunTransientError) and attempt < len(
+                    self.retry_delays
+                ):
+                    await asyncio.sleep(self.retry_delays[attempt])
+                    continue
+                raise failure
             return payload
 
         raise XfyunTransientError("Xfyun ChatDoc is temporarily unavailable; retry later.")

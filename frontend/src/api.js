@@ -363,6 +363,8 @@ export default {
     api.post(`/path/${pathId}/stage/${stageIndex}/complete`, data),
   startStageAssessment: (pathId, stageIndex, data) =>
     api.post(`/path/${pathId}/stage/${stageIndex}/assessment/start`, data, withSilentError()),
+  recordStageAssessmentAnswer: (attemptId, questionId, data) =>
+    api.post(`/assessment/${attemptId}/questions/${questionId}/attempt`, data, withSilentError()),
   submitStageAssessment: (attemptId, data) =>
     api.post(`/assessment/${attemptId}/submit`, data, withSilentError()),
   getDueMasteryReviews: (userId) => api.get('/reviews/due', { params: { user_id: userId } }),

@@ -1,5 +1,5 @@
 <template>
-  <div class="home">
+  <div class="home" :class="{ 'bits-ready': bitsReady }">
     <!-- Empty: no path -->
     <section v-if="!loading && !currentPath" class="block empty-hero">
       <div class="empty-copy">
@@ -21,14 +21,15 @@
             {{ s }}
           </button>
         </div>
-        <button
+        <StarBorder
+          tag="button"
           type="button"
-          class="btn-primary"
+          block
           :disabled="!planSubject || generating"
           @click="generatePath"
         >
           {{ generating ? '正在生成…' : '生成我的学习计划' }}
-        </button>
+        </StarBorder>
         <button type="button" class="btn-text" @click="router.push('/setup')">完整设置向导</button>
         <PathGenerationProgress
           :state="generationState"
@@ -39,27 +40,29 @@
 
     <!-- Has path: today task -->
     <template v-else-if="currentPath">
-      <section class="block task">
-        <div class="task-main">
-          <div class="task-meta">
-            <span class="status-pill" :class="todayTask.statusClass">{{ todayTask.status }}</span>
-            <span class="meta">{{ subjectLabel }}</span>
-            <span class="meta">{{ todayTask.duration }}</span>
-            <span class="meta">阶段 {{ currentStageIndex + 1 }}/{{ stageCount }}</span>
+      <ElectricBorder :active="true">
+        <SpotlightCard class="block task" tag="section" radius="20" elevated>
+          <div class="task-main">
+            <div class="task-meta">
+              <span class="status-pill" :class="todayTask.statusClass">{{ todayTask.status }}</span>
+              <span class="meta">{{ subjectLabel }}</span>
+              <span class="meta">{{ todayTask.duration }}</span>
+              <span class="meta">阶段 {{ currentStageIndex + 1 }}/{{ stageCount }}</span>
+            </div>
+            <h2>{{ todayTask.title }}</h2>
+            <p class="task-why">{{ todayTask.why }}</p>
+            <div class="progress-line" aria-hidden="true">
+              <div class="progress-fill" :style="{ width: `${pathProgressPercent}%` }"></div>
+            </div>
           </div>
-          <h2>{{ todayTask.title }}</h2>
-          <p class="task-why">{{ todayTask.why }}</p>
-          <div class="progress-line" aria-hidden="true">
-            <div class="progress-fill" :style="{ width: `${pathProgressPercent}%` }"></div>
+          <div class="task-actions">
+            <StarBorder tag="button" type="button" @click="goTaskAction">
+              {{ todayTask.actionLabel }}
+            </StarBorder>
+            <button type="button" class="btn-secondary" @click="goLearningPlan">查看路径</button>
           </div>
-        </div>
-        <div class="task-actions">
-          <button type="button" class="btn-primary" @click="goTaskAction">
-            {{ todayTask.actionLabel }}
-          </button>
-          <button type="button" class="btn-secondary" @click="goLearningPlan">查看路径</button>
-        </div>
-      </section>
+        </SpotlightCard>
+      </ElectricBorder>
 
       <section v-if="dueReviews.length" class="block review-due">
         <div>
@@ -67,18 +70,23 @@
           <h3>{{ dueReviews[0].objective_title }}</h3>
           <p>用 3–5 道短题确认知识是否已经形成稳定掌握。</p>
         </div>
-        <button type="button" class="btn-primary" @click="goDueReview(dueReviews[0])">开始复测</button>
+        <StarBorder tag="button" type="button" tone="accent" @click="goDueReview(dueReviews[0])">
+          开始复测
+        </StarBorder>
       </section>
 
       <section class="block stats">
         <div v-for="m in progressMetrics" :key="m.label" class="stat">
-          <span>{{ m.label }}</span>
-          <strong>{{ m.value }}<small>{{ m.unit }}</small></strong>
+          <span class="stat-label">{{ m.label }}</span>
+          <div class="stat-value">
+            <strong><CountUp :value="m.value" /></strong>
+            <em v-if="m.unit">{{ m.unit }}</em>
+          </div>
         </div>
       </section>
 
       <div class="split">
-        <section class="block">
+        <SpotlightCard class="block" tag="section" radius="20">
           <header class="block-head">
             <h3>路径阶段</h3>
             <button type="button" class="btn-text" @click="goLearningPlan">全部</button>
@@ -97,9 +105,9 @@
               </div>
             </li>
           </ol>
-        </section>
+        </SpotlightCard>
 
-        <section class="block">
+        <SpotlightCard class="block" tag="section" radius="20">
           <header class="block-head">
             <h3>接下来还可以</h3>
           </header>
@@ -117,10 +125,10 @@
               <span>正确率与薄弱点</span>
             </button>
           </div>
-        </section>
+        </SpotlightCard>
       </div>
 
-      <section class="block">
+      <SpotlightCard class="block" tag="section" radius="20">
         <header class="block-head">
           <h3>最近练习</h3>
           <button
@@ -168,7 +176,7 @@
           action-label="去练习"
           @action="goPractice"
         />
-      </section>
+      </SpotlightCard>
     </template>
 
     <div v-else class="block loading-block">加载中…</div>
@@ -190,6 +198,12 @@ import {
 } from '../utils/learningContext'
 import EmptyState from '../components/ui/EmptyState.vue'
 import PathGenerationProgress from '../components/PathGenerationProgress.vue'
+import {
+  CountUp,
+  ElectricBorder,
+  SpotlightCard,
+  StarBorder
+} from '../components/bits'
 import { buildMasteryAssessmentRoute } from '../utils/mastery.mjs'
 import { useSubjectContext } from '../composables/useSubjectContext'
 import { buildSubjectQuery, resolveActivePath } from '../utils/subjectContext.mjs'
@@ -205,6 +219,7 @@ const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 const { context, loadContext, switchContext } = useSubjectContext()
 const guidedIntake = ref(JSON.parse(localStorage.getItem(GUIDED_STORAGE_KEY) || 'null'))
 const loading = ref(true)
+const bitsReady = ref(false)
 const generating = ref(false)
 const generationState = ref(createPathGenerationState())
 const subjects = ref([])
@@ -413,6 +428,9 @@ onMounted(async () => {
     await loadRecommendation()
   } finally {
     loading.value = false
+    requestAnimationFrame(() => {
+      bitsReady.value = true
+    })
   }
 })
 
@@ -741,9 +759,9 @@ function formatRelativeTime(value) {
   isolation: isolate;
   padding: 18px 20px;
   border-radius: 20px;
-  border: 0.5px solid var(--glass-stroke-soft, rgba(16, 32, 24, 0.08));
-  background: var(--glass-inset, rgba(255, 255, 255, 0.42));
-  box-shadow: var(--glass-highlight-soft, inset 0 1px 0 rgba(255, 255, 255, 0.65));
+  border: 1px solid var(--line-default);
+  background: var(--layer-1, var(--surface-strong));
+  box-shadow: var(--shadow-sm);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   overflow: hidden;
@@ -770,9 +788,12 @@ function formatRelativeTime(value) {
   grid-template-columns: 1.1fr 0.9fr;
   gap: 28px;
   padding: 28px 24px;
+  border-color: rgba(var(--brand-rgb), 0.16);
   background:
-    radial-gradient(100% 120% at 100% 0%, rgba(var(--brand-rgb), 0.18), transparent 50%),
-    var(--glass-bg-thick, rgba(255, 255, 255, 0.55));
+    radial-gradient(100% 120% at 100% 0%, rgba(var(--brand-rgb), 0.16), transparent 52%),
+    radial-gradient(90% 100% at 0% 100%, var(--accent-soft), transparent 48%),
+    var(--layer-1, var(--surface-raised));
+  box-shadow: var(--shadow-sm);
 }
 
 .empty-copy h2 {
@@ -807,7 +828,7 @@ function formatRelativeTime(value) {
 
 .chip {
   border: 1px solid var(--line-default);
-  background: rgba(255, 255, 255, 0.6);
+  background: var(--surface-raised);
   border-radius: 999px;
   padding: 8px 14px;
   font-size: 0.85rem;
@@ -828,11 +849,43 @@ function formatRelativeTime(value) {
   justify-content: space-between;
   gap: 20px;
   padding: 22px 24px;
-  border-color: rgba(255, 255, 255, 0.65);
+  border: 1px solid rgba(var(--brand-rgb), 0.18);
   background:
-    radial-gradient(100% 120% at 100% 0%, rgba(var(--brand-rgb), 0.22), transparent 50%),
-    radial-gradient(80% 100% at 0% 100%, rgba(255, 170, 120, 0.12), transparent 48%),
-    var(--glass-bg-thick, rgba(255, 255, 255, 0.55));
+    linear-gradient(105deg, rgba(var(--brand-rgb), 0.1) 0%, transparent 42%),
+    linear-gradient(255deg, var(--accent-soft) 0%, transparent 38%),
+    var(--layer-1, var(--surface-raised));
+  box-shadow: var(--shadow-sm);
+}
+
+.task :deep(.spotlight-body) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  width: 100%;
+}
+
+.home :deep(.spotlight-card.block) {
+  padding: 18px 20px;
+}
+
+.home :deep(.spotlight-card.task) {
+  padding: 22px 24px;
+}
+
+.home :deep(.electric-border) {
+  border-radius: 20px;
+}
+
+.home :deep(.electric-border .spotlight-card.task) {
+  border-radius: 20px;
+}
+
+@media (max-width: 760px) {
+  .task :deep(.spotlight-body) {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 
 .task-meta {
@@ -871,7 +924,7 @@ function formatRelativeTime(value) {
   margin-top: 14px;
   height: 6px;
   border-radius: 99px;
-  background: rgba(15, 17, 21, 0.08);
+  background: var(--track-bg);
   overflow: hidden;
   max-width: 280px;
 }
@@ -901,9 +954,14 @@ function formatRelativeTime(value) {
 }
 
 .btn-primary {
-  background: linear-gradient(145deg, var(--brand-500), var(--brand-700));
-  color: #fff;
-  box-shadow: 0 8px 18px rgba(var(--brand-rgb), 0.28);
+  background: var(--brand-600);
+  color: var(--brand-on, #fff);
+  box-shadow: 0 6px 16px rgba(var(--brand-rgb), 0.32);
+  border: none;
+}
+
+.btn-primary:hover {
+  background: var(--brand-700);
 }
 
 .btn-primary:disabled {
@@ -913,9 +971,14 @@ function formatRelativeTime(value) {
 }
 
 .btn-secondary {
-  background: rgba(255, 255, 255, 0.75);
-  border: 1px solid var(--line-default);
-  color: var(--ink-default);
+  background: var(--layer-1, var(--surface-raised));
+  border: 1px solid rgba(var(--brand-rgb), 0.28);
+  color: var(--brand-700);
+}
+
+.btn-secondary:hover {
+  background: var(--brand-soft);
+  border-color: rgba(var(--brand-rgb), 0.4);
 }
 
 .btn-text {
@@ -932,45 +995,70 @@ function formatRelativeTime(value) {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 0;
-  padding: 6px 0;
+  padding: 4px 4px;
+  background:
+    linear-gradient(180deg, rgba(var(--brand-rgb), 0.04), transparent 48%),
+    var(--layer-1, var(--surface-strong));
 }
 
 .stat {
   position: relative;
-  padding: 14px 18px;
+  display: grid;
+  gap: 8px;
+  padding: 16px 18px 18px;
+  min-width: 0;
 }
 
 .stat:not(:last-child)::after {
   content: '';
   position: absolute;
-  top: 18%;
+  top: 20%;
   right: 0;
-  bottom: 18%;
+  bottom: 20%;
   width: 1px;
-  background: linear-gradient(180deg, transparent, var(--line-default), transparent);
+  background: linear-gradient(180deg, transparent, rgba(var(--brand-rgb), 0.14), transparent);
 }
 
-.stat span {
+.stat-label {
   display: block;
-  color: var(--ink-soft);
-  font-size: 0.72rem;
-  font-weight: 500;
-}
-
-.stat strong {
-  display: block;
-  margin-top: 4px;
-  font-size: 1.4rem;
+  color: var(--ink-faint);
+  font-size: 0.8rem;
   font-weight: 650;
+  letter-spacing: 0.04em;
+}
+
+.stat-value {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.stat-value strong {
+  font-size: clamp(1.55rem, 1.3rem + 0.7vw, 1.9rem);
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.035em;
+  line-height: 1;
   color: var(--ink-strong);
 }
 
-.stat small {
-  margin-left: 2px;
-  font-size: 0.75rem;
+.stat-value em {
+  font-style: normal;
+  font-size: 0.95rem;
+  font-weight: 650;
   color: var(--ink-soft);
-  font-weight: 500;
+  line-height: 1;
+}
+
+.stat:last-child .stat-value strong {
+  color: var(--brand-600);
+}
+
+.stat:last-child .stat-value em {
+  color: var(--brand-600);
+  opacity: 0.75;
 }
 
 .split {
@@ -999,11 +1087,12 @@ function formatRelativeTime(value) {
 }
 
 .stages li:hover {
-  background: rgba(26, 25, 23, 0.03);
+  background: var(--brand-tint);
 }
 
 .stages li.current {
-  background: linear-gradient(90deg, rgba(var(--brand-rgb), 0.16), rgba(var(--brand-rgb), 0.05));
+  background: var(--brand-soft);
+  box-shadow: inset 3px 0 0 0 var(--brand-600);
 }
 
 .stages .n {
@@ -1012,15 +1101,16 @@ function formatRelativeTime(value) {
   height: 24px;
   place-items: center;
   border-radius: 8px;
-  background: var(--surface-muted);
+  background: var(--layer-2, var(--surface-muted));
   color: var(--ink-soft);
   font-size: 0.72rem;
   font-weight: 650;
 }
 
 .stages li.current .n {
-  background: linear-gradient(145deg, var(--brand-500), var(--brand-700));
-  color: #fff;
+  background: var(--brand-600);
+  color: var(--brand-on, #fff);
+  box-shadow: 0 2px 8px rgba(var(--brand-rgb), 0.3);
 }
 
 .stages li.done .n {
@@ -1057,15 +1147,28 @@ function formatRelativeTime(value) {
   text-align: left;
   width: 100%;
   padding: 12px 12px;
-  border: 0;
+  border: 1px solid transparent;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.28);
+  background: var(--layer-2, var(--surface-chip));
   cursor: pointer;
-  transition: background 140ms ease;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease;
 }
 
 .soft-link:hover {
-  background: rgba(var(--brand-rgb), 0.1);
+  background: var(--brand-soft);
+  border-color: rgba(var(--brand-rgb), 0.2);
+}
+
+.soft-link:nth-child(2):hover {
+  background: var(--accent-soft);
+  border-color: rgba(var(--accent-rgb), 0.22);
+}
+
+.soft-link:nth-child(2):hover strong {
+  color: var(--accent-text, var(--accent-600));
 }
 
 .soft-link strong {
@@ -1123,8 +1226,10 @@ function formatRelativeTime(value) {
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  border-color: rgba(190, 130, 45, .28);
-  background: linear-gradient(100deg, rgba(190, 130, 45, .09), rgba(255, 255, 255, .7));
+  border-color: var(--warning-soft);
+  background:
+    linear-gradient(100deg, var(--warning-soft), transparent 70%),
+    var(--surface-raised);
 }
 
 .review-due h3 { margin: 8px 0 4px; }
@@ -1133,27 +1238,31 @@ function formatRelativeTime(value) {
 .status-pill {
   display: inline-flex;
   align-items: center;
-  padding: 3px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
   font-size: 0.7rem;
   font-weight: 650;
-  background: var(--info-soft);
-  color: var(--info-500);
+  background: var(--brand-soft);
+  color: var(--brand-700);
+  border: 1px solid rgba(var(--brand-rgb), 0.16);
 }
 
 .status-pill.warning {
-  background: var(--warning-soft);
-  color: var(--warning-500);
+  background: var(--accent-soft);
+  color: var(--accent-text, var(--accent-600));
+  border-color: rgba(var(--accent-rgb), 0.24);
 }
 
 .status-pill.success {
   background: var(--success-soft);
   color: var(--success-500);
+  border-color: transparent;
 }
 
 .status-pill.info {
-  background: var(--info-soft);
-  color: var(--info-500);
+  background: var(--accent-soft);
+  color: var(--accent-text, var(--accent-600));
+  border-color: rgba(var(--accent-rgb), 0.24);
 }
 
 @media (max-width: 900px) {
@@ -1165,6 +1274,8 @@ function formatRelativeTime(value) {
   }
   .split { grid-template-columns: 1fr; }
   .stats { grid-template-columns: 1fr 1fr; }
+  .stat:nth-child(2)::after { display: none; }
+  .stat-value strong { font-size: 1.55rem; }
   .task-actions { width: 100%; flex-direction: row; }
 }
 </style>
