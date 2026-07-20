@@ -13,18 +13,14 @@
 ## 快速启动
 
 ```powershell
-# 1. 安装依赖
-npm install
-npm --prefix frontend install
-python -m pip install -r backend\requirements.txt
+# Windows：右键 PowerShell 或在终端运行
+.\start.ps1
 
-# 2. 配置本地环境变量（真实密钥只保存在 backend/.env）
-Copy-Item backend\.env.example backend\.env
-
-# 3. 启动前后端开发服务
-npm run dev
+# macOS / Linux
+chmod +x start.sh stop.sh
+./start.sh
 ```
 
 访问：前端 `http://127.0.0.1:5173`，后端接口文档 `http://127.0.0.1:8000/docs`。
 
-> 请勿提交 `backend/.env`、本地数据库、上传资料、`node_modules` 或构建产物；完整规则见项目说明书。
+首次运行会自动安装缺失依赖，并复制 `backend/.env.example` 为本地 `backend/.env`。停止服务请运行 `./stop.ps1` 或 `./stop.sh`；完整规则见项目说明书。

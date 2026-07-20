@@ -37,6 +37,7 @@ output/
 
 # Local tools
 .playwright-cli/
+.runtime/
 .superpowers/
 .VSCodeCounter/
 

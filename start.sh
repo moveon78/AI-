@@ -1,44 +1,87 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-echo "正在启动智能刷题学习平台..."
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUNTIME_DIR="$PROJECT_ROOT/.runtime"
+PID_FILE="$RUNTIME_DIR/dev-server.pid"
+INSTALL=false
 
-# 启动后端
-cd backend
-echo "安装后端依赖..."
-pip install -r requirements.txt
+if [[ "${1:-}" == "--install" ]]; then
+  INSTALL=true
+fi
 
-echo "启动后端服务..."
-nohup uvicorn main:app --host 0.0.0.0 --port 8000 > backend.log 2>&1 &
-BACKEND_PID=$!
-echo "后端服务已启动 (PID: $BACKEND_PID)"
+if command -v python3 >/dev/null 2>&1; then
+  PYTHON=python3
+elif command -v python >/dev/null 2>&1; then
+  PYTHON=python
+else
+  echo "未找到 Python 3.10+，请先安装 Python。" >&2
+  exit 1
+fi
 
-# 启动前端
-cd ../frontend
-echo "安装前端依赖..."
-npm install
+if ! command -v npm >/dev/null 2>&1; then
+  echo "未找到 npm，请先安装 Node.js 18+。" >&2
+  exit 1
+fi
 
-echo "启动前端服务..."
-nohup npm run dev > frontend.log 2>&1 &
-FRONTEND_PID=$!
-echo "前端服务已启动 (PID: $FRONTEND_PID)"
+port_open() {
+  "$PYTHON" - "$1" <<'PY'
+import socket
+import sys
 
-cd ..
+sock = socket.socket()
+sock.settimeout(0.2)
+try:
+    sock.connect(("127.0.0.1", int(sys.argv[1])))
+    raise SystemExit(0)
+except OSError:
+    raise SystemExit(1)
+finally:
+    sock.close()
+PY
+}
 
-echo ""
-echo "========================================="
-echo "智能刷题学习平台已启动！"
-echo "========================================="
-echo "后端API: http://localhost:8000"
-echo "前端页面: http://localhost:5173"
-echo ""
-echo "如果在服务器上运行，请使用服务器IP访问："
-echo "前端: http://YOUR_SERVER_IP:5173"
-echo "========================================="
-echo ""
-echo "查看日志："
-echo "  后端: tail -f backend/backend.log"
-echo "  前端: tail -f frontend/frontend.log"
-echo ""
-echo "停止服务："
-echo "  kill $BACKEND_PID $FRONTEND_PID"
-echo ""
+backend_running=false
+frontend_running=false
+port_open 8000 && backend_running=true || true
+port_open 5173 && frontend_running=true || true
+if [[ "$backend_running" == true && "$frontend_running" == true ]]; then
+  echo "项目已在运行：http://127.0.0.1:5173"
+  exit 0
+fi
+if [[ "$backend_running" == true || "$frontend_running" == true ]]; then
+  echo "检测到 8000 或 5173 端口已被占用，请先确认已有服务或运行 ./stop.sh。" >&2
+  exit 1
+fi
+
+cd "$PROJECT_ROOT"
+if [[ ! -f "$PROJECT_ROOT/backend/.env" ]]; then
+  cp "$PROJECT_ROOT/backend/.env.example" "$PROJECT_ROOT/backend/.env"
+  echo "已创建 backend/.env；未填写 AI 密钥时，本地题库等基础功能仍可使用。"
+fi
+
+if [[ "$INSTALL" == true || ! -d "$PROJECT_ROOT/node_modules/concurrently" ]]; then
+  npm install
+fi
+if [[ "$INSTALL" == true || ! -d "$PROJECT_ROOT/frontend/node_modules" ]]; then
+  npm --prefix frontend install
+fi
+if ! "$PYTHON" -c 'import fastapi, sqlalchemy, uvicorn, dotenv' >/dev/null 2>&1; then
+  "$PYTHON" -m pip install -r "$PROJECT_ROOT/backend/requirements.txt"
+fi
+
+mkdir -p "$RUNTIME_DIR"
+nohup npm run dev > "$RUNTIME_DIR/dev-server.log" 2>&1 &
+echo $! > "$PID_FILE"
+
+for _ in $(seq 1 30); do
+  if port_open 8000 && port_open 5173; then
+    echo "启动完成：前端 http://127.0.0.1:5173，接口文档 http://127.0.0.1:8000/docs"
+    command -v xdg-open >/dev/null 2>&1 && xdg-open http://127.0.0.1:5173 >/dev/null 2>&1 || true
+    exit 0
+  fi
+  sleep 1
+done
+
+echo "服务未在 30 秒内就绪，请查看 $RUNTIME_DIR/dev-server.log" >&2
+exit 1
