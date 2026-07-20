@@ -13,6 +13,7 @@ export function buildResourceRoute({
   pathTitle = '',
   type = 'lecture_doc',
   autoGenerate = false,
+  openGenerator = false,
   bankScope = '',
   bankId = ''
 } = {}) {
@@ -25,7 +26,8 @@ export function buildResourceRoute({
     stage_index: String(stageIndex || ''),
     path_title: pathTitle,
     type,
-    auto_generate: autoGenerate ? '1' : '0'
+    auto_generate: autoGenerate ? '1' : '0',
+    open_generator: openGenerator ? '1' : '0'
   }
   if (bankScope) query.bank_scope = bankScope
   if (bankId) query.bank_id = String(bankId)

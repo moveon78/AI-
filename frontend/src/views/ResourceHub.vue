@@ -30,7 +30,7 @@
             class="btn-text"
             @click="openGenerate"
           >
-            生成资源
+            生成相关资源
           </button>
           <button type="button" class="btn-text" @click="router.push('/resources/manage')">
             导入资料
@@ -63,7 +63,7 @@
             :disabled="!canGenerate"
             @click="openGenerate"
           >
-            生成本阶段讲解
+            生成相关资源
           </button>
           <button
             v-else-if="stagePreparationError"
@@ -162,7 +162,7 @@
     <section v-else class="section-card flat-list">
       <div class="group-head done">
         <div class="group-copy">
-          <h3>{{ filterStatus === 'completed' ? '已阅读' : '筛选结果' }}</h3>
+          <h3>{{ !filterType && !filterStatus && !filterDifficulty && !keyword.trim() ? '全部资源' : (filterStatus === 'completed' ? '已阅读' : '筛选结果') }}</h3>
           <p v-if="filterStatus === 'completed'">可以回看内容；阶段推进请走讲义小测与阶段测验</p>
         </div>
         <span class="count-pill">{{ resources.length }}</span>
@@ -244,8 +244,7 @@ import ResourceDetailDialog from '../components/resources/ResourceDetailDialog.v
 import { getResourceSourceMeta, buildPracticeRoute } from '../utils/learningContext'
 import { partitionStageResources } from '../utils/stageResourceContext.mjs'
 import {
-  shouldAutoPrepareStage,
-  shouldShowManualResourceGenerator
+  shouldAutoPrepareStage
 } from '../utils/stageAccess.mjs'
 import {
   RESOURCE_TYPES,
@@ -267,6 +266,7 @@ const router = useRouter()
 const user = ref(JSON.parse(localStorage.getItem('user') || '{}'))
 
 const resources = ref([])
+const overviewResources = ref([])
 const subjects = ref([])
 const loading = ref(false)
 const generating = ref(false)
@@ -285,7 +285,7 @@ const selectedResource = ref(null)
 const generateOpen = ref(false)
 const statusCounts = ref({ active: 0, in_progress: 0, completed: 0 })
 const pathContext = ref(null)
-const collapsedGroups = ref(new Set(['related', 'other', 'done']))
+const collapsedGroups = ref(new Set(['done']))
 const requestedResourceOpened = ref(false)
 const stagePreparing = ref(false)
 const stagePreparationError = ref('')
@@ -321,12 +321,12 @@ const completedResources = computed(() =>
 const typeOverview = computed(() =>
   RESOURCE_TYPES.map((item) => ({
     ...item,
-    count: resources.value.filter((resource) => resource.resource_type === item.value).length
+    count: overviewResources.value.filter((resource) => resource.resource_type === item.value).length
   }))
 )
 
 const toolbarTabs = computed(() => [
-  { value: '', label: '全部', count: resources.value.length },
+  { value: '', label: '全部', count: overviewResources.value.length },
   ...typeOverview.value.map((item) => ({
     value: item.value,
     label: item.short,
@@ -335,7 +335,7 @@ const toolbarTabs = computed(() => [
   {
     value: 'completed',
     label: '已阅读',
-    count: statusCounts.value.completed || completedResources.value.length
+    count: overviewResources.value.filter((resource) => resource.learning_status === 'completed').length
   }
 ])
 
@@ -343,10 +343,8 @@ const activeTabValue = computed(() =>
   filterType.value || (filterStatus.value === 'completed' ? 'completed' : '')
 )
 
-/** Grouped view when not locked to a single status filter (except active/in_progress/empty). */
-const useGroupedView = computed(
-  () => !filterStatus.value || filterStatus.value === 'active' || filterStatus.value === 'in_progress'
-)
+// The resource centre's tabs must always expose every matching card directly.
+const useGroupedView = computed(() => false)
 
 const sourceMeta = computed(() => getResourceSourceMeta(route.query))
 
@@ -427,9 +425,9 @@ const canonicalStageResourceIds = computed(() => {
 })
 
 const hasCanonicalStageContext = computed(() => Boolean(pathContext.value?.stageProgress))
-const showManualGenerator = computed(() =>
-  shouldShowManualResourceGenerator(hasCanonicalStageContext.value)
-)
+// Automatic lecture preparation solves the required-stage checklist, while
+// manual generation remains available for optional PPT、导图、代码等相关资料.
+const showManualGenerator = computed(() => true)
 const plannedStageLectureCount = computed(() => Math.max(
   3,
   Number(
@@ -756,9 +754,11 @@ onMounted(async () => {
   await autoPrepareStageResources()
   await loadResources()
   await openRequestedResource()
+  if (route.query.open_generator === '1') {
+    openGenerate()
+  }
   if (showManualGenerator.value && route.query.auto_generate === '1' && (genTopic.value.trim() || focusTopic.value)) {
-    if (!genTopic.value.trim()) genTopic.value = focusTopic.value
-    generateOpen.value = true
+    openGenerate()
     await onGenerateSubmit({
       resource_type: genType.value,
       subject: genSubject.value || focusSubject.value,
@@ -886,7 +886,12 @@ async function loadResources() {
     if (filterSubject.value) params.subject = filterSubject.value
     if (filterDifficulty.value) params.difficulty = filterDifficulty.value
     if (keyword.value.trim()) params.keyword = keyword.value.trim()
-    const data = await api.getUserResources(user.value.id, params)
+    const overviewParams = { ...params }
+    delete overviewParams.resource_type
+    const [data, overview] = await Promise.all([
+      api.getUserResources(user.value.id, params),
+      filterType.value ? api.getUserResources(user.value.id, overviewParams) : Promise.resolve(null)
+    ])
     let list = data.resources || []
     const ctx = priorityContext.value
     if (ctx.focusTopic || ctx.focusStage || stageResourceHints.value.length) {
@@ -895,6 +900,7 @@ async function loadResources() {
       )
     }
     resources.value = list
+    overviewResources.value = overview?.resources || list
     statusCounts.value = data.status_counts || { active: 0, in_progress: 0, completed: 0 }
   } catch {
     /* ignore */
@@ -931,7 +937,7 @@ async function onGenerateSubmit(payload) {
 
   generating.value = true
   try {
-    await api.generateResource({
+    const generated = await api.generateResource({
       resource_type: payload.resource_type,
       topic: payload.topic,
       user_id: user.value.id,
@@ -944,11 +950,13 @@ async function onGenerateSubmit(payload) {
       question_bank_id: payload.question_bank_scope === 'custom' ? payload.question_bank_id : undefined,
       document_ids: documentIdFromQuery.value ? [documentIdFromQuery.value] : []
     })
-    ElMessage.success(`${typeMeta(payload.resource_type).label}已生成！`)
+    filterType.value = payload.resource_type
+    filterStatus.value = ''
+    ElMessage.success(`${generated?.title || typeMeta(payload.resource_type).label}已生成！`)
     generateOpen.value = false
     await Promise.all([loadResources(), loadResourceContext()])
-  } catch {
-    ElMessage.error('生成失败')
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '生成失败，请稍后重试')
   } finally {
     generating.value = false
   }

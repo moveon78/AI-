@@ -59,25 +59,6 @@
         <p>可继续查看知识详解、探索树或课程知识图谱。</p>
       </section>
 
-      <div class="production-panel">
-        <div class="production-item">
-          <span>学习证据</span>
-          <strong>{{ resourceEvidenceLabel(resource) }}</strong>
-        </div>
-        <div class="production-item">
-          <span>参考资料</span>
-          <strong>{{ citationCount(resource) }} 处</strong>
-        </div>
-        <div class="production-item">
-          <span>生成记录</span>
-          <strong>{{ workflowLogs.length || 0 }} 条</strong>
-        </div>
-        <div class="production-item">
-          <span>推荐下一步</span>
-          <strong>{{ detailSuggestion }}</strong>
-        </div>
-      </div>
-
       <div v-if="needsSourceReview" class="source-review-notice" role="status">
         <strong>这份内容没有可核对的课程原文</strong>
         <p>Lite 适合整理与讲解，但不能作为数学定义、公式和结论的最终事实来源。涉及关键结论时请结合教材核对；导入课程资料后重新生成可获得带引用版本。</p>
@@ -90,7 +71,7 @@
               <div class="mindmap-toolbar">
                 <div>
                   <strong>导图视图</strong>
-                  <p>已默认放大，拖动滚动条可查看完整结构。</p>
+                  <p>默认适配当前窗口；需要时可缩放查看细节。</p>
                 </div>
                 <div class="mindmap-actions">
                   <button type="button" class="btn-text" @click="changeMindMapZoom(-0.15)">缩小</button>
@@ -99,7 +80,7 @@
                   <span>{{ Math.round(mindMapZoom * 100) }}%</span>
                 </div>
               </div>
-              <div v-if="mindMapExpanded && mermaidSvg" class="mermaid-shell">
+              <div v-if="mindMapExpanded && mermaidSvg" class="mermaid-shell mindmap-canvas">
                 <div class="mermaid-svg" :style="{ zoom: mindMapZoom }" v-html="mermaidSvg"></div>
               </div>
               <div v-else-if="mindMapExpanded && mindMapOutline.length" class="mindmap-outline" aria-label="知识结构大纲">
@@ -219,58 +200,6 @@
                 caption="资源整理时的步骤摘要、输出结果和参考依据。"
                 :logs="workflowLogs"
               />
-              <div class="workflow-list">
-                <article
-                  v-for="(log, index) in workflowLogs"
-                  :key="log.id"
-                  class="workflow-card"
-                  :class="workflowTone(log.step_name)"
-                >
-                  <div class="workflow-index">
-                    <span>{{ index + 1 }}</span>
-                    <i v-if="index < workflowLogs.length - 1"></i>
-                  </div>
-                  <div class="workflow-body">
-                    <div class="workflow-top">
-                      <div>
-                        <strong>{{ log.step_name }}</strong>
-                        <p>{{ workflowStageHint(log.step_name) }}</p>
-                      </div>
-                      <div class="workflow-badges">
-                        <el-tag size="small" effect="plain">{{ simplifyAgentName(log.agent_name) }}</el-tag>
-                        <el-tag size="small" :type="workflowStatusType(log.status)" effect="plain">
-                          {{ workflowStatusText(log.status) }}
-                        </el-tag>
-                        <span class="workflow-time">{{ formatDateTime(log.created_at) }}</span>
-                      </div>
-                    </div>
-                    <div class="workflow-grid">
-                      <div class="workflow-block">
-                        <span>输入摘要</span>
-                        <p>{{ log.input_summary || '系统内部流转，无额外输入摘要。' }}</p>
-                      </div>
-                      <div class="workflow-block">
-                        <span>输出结果</span>
-                        <p>{{ log.output_summary || '该步骤已完成。' }}</p>
-                      </div>
-                    </div>
-                    <div v-if="log.citations?.length" class="workflow-citations">
-                      <span>引用课程资料 {{ log.citations.length }} 处</span>
-                      <div class="workflow-citation-tags">
-                        <el-tag
-                          v-for="cite in log.citations.slice(0, 3)"
-                          :key="`${log.id}-${cite.chunk_id}`"
-                          size="small"
-                          type="info"
-                          effect="plain"
-                        >
-                          {{ cite.chapter || cite.title || '知识片段' }}
-                        </el-tag>
-                      </div>
-                    </div>
-                  </div>
-                </article>
-              </div>
             </div>
             <el-empty v-else description="当前资源暂无协同日志" :image-size="56" />
           </div>
@@ -314,22 +243,15 @@ import {
   formatAssessmentErrorDetail,
   getOrCreateMasteryAttemptKey,
   isLectureRead,
-  isLectureUnderstood,
-  resourceEvidenceLabel
+  isLectureUnderstood
 } from '../../utils/mastery.mjs'
 import {
   DIFF_MAP,
   DIFF_TEXT,
   citationCount,
-  formatDateTime,
   normalizeResourcePayload,
   parsePracticeQuestions,
-  simplifyAgentName,
-  typeMeta,
-  workflowStageHint,
-  workflowStatusText,
-  workflowStatusType,
-  workflowTone
+  typeMeta
 } from '../../utils/resourceHelpers.mjs'
 
 const props = defineProps({
@@ -347,7 +269,7 @@ const resource = ref(null)
 const fullContent = ref('')
 const mermaidSvg = ref('')
 const workflowLogs = ref([])
-const mindMapZoom = ref(1.35)
+const mindMapZoom = ref(0.9)
 const mindMapExpanded = ref(true)
 const presentationIndex = ref(0)
 const presentationFullscreen = ref(false)
@@ -448,17 +370,6 @@ const exitTicketStateLabel = computed(() => {
   return '小测将在后台提前准备，学完即可开始。'
 })
 
-const detailSuggestion = computed(() => {
-  if (!resource.value) return '继续学习'
-  if (isUnderstood.value) return '进入下一份讲义或阶段测验'
-  if (isRead.value && canTakeExitTicket.value) return '完成 3 题讲义小测验证理解'
-  if (canTakeExitTicket.value) return '学完后立刻做出门题验证理解'
-  if (resource.value.resource_type === 'animation_script') return '补看分镜后进入 AI 辅导追问'
-  if (resource.value.resource_type === 'mind_map') return '根据导图回顾知识结构'
-  if (resource.value.resource_type === 'practice_questions') return '立刻用题目进行巩固'
-  return '阅读后确认学完'
-})
-
 watch(
   () => [props.modelValue, props.resourceSeed?.id],
   async ([open]) => {
@@ -474,7 +385,7 @@ async function openDetail(res) {
   fullContent.value = ''
   mermaidSvg.value = ''
   workflowLogs.value = []
-  mindMapZoom.value = 1.35
+  mindMapZoom.value = 0.9
   mindMapExpanded.value = res.interaction_state?.mind_map_expanded !== false
   presentationIndex.value = 0
   presentationFullscreen.value = false
@@ -579,11 +490,11 @@ async function getMermaid() {
 }
 
 function changeMindMapZoom(delta) {
-  mindMapZoom.value = Math.max(0.85, Math.min(2.2, Number((mindMapZoom.value + delta).toFixed(2))))
+  mindMapZoom.value = Math.max(0.65, Math.min(1.5, Number((mindMapZoom.value + delta).toFixed(2))))
 }
 
 function resetMindMapZoom() {
-  mindMapZoom.value = 1.35
+  mindMapZoom.value = 0.9
 }
 
 async function toggleMindMap() {
@@ -1017,35 +928,6 @@ function onClosed() {
   color: var(--danger-500);
 }
 
-.production-panel {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-  margin-bottom: 14px;
-}
-
-.production-item {
-  padding: 12px;
-  background: var(--surface-chip);
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--glass-highlight-soft);
-}
-
-.production-item span {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--ink-faint);
-  font-size: 0.68rem;
-}
-
-.production-item strong {
-  display: block;
-  line-height: 1.5;
-  font-size: 0.82rem;
-  color: var(--ink-strong);
-}
-
 .source-review-notice {
   margin: 0 0 14px;
   padding: 13px 15px;
@@ -1173,10 +1055,19 @@ function onClosed() {
 .mermaid-shell {
   max-height: 72vh;
   overflow: auto;
-  padding: 16px;
+  padding: 24px;
   background: var(--surface-muted);
   border: 1px solid var(--line-default);
   border-radius: var(--radius-sm);
+}
+
+.mindmap-canvas {
+  display: grid;
+  min-height: 360px;
+  place-items: start center;
+  background:
+    radial-gradient(circle at 50% 0%, rgba(var(--brand-rgb), 0.09), transparent 48%),
+    var(--surface-muted);
 }
 
 .mermaid-code {
@@ -1226,17 +1117,46 @@ function onClosed() {
 }
 
 .mermaid-svg {
+  display: grid;
   width: max-content;
   min-width: 100%;
+  place-items: start center;
   transform-origin: top left;
 }
 
 .mermaid-svg :deep(svg) {
   display: block;
-  min-width: 1160px;
+  width: clamp(720px, 78vw, 1080px);
   max-width: none;
   height: auto;
-  margin: 0 auto;
+  filter: drop-shadow(0 12px 20px rgba(32, 48, 38, 0.08));
+}
+
+.mermaid-svg :deep(svg text) {
+  font-family: var(--font-sans, sans-serif) !important;
+  font-size: 13px !important;
+}
+
+.mermaid-svg :deep(svg .node rect),
+.mermaid-svg :deep(svg .mindmap-node rect) {
+  rx: 10px;
+  ry: 10px;
+  stroke-width: 1px;
+}
+
+.mermaid-svg :deep(svg .edge path),
+.mermaid-svg :deep(svg .edgePath path) {
+  stroke-width: 1.35px;
+}
+
+@media (max-width: 760px) {
+  .mermaid-shell {
+    padding: 16px;
+    min-height: 280px;
+  }
+  .mermaid-svg :deep(svg) {
+    width: 720px;
+  }
 }
 
 .code-render pre {
@@ -1511,136 +1431,6 @@ function onClosed() {
   font-size: 0.8rem;
 }
 
-.workflow-list {
-  display: grid;
-  gap: 10px;
-  margin-top: 14px;
-}
-
-.workflow-card {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr);
-  gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--line-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-strong);
-}
-
-.workflow-card.tone-blue { border-color: rgba(92, 87, 79, 0.2); }
-.workflow-card.tone-violet { border-color: rgba(139, 107, 74, 0.25); }
-.workflow-card.tone-amber { border-color: rgba(154, 107, 26, 0.25); }
-.workflow-card.tone-green { border-color: rgba(61, 107, 79, 0.25); }
-.workflow-card.tone-slate { border-color: var(--line-default); }
-
-.workflow-index {
-  display: grid;
-  justify-items: center;
-  align-content: start;
-  gap: 6px;
-}
-
-.workflow-index span {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--brand-600);
-  color: var(--brand-on, #fff);
-  font-weight: 700;
-  font-size: 0.76rem;
-}
-
-.workflow-index i {
-  width: 2px;
-  min-height: 100%;
-  background: var(--line-default);
-}
-
-.workflow-top {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: flex-start;
-}
-
-.workflow-top strong {
-  display: block;
-  font-size: 0.9rem;
-}
-
-.workflow-top p {
-  margin: 4px 0 0;
-  color: var(--ink-soft);
-  line-height: 1.6;
-  font-size: 0.76rem;
-}
-
-.workflow-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.workflow-time {
-  color: var(--ink-faint);
-  font-size: 0.68rem;
-}
-
-.workflow-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.workflow-block {
-  padding: 10px;
-  background: var(--surface-muted);
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius-sm);
-}
-
-.workflow-block span {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--ink-faint);
-  font-size: 0.68rem;
-}
-
-.workflow-block p {
-  margin: 0;
-  color: var(--ink-default);
-  line-height: 1.7;
-  white-space: pre-wrap;
-  font-size: 0.78rem;
-}
-
-.workflow-citations {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--line-default);
-}
-
-.workflow-citations span {
-  color: var(--ink-faint);
-  font-size: 0.72rem;
-}
-
-.workflow-citation-tags {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
 .markdown-body {
   max-width: 780px;
   margin: 0 auto;
@@ -1736,17 +1526,4 @@ function onClosed() {
   font-size: 0.84em;
 }
 
-@media (max-width: 760px) {
-  .production-panel {
-    grid-template-columns: 1fr 1fr;
-  }
-
-  .workflow-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .workflow-top {
-    flex-direction: column;
-  }
-}
 </style>

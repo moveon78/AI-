@@ -24,8 +24,7 @@
         <div class="topbar-left">
           <strong class="path-name">{{ currentPath.title || selectedSubject || '学习' }}</strong>
           <span class="path-meta">
-            {{ currentStageIndex }}/{{ normalizedStages.length }} ·
-            <CountUp :value="progressPercent" suffix="%" />
+            当前第 {{ currentStageIndex }}/{{ normalizedStages.length }} 阶段
           </span>
         </div>
         <div class="stage-stepper" role="tablist" aria-label="阶段">
@@ -46,140 +45,188 @@
             @click="selectStage(stage.index)"
           >
             <i>{{ stage.state === 'completed' ? '✓' : stage.index }}</i>
-            <span>{{ stage.name }}</span>
+            <span class="step-copy">
+              <b>{{ stage.name }}</b>
+              <small>{{ stageNavigationHint(stage) }}</small>
+            </span>
           </button>
         </div>
       </header>
 
-      <!-- Focus board: everything actionable above the fold -->
-      <section class="focus card" v-loading="progressLoading || preparing">
-        <div class="focus-head">
-          <div>
-            <span class="state-pill" :class="selectedStageStateClass">{{ selectedStageStateLabel }}</span>
-            <h1>{{ selectedStageLabel }}</h1>
-            <p class="goal-line">{{ shortGoal }}</p>
-          </div>
-          <div class="focus-score" aria-label="阶段完成度">
-            <strong><CountUp :value="stageProgress?.percent ?? 0" suffix="%" /></strong>
-            <span>完成</span>
-          </div>
-        </div>
-
-        <div v-if="masteryObjectives.length" class="objective-grid">
-          <article
-            v-for="objective in masteryObjectives"
-            :key="objective.objective_id"
-            :class="masteryStateMeta(objective.state).tone"
-          >
+      <section class="stage-layout" v-loading="progressLoading || preparing">
+        <main class="stage-content card">
+          <header class="stage-intro">
             <div>
-              <strong>{{ objective.title }}</strong>
-              <span v-if="objective.is_prerequisite">关键前置</span>
-              <span v-else>拓展目标</span>
+              <span class="state-pill" :class="selectedStageStateClass">{{ selectedStageStateLabel }}</span>
+              <h1>{{ selectedStageLabel }}</h1>
+              <p class="goal-line">{{ shortGoal }}</p>
             </div>
-            <em>{{ masteryStateMeta(objective.state).label }}</em>
-            <p>{{ masteryStateMeta(objective.state).description }}</p>
-          </article>
-        </div>
+          </header>
 
-        <!-- Topics as status chips -->
-        <div v-if="lectureTopics.length" class="topics">
-          <button
-            v-for="topic in lectureTopics"
-            :key="topic"
-            type="button"
-            class="topic"
-            :class="{
-              covered: coveredTopics.includes(topic),
-              missing: missingTopics.includes(topic)
-            }"
-            @click="openStageResources(topic)"
-          >
-            {{ topic }}
-          </button>
-        </div>
+          <div v-if="visibleTopicTags.length" class="topics compact-topics" aria-label="本阶段知识点">
+            <button
+              v-for="topic in visibleTopicTags"
+              :key="topic.key"
+              type="button"
+              class="topic"
+              :title="topic.title"
+              @click="openStageResources(topic.title)"
+            >
+              {{ topic.label }}
+            </button>
+            <button
+              v-if="topicTags.length > visibleTopicTags.length"
+              type="button"
+              class="topic topic-toggle"
+              @click="topicsExpanded = true"
+            >
+              +{{ topicTags.length - visibleTopicTags.length }} 个知识点
+            </button>
+            <button
+              v-else-if="topicsExpanded && topicTags.length > topicTagLimit"
+              type="button"
+              class="topic topic-toggle"
+              @click="topicsExpanded = false"
+            >
+              收起
+            </button>
+          </div>
 
-        <!-- Checklist compact -->
-        <ul class="checks">
-          <li v-for="item in checklist" :key="item.key" :class="{ done: item.done }">
-            <span class="mark">{{ item.done ? '✓' : '' }}</span>
-            <div class="check-main">
-              <strong>{{ item.label }}</strong>
-              <div class="bar">
-                <i :style="{ width: `${meterPercent(item)}%` }"></i>
+          <section class="practice-catalog" aria-label="题库内容分类">
+            <div class="section-heading">
+              <div>
+                <span>题库内容分类</span>
+                <p>{{ practiceCatalogNote }}</p>
+              </div>
+              <em v-if="practiceCatalog.total">{{ practiceCatalog.total }} 题</em>
+            </div>
+            <div v-if="practiceCatalog.groups.length" class="practice-group-list">
+              <button
+                v-for="group in practiceCatalog.groups"
+                :key="`${group.bank_scope}-${group.bank_id || 'official'}-${group.category}`"
+                type="button"
+                class="practice-group"
+                @click="openPracticeGroup(group)"
+              >
+                <span class="bank-breadcrumb">
+                  <template v-for="(part, index) in group.breadcrumb" :key="`${part}-${index}`">
+                    <b v-if="index">/</b><span>{{ part }}</span>
+                  </template>
+                </span>
+                <strong>{{ group.category }}</strong>
+                <span class="practice-group-meta">{{ group.pending }} 题待练 · {{ group.completed }} 题已完成</span>
+                <em>去练习 ›</em>
+              </button>
+            </div>
+            <p v-else class="practice-catalog-empty">当前阶段还没有可分类的题目，可先从自由练习进入题库。</p>
+          </section>
+
+          <section class="stage-task-section" aria-label="阶段任务">
+            <div class="section-heading">
+              <div>
+                <span>阶段任务</span>
+                <p>按顺序完成，状态和阶段进度使用同一套规则。</p>
               </div>
             </div>
-            <em>
-              {{ item.current }}/{{ item.required }}{{ item.unit || '' }}
-              <template v-if="item.key === 'practice' && item.accuracy != null">
-                · {{ item.accuracy }}%
-              </template>
-            </em>
-          </li>
-        </ul>
+            <ul class="stage-task-list">
+              <li v-for="item in checklist" :key="item.key" :class="{ done: item.done }">
+                <span class="task-mark">{{ item.done ? '✓' : taskOrder(item) }}</span>
+                <div class="task-copy">
+                  <strong>{{ item.label }}</strong>
+                  <p>{{ item.detail }}</p>
+                </div>
+                <span class="task-status">
+                  {{ item.current }}/{{ item.required }}{{ item.unit || '' }}
+                  <small v-if="item.accuracy != null">{{ item.accuracy }}%</small>
+                </span>
+                <button
+                  type="button"
+                  class="btn-task"
+                  :disabled="item.done || selectedStage?.state !== 'current'"
+                  @click="runTaskAction(item)"
+                >
+                  {{ taskActionLabel(item) }}
+                </button>
+              </li>
+            </ul>
+          </section>
 
-        <!-- Lectures ready to open (real objects) -->
-        <div v-if="stageResources.length" class="lectures">
-          <div class="lectures-label">讲义</div>
-          <button
-            v-for="res in stageResources"
-            :key="res.id"
-            type="button"
-            class="lecture-row"
-            @click="openResourceById(res)"
-          >
-            <span class="lecture-status" :class="res.learning_status">
-              {{ resourceEvidenceLabel(res) }}
-            </span>
-            <strong>{{ res.title || res.topic || '讲义' }}</strong>
-            <em>›</em>
-          </button>
-        </div>
-        <div v-else class="lecture-preparation" :class="{ failed: preparationError }">
-          <strong>
-            {{ preparing ? `系统正在自动准备 ${plannedLectureCount} 份讲义…` : `系统已智能规划 ${plannedLectureCount} 份讲义` }}
-          </strong>
-          <span v-if="preparing">生成完成后会直接显示在这里，无需手动操作</span>
-          <span v-else-if="preparationError">{{ preparationError }}</span>
-          <span v-else>正在等待自动准备任务</span>
-          <button
-            v-if="preparationError"
-            type="button"
-            class="btn-secondary"
-            @click="ensurePrepared(selectedStageIndex, { force: true })"
-          >
-            重试自动准备
-          </button>
-        </div>
+          <section class="lectures">
+            <div class="section-heading">
+              <div>
+                <span>当前学习内容</span>
+                <p>优先完成仍需理解验证的讲义。</p>
+              </div>
+              <em v-if="currentLectures.length">{{ currentLectures.length }} 项待处理</em>
+            </div>
+            <div v-if="stageResources.length" class="lecture-list">
+              <button
+                v-for="res in currentLectures"
+                :key="res.id"
+                type="button"
+                class="lecture-row priority"
+                @click="openResourceById(res)"
+              >
+                <span class="lecture-status" :class="res.learning_status">{{ resourceEvidenceLabel(res) }}</span>
+                <strong>{{ res.title || res.topic || '讲义' }}</strong>
+                <em>继续 ›</em>
+              </button>
+              <button
+                v-if="completedLectures.length"
+                type="button"
+                class="completed-toggle"
+                @click="showCompletedLectures = !showCompletedLectures"
+              >
+                {{ showCompletedLectures ? '收起已完成讲义' : `查看已完成讲义（${completedLectures.length}）` }}
+              </button>
+              <button
+                v-for="res in showCompletedLectures ? completedLectures : []"
+                :key="res.id"
+                type="button"
+                class="lecture-row completed"
+                @click="openResourceById(res)"
+              >
+                <span class="lecture-status completed">{{ resourceEvidenceLabel(res) }}</span>
+                <strong>{{ res.title || res.topic || '讲义' }}</strong>
+                <em>查看 ›</em>
+              </button>
+            </div>
+            <div v-else class="lecture-preparation" :class="{ failed: preparationError }">
+              <strong>{{ preparing ? `系统正在准备 ${plannedLectureCount} 份讲义…` : `已规划 ${plannedLectureCount} 份讲义` }}</strong>
+              <span v-if="preparing">准备完成后会自动出现在当前学习内容中。</span>
+              <span v-else-if="preparationError">{{ preparationError }}</span>
+              <span v-else>等待讲义准备完成。</span>
+              <button v-if="preparationError" type="button" class="btn-secondary" @click="ensurePrepared(selectedStageIndex, { force: true })">重试自动准备</button>
+            </div>
+          </section>
 
-        <!-- Single primary + secondary actions -->
-        <div class="actions">
-          <button
-            type="button"
-            class="btn-primary lg"
-            :disabled="primaryBusy"
-            @click="doPrimaryAction"
-          >
+          <div class="secondary-actions">
+            <button type="button" class="btn-text" @click="openPractice">自由练习</button>
+            <button type="button" class="btn-text" @click="openRelatedResourceGenerator">生成相关资源</button>
+            <button v-if="selectedStage?.state !== 'current'" type="button" class="btn-text" @click="selectStage(currentStageIndex)">回到当前阶段</button>
+          </div>
+        </main>
+
+        <aside class="current-task-panel card">
+          <span class="panel-kicker">当前下一步</span>
+          <h2>{{ primaryLabel }}</h2>
+          <p>{{ currentTaskDescription }}</p>
+          <div class="stage-progress">
+            <div><span>阶段进度</span><strong><CountUp :value="stageProgress?.percent ?? 0" suffix="%" /></strong></div>
+            <i><b :style="{ width: `${stageProgress?.percent ?? 0}%` }"></b></i>
+          </div>
+          <div class="completion-rules">
+            <span>完成条件</span>
+            <ul>
+              <li v-for="item in checklist" :key="item.key" :class="{ done: item.done }">
+                <i>{{ item.done ? '✓' : '○' }}</i>{{ item.label }}
+              </li>
+            </ul>
+          </div>
+          <button type="button" class="btn-primary panel-primary" :disabled="primaryBusy || selectedStage?.state !== 'current'" @click="doPrimaryAction">
             {{ primaryLabel }}
           </button>
-          <button type="button" class="btn-secondary" @click="openPractice">自由练习</button>
-          <button
-            v-if="canCompleteStage && selectedStage?.state === 'current'"
-            type="button"
-            class="btn-secondary"
-            :disabled="completing"
-            @click="finishStage"
-          >
-            {{ completing ? '提交中…' : '完成阶段' }}
-          </button>
-          <button
-            v-if="selectedStage?.state !== 'current'"
-            type="button"
-            class="btn-text"
-            @click="selectStage(currentStageIndex)"
-          >
-            回到进行中
-          </button>
-        </div>
+        </aside>
       </section>
     </template>
   </div>
@@ -205,7 +252,7 @@ import { CountUp, StarBorder } from '../components/bits'
 import {
   buildMasteryAssessmentRoute,
   deriveMasteryPrimaryAction,
-  masteryStateMeta,
+  isLectureUnderstood,
   pickNextLecture,
   resourceEvidenceLabel,
   sortLecturesForStage
@@ -228,6 +275,9 @@ const stageProgress = ref(null)
 const preparedStages = ref(new Set())
 const routeSyncReady = ref(false)
 const correctingStageRoute = ref(false)
+const topicsExpanded = ref(false)
+const showCompletedLectures = ref(false)
+const topicTagLimit = 3
 
 const currentPath = computed(() => {
   const pathId = typeof route.query.path_id === 'string' ? route.query.path_id : ''
@@ -243,11 +293,6 @@ const currentPath = computed(() => {
 
 const currentStageIndex = computed(() => Math.max(Number(currentPath.value?.current_stage || 1), 1))
 const rawStages = computed(() => currentPath.value?.stages || [])
-const progressPercent = computed(() => {
-  const total = rawStages.value.length || 1
-  return currentPath.value ? Math.round((Math.min(currentStageIndex.value, total) / total) * 100) : 0
-})
-
 const normalizedStages = computed(() =>
   rawStages.value.map((stage, index) => {
     const stageIndex = index + 1
@@ -300,10 +345,40 @@ const lectureTopics = computed(
     selectedStage.value?.topics ||
     []
 )
-const coveredTopics = computed(() => checklist.value.find((c) => c.key === 'topics')?.covered || [])
-const missingTopics = computed(() => checklist.value.find((c) => c.key === 'topics')?.missing || [])
+const topicTags = computed(() => {
+  const objectives = masteryObjectives.value.map((objective) => ({
+    key: objective.objective_key || objective.objective_id || objective.title,
+    title: objective.title,
+    label: objective.title
+  }))
+  return objectives.length
+    ? objectives
+    : lectureTopics.value.map((title) => ({ key: title, title, label: title }))
+})
+const visibleTopicTags = computed(() => topicsExpanded.value ? topicTags.value : topicTags.value.slice(0, topicTagLimit))
+const missingTopics = computed(() => {
+  const pending = masteryObjectives.value
+    .filter((objective) => !['understood', 'provisional', 'stable'].includes(objective.state))
+    .map((objective) => objective.title)
+  return pending.length ? pending : lectureTopics.value
+})
 const canCompleteStage = computed(() => Boolean(stageProgress.value?.can_complete))
+const practiceCatalog = computed(() => {
+  const catalog = stageProgress.value?.practice_catalog || {}
+  return {
+    groups: Array.isArray(catalog.groups) ? catalog.groups : [],
+    total: Number(catalog.total || 0),
+    matchMode: catalog.match_mode || ''
+  }
+})
+const practiceCatalogNote = computed(() => (
+  practiceCatalog.value.matchMode === 'subject_fallback'
+    ? '未找到与阶段主题完全匹配的题目，以下按当前科目题库整理。'
+    : '按当前阶段知识点与题库目录自动归类。'
+))
 const stageResources = computed(() => sortLecturesForStage(stageProgress.value?.resources || []))
+const currentLectures = computed(() => stageResources.value.filter((resource) => !isLectureUnderstood(resource)))
+const completedLectures = computed(() => stageResources.value.filter((resource) => isLectureUnderstood(resource)))
 const plannedLectureCount = computed(() => Math.max(
   3,
   Number(
@@ -323,6 +398,16 @@ const primaryAction = computed(() => {
 })
 const primaryLabel = computed(() => primaryAction.value.label)
 const primaryBusy = computed(() => preparing.value || completing.value)
+const currentTaskDescription = computed(() => {
+  const descriptions = {
+    diagnostic: '先识别已掌握的知识点，再决定需要学习的讲义。',
+    learn: '优先完成当前讲义，并通过出门题验证理解。',
+    stage_gate: '所有知识点已具备验证证据，现在进行阶段测验。',
+    complete: '阶段测验已通过，可以进入下一阶段。',
+    review: '回顾已完成阶段，巩固长期掌握。'
+  }
+  return descriptions[primaryAction.value.type] || '按当前任务继续推进本阶段。'
+})
 
 onMounted(async () => {
   loading.value = true
@@ -345,6 +430,11 @@ watch(
     await loadStageProgress({ autoPrepare: true })
   }
 )
+
+watch(selectedStageIndex, () => {
+  topicsExpanded.value = false
+  showCompletedLectures.value = false
+})
 
 async function syncStageFromQuery() {
   const stageQ = Number(route.query.stage_index)
@@ -437,6 +527,38 @@ function selectStage(index) {
       }
     })
   }
+}
+
+function stageNavigationHint(stage) {
+  if (stage.state === 'completed') return '已完成，可回看'
+  if (stage.state === 'current') return '当前进行中'
+  return '完成当前阶段后解锁'
+}
+
+function taskOrder(item) {
+  const order = ['diagnostic', 'lectures', 'understanding', 'stage_gate']
+  const index = order.indexOf(item?.key)
+  return index >= 0 ? index + 1 : '·'
+}
+
+function taskActionLabel(item) {
+  if (item?.done) return '已完成'
+  if (item?.key === 'diagnostic') return '开始诊断'
+  if (item?.key === 'stage_gate') return '开始测验'
+  return '去学习'
+}
+
+function runTaskAction(item) {
+  if (!item || item.done || selectedStage.value?.state !== 'current') return
+  if (item.key === 'diagnostic') {
+    openMasteryAssessment('diagnostic')
+    return
+  }
+  if (item.key === 'stage_gate') {
+    openMasteryAssessment('stage_gate')
+    return
+  }
+  startStageLearning()
 }
 
 async function loadStageProgress({ autoPrepare = false } = {}) {
@@ -566,11 +688,6 @@ async function ensurePrepared(stageIndex, { quiet = false, force = false } = {})
   }
 }
 
-function meterPercent(item) {
-  if (!item?.required) return 0
-  return Math.min(100, Math.round((Number(item.current || 0) / Number(item.required)) * 100))
-}
-
 function doPrimaryAction() {
   const type = primaryAction.value.type
   if (type === 'complete') {
@@ -649,6 +766,26 @@ function openStageResources(topic) {
   )
 }
 
+function openRelatedResourceGenerator() {
+  if (!currentPath.value) {
+    router.push('/resources')
+    return
+  }
+  router.push(
+    buildResourceRoute({
+      source: 'learning-plan',
+      subject: currentPath.value.subject || '',
+      topic: missingTopics.value[0] || lectureTopics.value[0] || selectedStage.value?.name || '',
+      stageName: selectedStage.value?.name || '',
+      pathId: currentPath.value.id || '',
+      stageIndex: selectedStageIndex.value,
+      pathTitle: currentPath.value.title || '',
+      type: 'lecture_doc',
+      openGenerator: true
+    })
+  )
+}
+
 function openResourceById(res) {
   if (res?.id) {
     router.push({
@@ -686,6 +823,20 @@ function openPractice() {
   )
 }
 
+function openPracticeGroup(group) {
+  router.push(
+    buildPracticeRoute({
+      source: 'learning-plan',
+      subject: currentPath.value?.subject || '',
+      topic: group.category || '',
+      stageName: selectedStage.value?.name || '',
+      mode: 'stage',
+      bankScope: group.bank_scope === 'custom' ? 'custom' : 'system',
+      bankId: group.bank_scope === 'custom' ? group.bank_id : ''
+    })
+  )
+}
+
 async function startStageLearning() {
   const topic =
     missingTopics.value[0] ||
@@ -712,7 +863,8 @@ async function startStageLearning() {
 .learn {
   display: grid;
   gap: 14px;
-  max-width: 820px;
+  width: 100%;
+  max-width: none;
 }
 
 .card {
@@ -819,6 +971,25 @@ async function startStageLearning() {
   white-space: nowrap;
 }
 
+.step-copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.step-copy b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step-copy small {
+  font-size: 0.64rem;
+  font-weight: 500;
+  color: var(--ink-faint);
+  white-space: nowrap;
+}
+
 .step:hover {
   border-color: rgba(var(--brand-rgb), 0.25);
   color: var(--ink-strong);
@@ -827,7 +998,9 @@ async function startStageLearning() {
 .step:disabled,
 .step.locked {
   cursor: not-allowed;
-  opacity: 0.42;
+  opacity: 0.68;
+  border-color: var(--line-default);
+  color: var(--ink-soft);
 }
 
 .step:disabled:hover,
@@ -1195,22 +1368,398 @@ async function startStageLearning() {
   min-height: 36px;
 }
 
+/* Stage workspace: content stays spacious; the right column only drives the next action. */
+.stage-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  align-items: start;
+  gap: 14px;
+}
+
+.stage-content {
+  min-width: 0;
+  padding: 24px;
+  display: grid;
+  gap: 22px;
+}
+
+.stage-intro h1 {
+  margin: 8px 0 0;
+  color: var(--ink-strong);
+  font-size: clamp(1.45rem, 2.5vw, 2rem);
+  letter-spacing: -0.035em;
+}
+
+.compact-topics {
+  margin-top: -8px;
+}
+
+.topic-toggle {
+  background: transparent;
+  border: 1px dashed var(--line-default);
+}
+
+.section-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.section-heading > div > span,
+.panel-kicker,
+.completion-rules > span {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+}
+
+.section-heading p {
+  margin: 5px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+}
+
+.section-heading em {
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--ink-default);
+  font-size: 0.72rem;
+  font-style: normal;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.stage-task-list {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.practice-catalog {
+  padding-top: 2px;
+}
+
+.practice-group-list {
+  display: grid;
+  gap: 8px;
+}
+
+.practice-group {
+  display: grid;
+  grid-template-columns: minmax(130px, .8fr) minmax(120px, 1fr) minmax(150px, .9fr) auto;
+  gap: 10px;
+  align-items: center;
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--line-default);
+  border-radius: 12px;
+  background: var(--surface-chip);
+  color: var(--ink-default);
+  text-align: left;
+  cursor: pointer;
+}
+
+.practice-group:hover {
+  border-color: rgba(var(--brand-rgb), .38);
+  background: rgba(var(--brand-rgb), .05);
+}
+
+.bank-breadcrumb {
+  display: inline-flex;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: .72rem;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.bank-breadcrumb span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bank-breadcrumb b {
+  color: var(--ink-faint);
+  font-weight: 500;
+}
+
+.practice-group strong {
+  overflow: hidden;
+  color: var(--ink-strong);
+  font-size: .86rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.practice-group-meta {
+  color: var(--ink-soft);
+  font-size: .76rem;
+  white-space: nowrap;
+}
+
+.practice-group em {
+  color: var(--brand-600);
+  font-size: .76rem;
+  font-style: normal;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+.practice-catalog-empty {
+  margin: 0;
+  padding: 11px 12px;
+  border: 1px dashed var(--line-default);
+  border-radius: 12px;
+  color: var(--ink-soft);
+  font-size: .8rem;
+}
+
+.stage-task-list li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line-default);
+  border-radius: 13px;
+  background: var(--surface-chip);
+}
+
+.stage-task-list li.done {
+  background: rgba(45, 135, 88, 0.07);
+  border-color: rgba(45, 135, 88, 0.35);
+}
+
+.task-mark {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--surface-muted);
+  color: var(--ink-soft);
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.done .task-mark {
+  background: var(--success-soft);
+  color: var(--success-500);
+}
+
+.task-copy {
+  min-width: 0;
+}
+
+.task-copy strong {
+  color: var(--ink-strong);
+  font-size: 0.88rem;
+}
+
+.task-copy p {
+  margin: 3px 0 0;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.task-status {
+  color: var(--ink-default);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.task-status small {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.68rem;
+  text-align: right;
+}
+
+.btn-task {
+  min-width: 76px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(var(--brand-rgb), 0.38);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--brand-600);
+  font-size: 0.75rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.btn-task:disabled {
+  border-color: var(--line-default);
+  color: var(--ink-soft);
+  cursor: default;
+  opacity: 0.82;
+}
+
+.lecture-list {
+  display: grid;
+  gap: 7px;
+}
+
+.lecture-row.priority {
+  border-color: rgba(var(--brand-rgb), 0.36);
+  background: rgba(var(--brand-rgb), 0.055);
+}
+
+.lecture-row.completed {
+  opacity: 0.82;
+}
+
+.completed-toggle {
+  justify-self: start;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink-default);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.secondary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding-top: 2px;
+  border-top: 1px solid var(--line-default);
+}
+
+.current-task-panel {
+  position: sticky;
+  top: 18px;
+  padding: 20px;
+  display: grid;
+  gap: 16px;
+}
+
+.current-task-panel h2 {
+  margin: -8px 0 0;
+  color: var(--ink-strong);
+  font-size: 1.1rem;
+  letter-spacing: -0.02em;
+}
+
+.current-task-panel > p {
+  margin: -10px 0 0;
+  color: var(--ink-default);
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+
+.stage-progress {
+  display: grid;
+  gap: 8px;
+  padding: 13px 0;
+  border-top: 1px solid var(--line-default);
+  border-bottom: 1px solid var(--line-default);
+}
+
+.stage-progress > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.stage-progress span {
+  color: var(--ink-default);
+  font-size: 0.78rem;
+}
+
+.stage-progress strong {
+  color: var(--ink-strong);
+  font-size: 1.15rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.stage-progress i {
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--track-bg);
+}
+
+.stage-progress b {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--brand-600);
+}
+
+.completion-rules ul {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 8px 0 0;
+  list-style: none;
+}
+
+.completion-rules li {
+  color: var(--ink-default);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.completion-rules li i {
+  display: inline-block;
+  width: 18px;
+  color: var(--ink-soft);
+  font-style: normal;
+}
+
+.completion-rules li.done i {
+  color: var(--success-500);
+}
+
+.panel-primary {
+  width: 100%;
+}
+
 @media (max-width: 640px) {
-  .focus {
+  .stage-layout {
+    grid-template-columns: 1fr;
+  }
+  .stage-content {
     padding: 18px 16px;
   }
-  .focus-head h1 {
-    font-size: 1.25rem;
+  .current-task-panel {
+    position: static;
   }
   .step span {
     max-width: 72px;
   }
-  .actions {
-    flex-direction: column;
-    align-items: stretch;
+  .stage-task-list li {
+    grid-template-columns: 28px minmax(0, 1fr) auto;
   }
-  .btn-primary.lg {
-    width: 100%;
+  .practice-group {
+    grid-template-columns: 1fr auto;
+  }
+  .practice-group strong,
+  .practice-group-meta {
+    grid-column: 1;
+  }
+  .practice-group em {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+  }
+  .btn-task {
+    grid-column: 2 / -1;
+    justify-self: start;
   }
 }
 </style>

@@ -270,7 +270,7 @@ async function generateDiagnosis() {
     diagnosis.value = result.diagnosis || null
     diagnosisCreatedAt.value = result.created_at || null
     analytics.value = result.snapshot || analytics.value
-    ElMessage.success('学情诊断已生成')
+    ElMessage.success(result.message || '学情诊断已生成')
   } catch (error) {
     ElMessage.error(error?.response?.data?.detail || '学情诊断生成失败，请稍后重试')
   } finally { diagnosisLoading.value = false }

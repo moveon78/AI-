@@ -66,7 +66,7 @@
 
           <article class="summary-block">
             <h3>AI 概要</h3>
-            <p>{{ document.summary || pendingText }}</p>
+            <p class="summary-content">{{ document.summary || pendingText }}</p>
           </article>
 
           <div v-if="concepts.length || objectives.length" class="overview-bottom">
@@ -307,12 +307,32 @@ function submitSubject(subject) {
   font-weight: 650;
 }
 
-.summary-block p {
+.summary-content {
   margin: 0;
+  max-height: clamp(140px, 20vh, 220px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 8px;
   color: var(--ink-default);
   line-height: 1.7;
   white-space: pre-wrap;
   font-size: 0.84rem;
+  scrollbar-width: thin;
+  scrollbar-color: var(--accent-400) transparent;
+}
+
+.summary-content::-webkit-scrollbar {
+  width: 6px;
+}
+
+.summary-content::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--accent-400);
+}
+
+.summary-content::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .overview-bottom {

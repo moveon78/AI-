@@ -46,6 +46,19 @@ test('normalizeResourcePayload unwraps structured JSON content', () => {
   assert.equal(payload.content, 'print(1)')
 })
 
+test('presentation resources preserve slide JSON for the inline preview', () => {
+  const payload = normalizeResourcePayload({
+    resource_type: 'presentation_deck',
+    content: JSON.stringify({
+      title: '函数课件',
+      slides: [{ title: '函数定义', bullets: ['输入', '输出'] }]
+    })
+  })
+
+  assert.deepEqual(JSON.parse(payload.content).slides, [{ title: '函数定义', bullets: ['输入', '输出'] }])
+  assert.match(payload.content_preview, /函数定义/)
+})
+
 test('lecture resources unwrap fenced JSON arrays into readable Markdown', () => {
   const payload = normalizeResourcePayload({
     resource_type: 'lecture_doc',

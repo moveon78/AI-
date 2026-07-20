@@ -121,14 +121,29 @@ export function parsePracticeQuestions(value) {
   }
 }
 
+function isPresentationPayload(value, resourceType = '') {
+  return resourceType === 'presentation_deck' && Array.isArray(value?.slides)
+}
+
+function presentationPreviewText(value) {
+  return (value?.slides || [])
+    .flatMap((slide) => [slide?.title, slide?.subtitle, ...(Array.isArray(slide?.bullets) ? slide.bullets : [])])
+    .map((item) => String(item || '').trim())
+    .filter(Boolean)
+    .join(' · ')
+}
+
 export function normalizeResourcePayload(resource = {}) {
   const normalized = { ...resource }
   const parsed = parseStructuredResource(resource.content)
+  const hasPresentationSlides = isPresentationPayload(parsed, normalized.resource_type)
 
   if (parsed) {
     normalized.resource_type = parsed.type || normalized.resource_type
     normalized.title = parsed.title || normalized.title
-    normalized.content = normalizeContentValue(parsed.content, normalized.resource_type)
+    normalized.content = hasPresentationSlides
+      ? JSON.stringify(parsed)
+      : normalizeContentValue(parsed.content, normalized.resource_type)
     normalized.tags = Array.isArray(parsed.tags) && parsed.tags.length ? parsed.tags : normalized.tags
     normalized.difficulty = parsed.difficulty || normalized.difficulty
     normalized.estimated_minutes = parsed.estimated_minutes || normalized.estimated_minutes
@@ -146,7 +161,9 @@ export function normalizeResourcePayload(resource = {}) {
     }
   }
 
-  if (!normalized.content_preview) {
+  if (hasPresentationSlides) {
+    normalized.content_preview = presentationPreviewText(parsed)
+  } else if (!normalized.content_preview) {
     normalized.content_preview = (normalized.content || '').slice(0, 200)
   } else {
     const parsedPreview = parseStructuredResource(normalized.content_preview)
@@ -160,9 +177,73 @@ export function normalizeResourcePayload(resource = {}) {
   return normalized
 }
 
+function unwrapMarkdownLinks(value) {
+  const source = String(value || '')
+  let text = ''
+  let cursor = 0
+
+  while (cursor < source.length) {
+    const labelStart = source.indexOf('[', cursor)
+    const labelEnd = labelStart < 0 ? -1 : source.indexOf('](', labelStart + 1)
+    if (labelEnd < 0) return text + source.slice(cursor)
+
+    const markerStart = labelStart > cursor && source[labelStart - 1] === '!' ? labelStart - 1 : labelStart
+    let depth = 1
+    let urlEnd = labelEnd + 2
+    while (urlEnd < source.length && depth > 0) {
+      if (source[urlEnd] === '(') depth += 1
+      if (source[urlEnd] === ')') depth -= 1
+      urlEnd += 1
+    }
+
+    if (depth > 0) {
+      text += source.slice(cursor, labelStart + 1)
+      cursor = labelStart + 1
+      continue
+    }
+
+    text += source.slice(cursor, markerStart) + source.slice(labelStart + 1, labelEnd)
+    cursor = urlEnd
+  }
+
+  return text
+}
+
+function plainTextPreview(value) {
+  return unwrapMarkdownLinks(value)
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '')
+    .replace(/\s+#+(?=\s|$)/g, ' ')
+    .replace(/(\*\*|__|~~|`|\*)/g, '')
+    .replace(/(^|[^\p{L}\p{N}])_([^_\n]+?)_(?=[^\p{L}\p{N}]|$)/gu, '$1$2')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function decodeStructuredString(value) {
+  try {
+    return JSON.parse(`"${value}"`)
+  } catch {
+    return String(value || '')
+      .replace(/\\n/g, '\n')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\')
+  }
+}
+
+function extractStructuredPreview(value) {
+  const source = stripOuterFence(value)
+  const stringField = source.match(/"(?:content|summary|description)"\s*:\s*"((?:\\.|[^"\\])*)/)
+  if (stringField) return decodeStructuredString(stringField[1])
+  const firstListItem = source.match(/"(?:content|items|bullets)"\s*:\s*\[\s*"((?:\\.|[^"\\])*)/)
+  if (firstListItem) return decodeStructuredString(firstListItem[1])
+  return source
+}
+
 export function resourcePreviewText(resource) {
   const normalized = normalizeResourcePayload(resource)
-  return normalized.content_preview || normalized.content || resource?.content_preview || ''
+  return plainTextPreview(extractStructuredPreview(
+    normalized.content_preview || normalized.content || resource?.content_preview || ''
+  ))
 }
 
 /**

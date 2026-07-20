@@ -135,6 +135,7 @@ const records = ref([])
 const scope = ref('today')
 const reviewTasks = ref([])
 const reviewSummary = ref({ due_today: 0, overdue: 0, estimated_minutes: 0 })
+let reviewRequestId = 0
 const analysisVisible = ref(false)
 const currentRecord = ref(null)
 const selectedFollowupRecord = ref(null)
@@ -195,13 +196,16 @@ const loadHistory = async () => {
 
 async function loadReviewTasks() {
   if (!user.value.id) return
+  const requestId = ++reviewRequestId
+  const requestedScope = scope.value
   reviewLoading.value = true
   try {
-    const data = await api.getReviewTasks(user.value.id, scope.value)
+    const data = await api.getReviewTasks(user.value.id, requestedScope)
+    if (requestId !== reviewRequestId) return
     reviewTasks.value = data.tasks || []
     reviewSummary.value = data.summary || reviewSummary.value
   } finally {
-    reviewLoading.value = false
+    if (requestId === reviewRequestId) reviewLoading.value = false
   }
 }
 

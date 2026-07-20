@@ -59,7 +59,6 @@
             <StarBorder tag="button" type="button" @click="goTaskAction">
               {{ todayTask.actionLabel }}
             </StarBorder>
-            <button type="button" class="btn-secondary" @click="goLearningPlan">查看路径</button>
           </div>
         </SpotlightCard>
       </ElectricBorder>
@@ -89,14 +88,12 @@
         <SpotlightCard class="block" tag="section" radius="20">
           <header class="block-head">
             <h3>路径阶段</h3>
-            <button type="button" class="btn-text" @click="goLearningPlan">全部</button>
           </header>
           <ol v-if="stagePreview.length" class="stages">
             <li
               v-for="(s, i) in stagePreview"
               :key="s.name + i"
               :class="{ current: s.current, done: s.done }"
-              @click="goLearningPlanStage(i + 1)"
             >
               <span class="n">{{ i + 1 }}</span>
               <div>
@@ -109,22 +106,23 @@
 
         <SpotlightCard class="block" tag="section" radius="20">
           <header class="block-head">
-            <h3>接下来还可以</h3>
+            <h3>今日待办</h3>
+            <span class="todo-count">{{ todayTodoItems.length }} 项</span>
           </header>
-          <div class="soft-links">
-            <button type="button" class="soft-link" @click="goTutor">
-              <strong>问 AI 辅导</strong>
-              <span>带着当前阶段上下文追问</span>
-            </button>
-            <button type="button" class="soft-link" @click="goPractice">
-              <strong>自由练习</strong>
-              <span>按科目浏览全部题库</span>
-            </button>
-            <button type="button" class="soft-link" @click="router.push('/analytics')">
-              <strong>查看分析</strong>
-              <span>正确率与薄弱点</span>
-            </button>
-          </div>
+          <ol class="todo-list">
+            <li v-for="item in todayTodoItems" :key="item.key" class="todo-item">
+              <div class="todo-copy">
+                <span class="todo-status" :class="item.statusClass">{{ item.status }}</span>
+                <div>
+                  <strong>{{ item.title }}</strong>
+                  <p>{{ item.description }}</p>
+                </div>
+              </div>
+              <button type="button" class="btn-text todo-action" @click="item.run()">
+                {{ item.actionLabel }}
+              </button>
+            </li>
+          </ol>
         </SpotlightCard>
       </div>
 
@@ -192,7 +190,6 @@ import { GUIDED_STORAGE_KEY } from '../config/onboarding'
 import {
   buildResourceRoute,
   buildPracticeRoute,
-  buildTutorRoute,
   buildLearnRoute,
   planLearningPathForUser
 } from '../utils/learningContext'
@@ -393,6 +390,50 @@ const stagePreview = computed(() => {
   }))
 })
 
+const todayTodoItems = computed(() => {
+  const topic = currentStage.value?.topics?.[0] || currentStage.value?.name || '当前阶段'
+  const weak = (latestEvaluation.value?.weaknesses_to_address
+    || recommendation.value?.weak_points
+    || []).filter(Boolean)
+  const todos = [
+    {
+      key: 'primary',
+      status: '优先',
+      statusClass: todayTask.value.statusClass,
+      title: todayTask.value.title,
+      description: todayTask.value.why,
+      actionLabel: todayTask.value.actionLabel,
+      run: goTaskAction
+    }
+  ]
+
+  if (!['practice', 'stage-practice'].includes(todayTask.value.action)) {
+    todos.push({
+      key: 'stage-practice',
+      status: '练习',
+      statusClass: 'info',
+      title: `练习：${topic}`,
+      description: '进入当前阶段对应题库，完成一轮针对性练习。',
+      actionLabel: '去题库练习',
+      run: () => goPractice(false)
+    })
+  }
+
+  if (weak.length && todayTask.value.action !== 'practice') {
+    todos.push({
+      key: 'weak-practice',
+      status: '巩固',
+      statusClass: 'warning',
+      title: `巩固：${weak[0]}`,
+      description: '根据近期错题与学习分析安排的专项题库练习。',
+      actionLabel: '去题库练习',
+      run: () => goPractice(true)
+    })
+  }
+
+  return todos.slice(0, 3)
+})
+
 const todayAnsweredCount = computed(() => {
   const start = new Date()
   start.setHours(0, 0, 0, 0)
@@ -530,15 +571,6 @@ function goLearningPlan() {
   }))
 }
 
-function goLearningPlanStage(index) {
-  router.push(buildLearnRoute({
-    pathId: currentPath.value?.id,
-    subject: currentPath.value?.subject,
-    stageIndex: index,
-    source: 'home'
-  }))
-}
-
 function goCurrentStageResources() {
   router.push(buildResourceRoute({
     source: 'home',
@@ -562,16 +594,6 @@ function goPractice(weakMode = false) {
     stageName: currentStage.value?.name || '',
     tab: 'bank',
     mode: weakMode ? 'weak' : 'stage'
-  }))
-}
-
-function goTutor() {
-  router.push(buildTutorRoute({
-    source: 'home',
-    subject: currentPath.value?.subject || '',
-    topic: currentStage.value?.topics?.[0] || currentStage.value?.name || '',
-    stageName: currentStage.value?.name || '',
-    pathTitle: currentPath.value?.title || ''
   }))
 }
 
@@ -1082,12 +1104,6 @@ function formatRelativeTime(value) {
   align-items: start;
   padding: 10px;
   border-radius: 12px;
-  cursor: pointer;
-  transition: background 140ms ease;
-}
-
-.stages li:hover {
-  background: var(--brand-tint);
 }
 
 .stages li.current {
@@ -1136,49 +1152,72 @@ function formatRelativeTime(value) {
   white-space: nowrap;
 }
 
-.soft-links {
+.todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: grid;
   gap: 8px;
 }
 
-.soft-link {
-  display: grid;
-  gap: 2px;
-  text-align: left;
-  width: 100%;
-  padding: 12px 12px;
-  border: 1px solid transparent;
+.todo-count {
+  color: var(--ink-faint);
+  font-size: 0.75rem;
+}
+
+.todo-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
   border-radius: 12px;
   background: var(--layer-2, var(--surface-chip));
-  cursor: pointer;
-  transition:
-    background 140ms ease,
-    border-color 140ms ease,
-    box-shadow 140ms ease;
 }
 
-.soft-link:hover {
+.todo-copy {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.todo-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
   background: var(--brand-soft);
-  border-color: rgba(var(--brand-rgb), 0.2);
+  color: var(--brand-700);
+  font-size: 0.68rem;
+  font-weight: 650;
 }
 
-.soft-link:nth-child(2):hover {
-  background: var(--accent-soft);
-  border-color: rgba(var(--accent-rgb), 0.22);
-}
+.todo-status.warning { background: var(--warning-soft); color: var(--warning-500); }
+.todo-status.success { background: var(--success-soft); color: var(--success-500); }
 
-.soft-link:nth-child(2):hover strong {
-  color: var(--accent-text, var(--accent-600));
-}
-
-.soft-link strong {
-  font-size: 0.9rem;
+.todo-copy strong {
+  display: block;
+  overflow: hidden;
   color: var(--ink-strong);
+  font-size: 0.84rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.soft-link span {
-  font-size: 0.78rem;
+.todo-copy p {
+  margin: 4px 0 0;
   color: var(--ink-faint);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.todo-action {
+  flex: 0 0 auto;
+  color: var(--brand-700);
 }
 
 .table {

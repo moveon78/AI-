@@ -7,7 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from database import Base, GeneratedResource, LearningPath, Question, PracticeRecord, User
+from database import Base, GeneratedResource, LearningPath, Question, PracticeRecord, QuestionBank, User
 from mastery_service import bind_resource, ensure_stage_objectives, start_assessment, submit_assessment
 
 
@@ -86,6 +86,9 @@ class MasteryStageProgressTests(unittest.TestCase):
 
         self.assertEqual(progress["resources"][0]["reading_status"], "read")
         self.assertEqual(progress["resources"][0]["understanding_status"], "not_verified")
+        lecture_task = next(item for item in progress["checklist"] if item["key"] == "lectures")
+        self.assertEqual(lecture_task["current"], 1)
+        self.assertGreater(progress["percent"], 0)
         self.assertFalse(progress["can_complete"])
         self.assertEqual(progress["objectives"][0]["state"], "not_started")
 
@@ -115,6 +118,71 @@ class MasteryStageProgressTests(unittest.TestCase):
 
         self.assertEqual(progress["assessment_summary"]["stage_gate"]["attempts"], 0)
         self.assertFalse(progress["can_complete"])
+
+    def test_stage_progress_groups_matching_questions_by_bank_breadcrumb_and_completion(self):
+        directory = QuestionBank(
+            user_id=self.user.id,
+            name="Python 专题",
+            subject="Python",
+            node_type="directory",
+        )
+        self.db.add(directory)
+        self.db.flush()
+        custom_bank = QuestionBank(
+            user_id=self.user.id,
+            name="函数训练",
+            subject="Python",
+            parent_id=directory.id,
+            node_type="bank",
+            topic="函数定义",
+        )
+        self.db.add(custom_bank)
+        self.db.flush()
+        custom_question = Question(
+            title="函数定义自建题",
+            content="判断函数定义是否正确",
+            question_type="single_choice",
+            difficulty="easy",
+            subject="Python",
+            category="函数定义",
+            question_bank_id=custom_bank.id,
+            options='["A", "B"]',
+            correct_answer="A",
+            explanation="",
+        )
+        official_question = Question(
+            title="参数传递题",
+            content="函数参数的传递规则",
+            question_type="single_choice",
+            difficulty="easy",
+            subject="Python",
+            category="参数",
+            options='["A", "B"]',
+            correct_answer="A",
+            explanation="",
+        )
+        self.db.add_all([custom_question, official_question])
+        self.db.flush()
+        self.db.add(PracticeRecord(
+            user_id=self.user.id,
+            question_id=custom_question.id,
+            user_answer="A",
+            is_correct=True,
+            time_spent=3,
+        ))
+        self.db.commit()
+
+        progress = main.compute_stage_progress(self.db, self.user.id, self.path, 1)
+
+        catalog = progress["practice_catalog"]
+        self.assertEqual(catalog["match_mode"], "stage_topics")
+        custom_group = next(item for item in catalog["groups"] if item["bank_id"] == custom_bank.id)
+        self.assertEqual(custom_group["breadcrumb"], ["我的题库", "Python 专题", "函数训练"])
+        self.assertEqual(custom_group["completed"], 1)
+        self.assertEqual(custom_group["pending"], 0)
+        official_group = next(item for item in catalog["groups"] if item["bank_scope"] == "system")
+        self.assertEqual(official_group["breadcrumb"], ["官方题库", "Python"])
+        self.assertEqual(official_group["category"], "参数")
 
     def test_passed_stage_gate_is_authoritative_even_with_noncritical_review(self):
         started = start_assessment(

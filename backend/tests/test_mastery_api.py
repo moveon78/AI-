@@ -10,7 +10,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from database import Base, CourseMaterial, GeneratedResource, LearningPath, StageResourceBinding, User
+from database import Base, CourseMaterial, GeneratedResource, LearningPath, Question, StageResourceBinding, User
 from mastery_service import bind_resource, ensure_stage_objectives, start_assessment, submit_assessment
 
 
@@ -123,14 +123,54 @@ class MasteryApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("correct_answer", payload["questions"][0])
         self.assertEqual(await main.get_due_mastery_reviews(self.user.id, self.db), {"reviews": []})
 
+    async def test_diagnostic_uses_subject_question_bank_when_live_generation_is_unavailable(self):
+        """A temporary model outage must not make an otherwise usable diagnostic unavailable."""
+        for index in range(4):
+            self.db.add(Question(
+                title=f"Python 题库题 {index + 1}",
+                content=f"Python 基础题目 {index + 1}：下列哪项说法正确？",
+                question_type="single_choice",
+                difficulty="easy",
+                subject="Python",
+                category="Python基础",
+                options=json.dumps(["A. 错误", "B. 正确", "C. 错误", "D. 错误"]),
+                correct_answer="B",
+                explanation="这是 Python 基础知识的客观题。",
+            ))
+        self.db.commit()
+
+        unavailable = main.MasteryQuestionGenerationResult(
+            {},
+            objective_failures={"s1-函数": ["generator_unavailable"], "s1-参数": ["generator_unavailable"]},
+        )
+        with patch.object(
+            main,
+            "generate_mastery_question_items",
+            new=AsyncMock(return_value=unavailable),
+        ):
+            payload = await main.start_stage_assessment(
+                self.path.id,
+                1,
+                {"user_id": self.user.id, "assessment_type": "diagnostic", "idempotency_key": "bank-fallback"},
+                self.db,
+            )
+
+        self.assertEqual(len(payload["questions"]), 4)
+        self.assertEqual(
+            {item["objective_title"] for item in payload["questions"]},
+            {"函数", "参数"},
+        )
+
     async def test_question_generation_timeout_does_not_invent_a_fake_fallback(self):
         objectives = ensure_stage_objectives(self.db, self.path, 1)
 
         async def never_finishes(*args, **kwargs):
             await asyncio.sleep(1)
 
+        structured = AsyncMock(side_effect=never_finishes)
         with (
-            patch.object(main.ai_client, "structured", new=never_finishes),
+            patch.object(main.ai_client, "structured", new=structured),
+            patch.object(main, "x2_client_or_none", return_value=None),
             patch.object(main, "MASTERY_AI_TIMEOUT_SECONDS", 0.01),
         ):
             generated = await main.generate_mastery_question_items(
@@ -138,6 +178,11 @@ class MasteryApiTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertTrue(all(not items for items in generated.values()))
+        self.assertEqual(structured.await_count, len(objectives))
+        self.assertEqual(
+            {tuple(reasons) for reasons in generated.objective_failures.values()},
+            {("generator_timeout",)},
+        )
 
     async def test_delayed_review_generator_supplies_enough_questions_for_two_objectives(self):
         self.path.subject = "英语"
@@ -371,6 +416,49 @@ class MasteryApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.status_code, 503)
         self.assertEqual(caught.exception.detail["code"], "assessment_questions_unavailable")
         self.assertTrue(caught.exception.detail["retryable"])
+        self.assertEqual(caught.exception.detail["reason"], "generator_timeout")
+        objective_failures = caught.exception.detail["objective_failures"]
+        self.assertEqual(len(objective_failures), 2)
+        self.assertEqual(
+            {tuple(reasons) for reasons in objective_failures.values()},
+            {("generator_timeout",)},
+        )
+
+    async def test_start_endpoint_marks_non_list_structured_questions_as_invalid_output(self):
+        with patch.object(
+            main.ai_client,
+            "structured",
+            new=AsyncMock(return_value=SimpleNamespace(data={"questions": "not a question list"})),
+        ):
+            with self.assertRaises(HTTPException) as caught:
+                await main.start_stage_assessment(
+                    self.path.id,
+                    1,
+                    {"user_id": self.user.id, "assessment_type": "diagnostic", "idempotency_key": "non-list-output"},
+                    self.db,
+                )
+
+        self.assertEqual(caught.exception.status_code, 503)
+        self.assertEqual(caught.exception.detail["reason"], "generator_invalid_output")
+        self.assertTrue(caught.exception.detail["objective_failures"])
+
+    async def test_start_endpoint_marks_wholly_rejected_candidates_as_invalid_output(self):
+        with patch.object(
+            main.ai_client,
+            "structured",
+            new=AsyncMock(return_value=SimpleNamespace(data={"questions": [{"content": ""}]})),
+        ):
+            with self.assertRaises(HTTPException) as caught:
+                await main.start_stage_assessment(
+                    self.path.id,
+                    1,
+                    {"user_id": self.user.id, "assessment_type": "diagnostic", "idempotency_key": "invalid-candidates"},
+                    self.db,
+                )
+
+        self.assertEqual(caught.exception.status_code, 503)
+        self.assertEqual(caught.exception.detail["reason"], "generator_invalid_output")
+        self.assertTrue(caught.exception.detail["objective_failures"])
 
     async def test_exit_ticket_confirms_exact_legacy_binding_before_question_generation(self):
         objective = ensure_stage_objectives(self.db, self.path, 1)[0]

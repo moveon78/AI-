@@ -116,7 +116,7 @@
         <aside class="bank-tree-panel">
           <div class="tree-actions"><span>题库目录</span><div><el-button v-if="selectedBankNode" text size="small" @click="renameSelectedBank">重命名</el-button><el-button text size="small" @click="openQuestionBankTrash">回收站</el-button><el-button v-if="selectedBankNode" text type="danger" size="small" @click="deleteSelectedBank">删除</el-button></div></div>
           <el-tree :data="bankTree" node-key="id" :props="{ label: 'name', children: 'children' }" highlight-current default-expand-all @node-click="selectCustomBank">
-            <template #default="{ data }"><span class="tree-node-label">{{ data.name }} <em>{{ data.question_count || 0 }}</em></span></template>
+            <template #default="{ data }"><span class="tree-node-label">{{ data.name }} <em>{{ data.question_count || 0 }} 题</em></span></template>
           </el-tree>
         </aside>
         <div class="custom-bank-hint">
@@ -124,7 +124,7 @@
             <button type="button" @click="selectCustomBank(null)">我的题库</button>
             <template v-for="node in bankBreadcrumb" :key="node.id"><span>/</span><button type="button" @click="selectCustomBank(node)">{{ node.name }}</button></template>
           </nav>
-          <div><strong>{{ selectedBankNode?.name || '全部自建题库' }}</strong><span>选择目录或题库后，右侧会按当前节点筛选；删除操作会移入题库回收站。</span></div>
+          <div><strong>{{ selectedBankNode?.name || '全部自建题库' }} · {{ questions.length }} 题</strong><span>选择目录会汇总其下所有题库的题目；选择具体题库只显示该题库的题目。</span></div>
           <el-button v-if="selectedBankNode" size="small" plain @click="openDirectoryLearningPath">学习路径</el-button>
         </div>
       </div>
@@ -487,12 +487,15 @@ const loadQuestions = async () => {
   loading.value = true
   try {
     const params = { limit: 100 }
+    if (user.value.id) params.user_id = user.value.id
+    // 推荐练习只显示尚未提交的题目；“全部题目”保留已完成内容供回看。
+    params.exclude_completed = route.query.tab !== 'all'
     if (filters.value.subject) params.subject = filters.value.subject
     if (route.query.document_id) params.source_document_id = Number(route.query.document_id)
     if (filters.value.difficulty) params.difficulty = filters.value.difficulty
     if (filters.value.category) params.category = filters.value.category
     params.bank_scope = bankScope.value
-    if (bankScope.value === 'custom' && selectedBankNode.value?.node_type === 'bank') {
+    if (bankScope.value === 'custom' && selectedBankNode.value?.id) {
       params.question_bank_id = selectedBankNode.value.id
     }
 
@@ -712,7 +715,7 @@ const startPractice = (id) => {
 
 const viewDetail = async (id) => {
   try {
-    currentQuestion.value = await api.getQuestionFull(id)
+    currentQuestion.value = await api.getQuestionFull(id, user.value.id)
     aiExplanation.value = ''
     followupVisible.value = false
     detailVisible.value = true

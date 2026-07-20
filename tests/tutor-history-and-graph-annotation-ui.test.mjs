@@ -24,6 +24,16 @@ test('AI tutor freezes its conversation context while a streamed reply is active
   assert.match(tutorSource, /requestToken === streamRequestId\.value/)
 })
 
+test('AI tutor places completed-answer actions below the answer bubble', () => {
+  assert.match(tutorSource, /class="assistant-message-content"/)
+  assert.match(tutorSource, /<div v-if="msg\.role === 'assistant'" class="assistant-message-content">/)
+  assert.match(
+    tutorSource,
+    /<div v-if="msg\.role === 'assistant'" class="assistant-message-content">[\s\S]*?<div class="msg-bubble"[\s\S]*?<div v-if="msg\.role === 'assistant' && !msg\.streaming" class="assistant-message-actions"/
+  )
+  assert.match(tutorSource, /\.assistant-message-content\s*\{[\s\S]*?flex-direction:\s*column/)
+})
+
 test('portrait dialogue preserves the reading position while a new answer arrives', () => {
   assert.match(profileSource, /const followLatest = ref\(true\)/)
   assert.match(profileSource, /@scroll="handleProfileScroll"/)

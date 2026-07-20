@@ -44,6 +44,12 @@ export function masteryStateMeta(state) {
 }
 
 export function formatAssessmentErrorDetail(detail) {
+  if (detail?.request && !detail.response) {
+    return '题目服务暂时不可用，请检查后端连接和 API 配置后重试。'
+  }
+  if (detail?.response?.data?.detail) {
+    return formatAssessmentErrorDetail(detail.response.data.detail)
+  }
   if (typeof detail === 'string' && detail.trim()) return detail.trim()
   if (detail && typeof detail === 'object') {
     return String(detail.message || detail.reason || '').trim() || '题目准备失败，请稍后重试'

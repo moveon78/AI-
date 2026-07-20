@@ -575,7 +575,10 @@ onBeforeUnmount(() => clearTimeout(pollTimer))
   padding: 18px 22px 12px;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .workbench-chat {

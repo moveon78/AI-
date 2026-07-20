@@ -36,6 +36,11 @@ test('custom question banks restore rename, recycle-bin and question-moving mana
   assert.match(bankSource, /moveQuestionToBank/)
 })
 
+test('custom directory selection is forwarded as an active question-bank filter', () => {
+  assert.match(bankSource, /if \(bankScope\.value === 'custom' && selectedBankNode\.value\?\.id\)/)
+  assert.doesNotMatch(bankSource, /selectedBankNode\.value\?\.node_type === 'bank'\) \{\s*params\.question_bank_id/)
+})
+
 test('wrong-question and review screens retain learning classifications', () => {
   for (const label of ['题库路径', '知识点', '题型', '掌握状态']) {
     assert.match(wrongSource, new RegExp(label))
@@ -54,6 +59,12 @@ test('practice center review tab restores categorized review tasks', () => {
   assert.match(historySource, /router\.push\(`\/review-session\/\$\{task\.id\}`\)/)
 })
 
+test('review tabs ignore a late response from the previously selected scope', () => {
+  assert.match(historySource, /let reviewRequestId = 0/)
+  assert.match(historySource, /const requestId = \+\+reviewRequestId/)
+  assert.match(historySource, /if \(requestId !== reviewRequestId\) return/)
+})
+
 test('practice center exposes the review directory instead of hiding it behind answer-history wording', () => {
   assert.match(practiceCenterSource, /\{ key: 'history', label: '复盘' \}/)
   assert.match(practiceCenterSource, /if \(queryTab === 'history'\) return 'history'/)
@@ -70,6 +81,16 @@ test('question follow-up entry stays readable and every question source returns 
   assert.match(recommendationsSource, /return_to: 'bank'/)
   assert.match(reviewSource, /返回练习中心/)
   assert.match(reviewSource, /tab: 'history'/)
+})
+
+test('completed practice is restored after returning from knowledge exploration and moved out of recommendations', () => {
+  assert.match(practiceSource, /const recordId = typeof route\.query\.record_id === 'string' \? route\.query\.record_id : ''/)
+  assert.match(practiceSource, /await api\.getPracticeRecord\(recordId, user\.value\.id\)/)
+  assert.match(practiceSource, /submitted\.value = true/)
+  assert.doesNotMatch(practiceSource, /skip: Math\.floor\(Math\.random\(\) \* 10\)/)
+  assert.match(practiceSource, /exclude_completed: true/)
+  assert.match(bankSource, /params\.user_id = user\.value\.id/)
+  assert.match(bankSource, /params\.exclude_completed = route\.query\.tab !== 'all'/)
 })
 
 test('history follow-up action stays visible inside the narrow fixed table column', () => {

@@ -180,7 +180,30 @@
               <span v-else>我</span>
             </div>
 
-            <div class="msg-bubble" :class="{ streaming: msg.streaming }">
+            <div v-if="msg.role === 'assistant'" class="assistant-message-content">
+              <div class="msg-bubble" :class="{ streaming: msg.streaming }">
+                <div v-html="renderContent(msg.content)"></div>
+                <div v-if="msg.citations?.length" class="citation-strip">
+                  <strong>引用资料</strong>
+                  <span
+                    v-for="cite in msg.citations"
+                    :key="cite.chunk_id"
+                    class="citation-chip"
+                  >
+                    {{ cite.title }} / {{ cite.chapter || '未分章' }}
+                  </span>
+                </div>
+                <span v-if="msg.streaming" class="cursor-blink" aria-hidden="true">|</span>
+              </div>
+              <div v-if="msg.role === 'assistant' && !msg.streaming" class="assistant-message-actions" aria-label="回答操作">
+                <button type="button" @click="copyAssistantMessage(msg)">复制</button>
+                <button type="button" :disabled="streaming" @click="regenerateAssistantMessage(index)">重新生成</button>
+                <button type="button" @click="focusAssistantFollowup(msg)">深入追问</button>
+                <button type="button" @click="addAssistantMessageToReview(msg)">加入复盘</button>
+                <button type="button" :disabled="streaming" @click="createKnowledgeCard">生成知识卡片</button>
+              </div>
+            </div>
+            <div v-else class="msg-bubble" :class="{ streaming: msg.streaming }">
               <div v-html="renderContent(msg.content)"></div>
               <div v-if="msg.citations?.length" class="citation-strip">
                 <strong>引用资料</strong>
@@ -193,13 +216,6 @@
                 </span>
               </div>
               <span v-if="msg.streaming" class="cursor-blink" aria-hidden="true">|</span>
-            </div>
-            <div v-if="msg.role === 'assistant' && !msg.streaming" class="assistant-message-actions" aria-label="回答操作">
-              <button type="button" @click="copyAssistantMessage(msg)">复制</button>
-              <button type="button" :disabled="streaming" @click="regenerateAssistantMessage(index)">重新生成</button>
-              <button type="button" @click="focusAssistantFollowup(msg)">深入追问</button>
-              <button type="button" @click="addAssistantMessageToReview(msg)">加入复盘</button>
-              <button type="button" :disabled="streaming" @click="createKnowledgeCard">生成知识卡片</button>
             </div>
           </div>
 
@@ -1391,6 +1407,18 @@ function conversationTitle(fallback = '') {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 7px;
+}
+
+.assistant-message-content {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.assistant-message-content .msg-bubble {
+  max-width: 100%;
 }
 
 .assistant-message-actions button {

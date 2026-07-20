@@ -198,7 +198,7 @@ let timer = null
 
 onMounted(async () => {
   await loadQuestion()
-  startTimer()
+  if (!submitted.value) startTimer()
 })
 
 onUnmounted(() => {
@@ -209,7 +209,7 @@ const loadQuestion = async () => {
   loading.value = true
   try {
     const questionId = route.params.id
-    question.value = await api.getQuestion(questionId)
+    question.value = await api.getQuestion(questionId, user.value.id)
     answerData.value = emptyAnswer(question.value)
     submitted.value = false
     result.value = null
@@ -218,6 +218,20 @@ const loadQuestion = async () => {
     explanation.value = ''
     timeSpent.value = 0
     followupVisible.value = false
+    const recordId = typeof route.query.record_id === 'string' ? route.query.record_id : ''
+    if (recordId && user.value.id) {
+      const savedRecord = await api.getPracticeRecord(recordId, user.value.id)
+      if (Number(savedRecord.question_id) === Number(questionId)) {
+        const fullQuestion = await api.getQuestionFull(questionId, user.value.id)
+        answerData.value = savedRecord.answer_data || emptyAnswer(question.value)
+        result.value = savedRecord
+        correctAnswer.value = fullQuestion.correct_answer
+        explanation.value = fullQuestion.explanation
+        aiAnalysis.value = savedRecord.ai_analysis || ''
+        timeSpent.value = Number(savedRecord.time_spent || 0)
+        submitted.value = true
+      }
+    }
   } catch (error) {
     console.error(error)
     ElMessage.error('加载题目失败')
@@ -282,7 +296,7 @@ const submitAnswer = async () => {
 
     result.value = await api.submitPractice(practiceData, user.value.id)
 
-    const fullQuestion = await api.getQuestionFull(question.value.id)
+    const fullQuestion = await api.getQuestionFull(question.value.id, user.value.id)
     correctAnswer.value = fullQuestion.correct_answer
     explanation.value = fullQuestion.explanation
     aiAnalysis.value = result.value.ai_analysis
@@ -323,13 +337,26 @@ function displayAnswer() {
 
 const nextQuestion = async () => {
   try {
-    const data = await api.getQuestions({ limit: 1, skip: Math.floor(Math.random() * 10) })
+    const params = {
+      limit: 1,
+      user_id: user.value.id,
+      exclude_completed: true
+    }
+    if (typeof route.query.subject === 'string' && route.query.subject) params.subject = route.query.subject
+    if (typeof route.query.topic === 'string' && route.query.topic) params.category = route.query.topic
+    if (route.query.bank_scope === 'custom') {
+      params.bank_scope = 'custom'
+      if (route.query.bank_id) params.question_bank_id = Number(route.query.bank_id)
+    }
+    const data = await api.getQuestions(params)
     if (data.length > 0) {
-      await router.push({ path: `/practice/${data[0].id}`, query: { ...route.query } })
+      const nextQuery = { ...route.query }
+      delete nextQuery.record_id
+      await router.push({ path: `/practice/${data[0].id}`, query: nextQuery })
       await loadQuestion()
       startTimer()
     } else {
-      ElMessage.warning('没有更多题目了')
+      ElMessage.success('当前范围的题目已完成，可在“全部题目”中回看')
     }
   } catch (error) {
     console.error(error)
@@ -357,7 +384,7 @@ function openKnowledgeExploration() {
   if (!question.value?.id) return
   router.push({
     path: `/knowledge-exploration/${question.value.id}`,
-    query: { record_id: String(result.value?.id || ''), return_to: 'practice' }
+    query: { ...route.query, record_id: String(result.value?.id || ''), return_to: 'practice' }
   })
 }
 </script>

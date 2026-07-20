@@ -10,23 +10,6 @@
     <div class="gen-form">
       <p class="gen-hint">围绕当前主题生成讲解、导图、习题或代码案例，生成后会出现在资料库中。</p>
 
-      <section v-if="contextTokens.length" class="generation-context" aria-label="生成依据">
-        <div class="generation-context-head">
-          <strong>生成依据</strong>
-          <span>仅使用当前用户的学习记录</span>
-        </div>
-        <div class="context-token-list">
-          <span
-            v-for="item in contextTokens"
-            :key="item.label"
-            class="context-token"
-            :class="item.tone"
-          >
-            {{ item.label }}<template v-if="item.value">：{{ item.value }}</template>
-          </span>
-        </div>
-      </section>
-
       <label class="field">
         <span>资源类型</span>
         <el-select v-model="localType" class="field-full">
@@ -157,36 +140,6 @@ const questionBankOptions = computed(() => {
   return [current, ...options]
 })
 
-function compactValues(items, field, limit = 3) {
-  return (items || [])
-    .map(item => typeof item === 'string' ? item : item?.[field])
-    .map(item => String(item || '').trim())
-    .filter(Boolean)
-    .slice(0, limit)
-    .join('、')
-}
-
-const contextTokens = computed(() => {
-  const context = props.resourceContext || {}
-  const tokens = []
-  const subject = localSubject.value || context.subject
-  const stage = context.current_stage?.name
-  const weakPoints = compactValues(context.weak_points, 'topic')
-  const wrongQuestions = compactValues(context.wrong_questions, 'topic', 2)
-  const reviews = compactValues(context.reviews, 'title', 2)
-  const sources = compactValues(context.available_sources, 'title', 2)
-
-  if (subject) tokens.push({ label: '当前科目', value: subject, tone: 'neutral' })
-  if (context.question_bank?.label) tokens.push({ label: '题库', value: context.question_bank.label, tone: 'source' })
-  if (stage) tokens.push({ label: '学习阶段', value: stage, tone: 'neutral' })
-  if (weakPoints) tokens.push({ label: '薄弱知识点', value: weakPoints, tone: 'warning' })
-  if (wrongQuestions) tokens.push({ label: '近期错题', value: wrongQuestions, tone: 'danger' })
-  if (reviews) tokens.push({ label: '待复盘', value: reviews, tone: 'neutral' })
-  if (context.recent_tutor_summary) tokens.push({ label: 'AI 辅导：已读取最近要点', value: '', tone: 'ai' })
-  if (sources) tokens.push({ label: '引用资料', value: sources, tone: 'source' })
-  return tokens
-})
-
 watch(
   () => props.modelValue,
   (open) => {
@@ -242,54 +195,6 @@ function onBankChange(value) {
   font-size: 0.82rem;
   line-height: 1.65;
 }
-
-.generation-context {
-  display: grid;
-  gap: 9px;
-  padding: 11px;
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius-sm);
-  background: var(--surface-muted);
-}
-
-.generation-context-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.generation-context-head strong {
-  color: var(--ink-strong);
-  font-size: .78rem;
-}
-
-.generation-context-head span {
-  color: var(--ink-faint);
-  font-size: .68rem;
-}
-
-.context-token-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.context-token {
-  max-width: 100%;
-  padding: 4px 7px;
-  border: 1px solid var(--line-default);
-  border-radius: 999px;
-  color: var(--ink-soft);
-  background: var(--surface-raised);
-  font-size: .7rem;
-  line-height: 1.35;
-}
-
-.context-token.warning { color: var(--warning-500); background: var(--warning-soft); border-color: transparent; }
-.context-token.danger { color: var(--danger-500); background: var(--danger-soft); border-color: transparent; }
-.context-token.source { color: var(--success-500); background: var(--success-soft); border-color: transparent; }
-.context-token.ai { color: var(--brand-700); background: var(--brand-soft); border-color: transparent; }
 
 .field {
   display: grid;

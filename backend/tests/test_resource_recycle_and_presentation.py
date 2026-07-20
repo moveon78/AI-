@@ -1,6 +1,9 @@
 import importlib
+import asyncio
+import os
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -79,3 +82,121 @@ class ResourceRecycleAndPresentationTests(unittest.TestCase):
             self.assertGreater(target.stat().st_size, 1024)
         finally:
             target.unlink(missing_ok=True)
+
+    def test_xfyun_presentation_api_polls_then_saves_its_pptx_response(self):
+        received = {}
+
+        class JsonResponse:
+            headers = {"content-type": "application/json"}
+
+            def __init__(self, data):
+                self.data = data
+
+            def json(self):
+                return self.data
+
+            def raise_for_status(self):
+                return None
+
+        class BinaryResponse:
+            headers = {"content-type": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}
+            content = b"PK" + b"provider-pptx" * 120
+
+            def raise_for_status(self):
+                return None
+
+        class Client:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, *, json, headers):
+                received.update(url=url, json=json, headers=headers)
+                return JsonResponse({"flag": True, "code": 0, "data": {"sid": "ppt-task-1"}})
+
+            async def get(self, url, *, params=None, headers=None):
+                if url.endswith("/api/ppt/v2/progress"):
+                    received["progress"] = {"params": params, "headers": headers}
+                    return JsonResponse({
+                        "flag": True,
+                        "code": 0,
+                        "data": {"pptStatus": "done", "pptUrl": "https://files.example.test/ppt-task-1.pptx"},
+                    })
+                received["download"] = {"url": url, "headers": headers}
+                return BinaryResponse()
+
+        async def export():
+            with (
+                patch.dict(os.environ, {
+                    "XFYUN_PPT_APP_ID": "test-app-id",
+                    "XFYUN_PPT_SECRET": "test-secret",
+                    "XFYUN_PPT_TEMPLATE_ID": "template-1",
+                }),
+                patch.object(main.httpx, "AsyncClient", return_value=Client()),
+            ):
+                return await main._export_resource_presentation_with_provider(
+                    {"title": "函数课件", "topic": "函数", "template": "mint", "slides": []},
+                    self.user.id,
+                    self.resource.id,
+                )
+
+        relative = asyncio.run(export())
+        target = Path(main.__file__).with_name("uploads") / relative
+        try:
+            self.assertTrue(target.exists())
+            self.assertEqual(received["url"], "https://zwapi.xfyun.cn/api/ppt/v2/createPptByOutline")
+            self.assertEqual(received["headers"]["appId"], "test-app-id")
+            self.assertTrue(received["headers"]["signature"])
+            self.assertEqual(received["json"]["templateId"], "template-1")
+            self.assertEqual(received["json"]["outline"]["title"], "函数课件")
+            self.assertEqual(received["progress"]["params"]["sid"], "ppt-task-1")
+            self.assertEqual(received["download"]["url"], "https://files.example.test/ppt-task-1.pptx")
+        finally:
+            target.unlink(missing_ok=True)
+
+    def test_presentation_api_configuration_is_listed_in_env_example(self):
+        example = Path(main.__file__).with_name(".env.example").read_text(encoding="utf-8")
+        for key in ["XFYUN_PPT_APP_ID", "XFYUN_PPT_SECRET", "XFYUN_PPT_BASE_URL", "XFYUN_PPT_TEMPLATE_ID"]:
+            self.assertIn(key, example)
+
+    def test_presentation_generation_uses_requested_learning_duration(self):
+        generation_context = {
+            "subject": "Python",
+            "topic_options": ["Python核心概念"],
+            "question_bank": {"scope": "official", "id": None, "label": "官方题库"},
+            "current_stage": {"topics": ["Python核心概念"]},
+            "source_path": "Python学习路径 / Python基础认知",
+        }
+        generated_resource = {
+            "title": "Python核心概念学习课件",
+            "content": '{"slides":[{"title":"Python核心概念","bullets":["变量"]}]}',
+            "tags": ["Python"],
+            "estimated_minutes": 5,
+            "safety_status": "passed",
+            "source_agent": "ResourceAgent-presentation_deck",
+        }
+
+        async def generate():
+            with (
+                patch.object(main, "build_resource_generation_context", return_value=generation_context),
+                patch.object(main, "retrieve_learning_context", new=AsyncMock(return_value=([], ""))),
+                patch.object(main.orchestrator, "generate_resources", new=AsyncMock(return_value=generated_resource)),
+                patch.object(main, "_export_resource_presentation_with_provider", new=AsyncMock(return_value="resources/1/resource_1.pptx")),
+            ):
+                return await main.generate_resource({
+                    "resource_type": "presentation_deck",
+                    "topic": "Python核心概念",
+                    "user_id": self.user.id,
+                    "difficulty": "medium",
+                    "expected_minutes": 15,
+                    "subject": "Python",
+                    "presentation_template": "thin_green",
+                    "question_bank_scope": "official",
+                }, self.db)
+
+        response = asyncio.run(generate())
+        saved = self.db.get(GeneratedResource, response["id"])
+        self.assertEqual(saved.estimated_minutes, 15)
+        self.assertEqual(saved.generation_params["expected_minutes"], 15)

@@ -56,6 +56,18 @@ def build_question_bank_tree(nodes: list[QuestionBank], counts: dict[int, int] |
             sort_items(item["children"])
 
     sort_items(roots)
+
+    def aggregate_question_counts(items: list[dict]) -> int:
+        total = 0
+        for item in items:
+            direct_count = int(item.get("question_count") or 0)
+            child_count = aggregate_question_counts(item["children"])
+            item["direct_question_count"] = direct_count
+            item["question_count"] = direct_count + child_count
+            total += item["question_count"]
+        return total
+
+    aggregate_question_counts(roots)
     return roots
 
 

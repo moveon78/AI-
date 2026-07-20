@@ -264,8 +264,8 @@ export default {
   updateLearningContext: updateLearningContextRequest,
 
   getQuestions: (params) => api.get('/questions', { params }),
-  getQuestion: (id) => api.get(`/questions/${id}`),
-  getQuestionFull: (id) => api.get(`/questions/${id}/full`),
+  getQuestion: (id, userId) => api.get(`/questions/${id}`, { params: userId ? { user_id: userId } : undefined }),
+  getQuestionFull: (id, userId) => api.get(`/questions/${id}/full`, { params: userId ? { user_id: userId } : undefined }),
   getQuestionBankTree: (userId) => api.get('/question-banks/tree', { params: { user_id: userId } }),
   getQuestionBanks: (userId) => api.get('/question-banks', { params: { user_id: userId } }),
   createQuestionBank: (data) => api.post('/question-banks', data),
@@ -424,7 +424,8 @@ export default {
     }
   },
 
-  generateResource: (data) => api.post('/resources/generate', data),
+  // Spark PPT v2 creates a task and then polls for the generated file.
+  generateResource: (data) => api.post('/resources/generate', data, withSilentError({ timeout: 300000 })),
   getResourceContext: (userId, params = {}) => api.get(`/resources/context/${userId}`, withSilentError({ params })),
   getUserResources: (userId, params) => api.get(`/resources/${userId}`, { params }),
   getResourceDetail: (resourceId, userId) => api.get(`/resources/detail/${resourceId}`, { params: { user_id: userId } }),

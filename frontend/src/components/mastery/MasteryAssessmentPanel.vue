@@ -259,7 +259,7 @@ async function start({ fresh = false } = {}) {
       }
     }
   } catch (requestError) {
-    error.value = formatAssessmentErrorDetail(requestError.response?.data?.detail)
+    error.value = formatAssessmentErrorDetail(requestError)
   } finally {
     loading.value = false
   }

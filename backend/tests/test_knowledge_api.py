@@ -9,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from database import Base, User
 from knowledge.config import XfyunSettings
-from knowledge.errors import XfyunTransientError
+from knowledge.errors import XfyunAPIError, XfyunTransientError
 from knowledge.retriever import KnowledgeRetriever
 from knowledge.router import get_knowledge_services, knowledge_router, serialize_job
 from knowledge.repository import KnowledgeRepositoryStore
@@ -427,6 +427,33 @@ def test_search_graph_and_chat_return_traceable_citations():
         assert events[0]["type"] == "content"
         assert events[1]["type"] == "citations"
         assert events[1]["citations"][0]["document_id"] == created.document.id
+    finally:
+        session.close()
+
+
+def test_search_falls_back_to_persisted_document_chunks_when_chatdoc_retrieval_fails():
+    client, services, store, session, user, _ = make_client()
+    try:
+        created = store.create_document(user.id, "计算机组成原理", "io.pdf", b"pdf")
+        store.set_remote_document(created.document.id, "remote-io", "TEXT")
+        store.replace_chunks(
+            created.document.id,
+            user.id,
+            [{"index": 2, "content": "I/O占主存地址空间时使用访存指令。", "source_key": "remote-io:2"}],
+        )
+
+        async def unavailable_search(*args, **kwargs):
+            raise XfyunAPIError("ChatDoc retrieval unavailable", code=64010)
+
+        services.chatdoc.hybrid_search = unavailable_search
+        response = client.post(
+            "/api/knowledge/search",
+            json={"user_id": user.id, "query": "I/O占主存地址空间", "subject": "计算机组成原理", "top_n": 3},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["results"][0]["content"] == "I/O占主存地址空间时使用访存指令。"
+        assert response.json()["results"][0]["citation"]["document_id"] == created.document.id
     finally:
         session.close()
 

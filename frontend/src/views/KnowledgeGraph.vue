@@ -241,7 +241,7 @@
           <span class="section-label">知识片段</span>
           <div v-if="nodeInsights.length" class="insight-list">
             <article v-for="item in nodeInsights" :key="item.chunk_id" class="insight-card">
-              <strong>{{ item.chapter || item.title }}</strong>
+              <strong>{{ item.chapter || item.title || item.citation?.file_name || '相关资料片段' }}</strong>
               <p>{{ item.content }}</p>
               <div class="tag-wrap">
                 <el-tag
@@ -845,11 +845,14 @@ async function handleNodeSelect(node) {
   try {
     const result = await api.searchKnowledge({
       user_id: user.value.id,
-      q: node.label,
+      query: node.label,
       subject: selectedCourse.value?.subject,
-      limit: 3
+      top_n: 3
     })
-    nodeInsights.value = result.results || []
+    nodeInsights.value = (result.results || []).map((item, index) => ({
+      ...item,
+      chunk_id: item.chunk_id || item.citation?.source_key || `${item.citation?.document_id || node.id}-${item.citation?.chunk_index ?? index}`
+    }))
   } catch (error) {
     nodeInsights.value = []
   }

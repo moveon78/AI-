@@ -114,6 +114,13 @@ test('retryable question shortage shows a human message instead of object text',
   assert.equal(formatAssessmentErrorDetail('普通错误'), '普通错误')
 })
 
+test('assessment request without a server response tells the learner to check the question service', () => {
+  assert.equal(
+    formatAssessmentErrorDetail({ request: {}, response: undefined }),
+    '题目服务暂时不可用，请检查后端连接和 API 配置后重试。'
+  )
+})
+
 test('mastery assessment only requires an answer and does not ask for confidence', () => {
   const component = readFileSync(
     new URL('../src/components/mastery/MasteryAssessmentPanel.vue', import.meta.url),
